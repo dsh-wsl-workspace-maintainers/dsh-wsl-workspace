@@ -159,7 +159,7 @@ const BASE_ROWS = [...PROFILE_ROWS, ...worldRows()]
  * @param insideWorld - `[id, package]` pairs mounted inside the generated isolate rather than beside it.
  */
 async function arm (label, extraRows, measure, insideWorld = []) {
-  // `W92_ONLY=<label>` runs one arm. Eleven boots cost about twenty-two minutes and an arm that needs a diagnosis
+  // `W92_ONLY=<label>` runs one arm. Twelve boots cost about twenty-four minutes and an arm that needs a diagnosis
   // should not have to pay for the four that already answered.
   if (process.env.W92_ONLY !== undefined && process.env.W92_ONLY !== label) {
     armsFiltered += 1
@@ -718,6 +718,32 @@ await arm('bash-sandbox', [
   } catch (error) {
     add('bash-sandbox-confine', confined.length > 0,
       `execute threw after ${confined.length} confine call(s): ${String(error?.message ?? error).slice(0, 220)}`)
+  }
+})
+
+// ── arm 12: the workspace-files service, reading through the host fs ──
+// W92_WORKSPACE_FILES_CALL — `fs` x `dsh-api-workspace-files`: the package provides `workspaceFiles`
+// and reaches the service through the property form (`ctx.fs.resolve/stat/readText`). Two fixtures
+// are stated: the profile lacks the `sessions` and `typert` services its constructor also injects,
+// so the arm provides minimal ones; `read()` receives the scope directly, so the typert lookup that
+// would resolve it is not what is being measured — the fs reads are.
+await arm('workspace-files', [], async (ctx) => {
+  ctx.provide('sessions', { get: () => undefined })
+  ctx.provide('typert', { lookups: { register: () => () => {} } })
+  const { default: WorkspaceFiles } = await import(canonicalUrl(hostFile('@deepseek-ai/dsh-api-workspace-files')))
+  const config = WorkspaceFiles.Config({})
+  const service = new WorkspaceFiles(ctx, config)
+  const file = join(UNC_CWD, 'w92-workspace-file-probe.txt')
+  try {
+    writeFileSync(file, 'W92_WORKSPACE_FILES_CALL\nsecond line\n', 'utf8')
+    const page = await within(service.read({ workspaceRoot: UNC_CWD }, file, { limit: 10 }, AbortSignal.timeout(20_000)),
+      30_000, 'workspaceFiles.read')
+    add('workspace-files-read', String(page?.text ?? '').includes('W92_WORKSPACE_FILES_CALL'),
+      `read through workspaceFiles: ${JSON.stringify(page).slice(0, 200)}`)
+  } catch (error) {
+    add('workspace-files-read', false, `read threw: ${String(error?.message ?? error).slice(0, 240)}`)
+  } finally {
+    try { rmSync(file, { force: true }) } catch { /* the arm reports the read */ }
   }
 })
 
