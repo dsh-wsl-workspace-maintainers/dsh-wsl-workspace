@@ -103,6 +103,10 @@ export function assertCleanTree(label) {
   }
 }
 
+export function observedFailure(output) {
+  return /(?:^|\n)\s*(?:✖|not ok\b|FAIL\b|failing tests:)|AssertionError|ERR_ASSERTION/m.test(output)
+}
+
 /**
  * Run a gate on the unmutated tree.
  * @param id - gate id.
@@ -118,7 +122,12 @@ export function runGate(id) {
   })
   const output = `${run.stdout ?? ''}${run.stderr ?? ''}`
   if (run.error !== undefined) {
-    return { ok: false, status: run.status, output: `${output}\n${run.error.message}`, error: run.error.message }
+    return {
+      ok: false,
+      status: run.status,
+      output: `${output}\n${run.error.message}`,
+      ...(observedFailure(output) ? { timedOutAfterFailure: true } : { error: run.error.message }),
+    }
   }
   return { ok: run.status === 0, status: run.status, output }
 }
