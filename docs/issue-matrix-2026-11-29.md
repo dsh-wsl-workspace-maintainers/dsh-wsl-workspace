@@ -25,7 +25,7 @@ Cells: **48** — issue-covered **12**, covered with no issue **30**, N/A **6**,
 | `S-PROCESS` | `D` real machine only (environment fidelity) | — | bash-session-real (per-PR), bash-session-real (per-PR) | **covered (no issue)** |
 | `S-PROTOCOL` | `A` fake kinder than host (fidelity) | — | protocol-measured (per-PR) | **covered (no issue)** |
 | `S-PROTOCOL` | `B` assertion cannot fail (kill power) | — | tests/wsl-bash-protocol.test.ts :: a complete frame settles with the exit code and the shell state | **covered (no issue)** |
-| `S-PROTOCOL` | `C` no apparatus on that surface (surface coverage) | — | 13 class(es) per-PR | **covered (no issue)** |
+| `S-PROTOCOL` | `C` no apparatus on that surface (surface coverage) | — | 14 class(es) per-PR | **covered (no issue)** |
 | `S-PROTOCOL` | `D` real machine only (environment fidelity) | — | protocol-measured (per-PR) | **covered (no issue)** |
 | `S-SEARCH` | `A` fake kinder than host (fidelity) | — | search-real (per-PR) | **covered (no issue)** |
 | `S-SEARCH` | `B` assertion cannot fail (kill power) | — | tests/wsl-search.test.ts :: treats max-1 and max as complete and max+1 as capped in both text and card | **covered (no issue)** |
@@ -41,7 +41,7 @@ Cells: **48** — issue-covered **12**, covered with no issue **30**, N/A **6**,
 | `S-JOBS` | `D` real machine only (environment fidelity) | — | session-gate (per-PR) | **covered (no issue)** |
 | `S-PRESET` | `A` fake kinder than host (fidelity) | #22 persona-target-fields, #89 undeclared-bare-import | host-declare (per-PR), host-profile-isolation (per-PR), host-materialize (per-PR), host-declare (per-PR) | **covered** |
 | `S-PRESET` | `B` assertion cannot fail (kill power) | #87 persona-placeholder | tests/capabilities/preset-persona.test.mjs :: the placeholder check can fail: an injected reference is detected | **covered** |
-| `S-PRESET` | `C` no apparatus on that surface (surface coverage) | — | 6 class(es) per-PR | **covered (no issue)** |
+| `S-PRESET` | `C` no apparatus on that surface (surface coverage) | — | 7 class(es) per-PR | **covered (no issue)** |
 | `S-PRESET` | `D` real machine only (environment fidelity) | — | host-declare (per-PR), host-profile-isolation (per-PR), host-declare (per-PR) | **covered (no issue)** |
 | `S-HOST` | `A` fake kinder than host (fidelity) | #20 presets-namespace, #35 execfile-result-shape, #105 duplicate-tool-name | host-materialize (per-PR), host-declare (per-PR), host-probe (per-PR) | **covered** |
 | `S-HOST` | `B` assertion cannot fail (kill power) | — | tests/capabilities/client-apply.test.mjs :: a runtime without either preset service degrades without binding | **covered (no issue)** |

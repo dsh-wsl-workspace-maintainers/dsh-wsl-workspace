@@ -295,6 +295,7 @@ console.log('PROBE:' + JSON.stringify({ distro: (await defaultDistro()) ?? null 
 // THAT they are; and give the helper an explicit-encoding path so a caller that knows its stream is
 // NUL-delimited never goes through a heuristic at all.
 // ─────────────────────────────────────────────────────────────────────────────
+// @risk S-PROTOCOL/decode-nul-utf8 rep=encoding:nul-utf8 role=assert
 test('D: a NUL inside a UTF-8 stream does not flip the decode to UTF-16LE', () => {
   const message = WSL_NUL_TEXT
   const utf8 = Buffer.from(message, 'utf8')

@@ -45,7 +45,7 @@ import { probeWslBashSession, type WslBashSpawnHost } from './host/wsl-bash-sess
 import { defaultResolver, hostFamilyVersion } from './host/host-version.ts'
 import { hostLacksSubagentGate, isWslVariantId, transformPresetForWsl, unquoteScalar, variantIdFor, withoutSubagentDelegation } from './host/variants.ts'
 import { WslSkillsProvider, type WslSkillsRegistryFace } from './host/wsl-skills.ts'
-import { displayReason } from './shared/variant-message.ts'
+import { displayReason, capFailures } from './shared/variant-message.ts'
 import { readBody, bodyErrorStatus } from './shared/route-body.ts'
 
 /** The HTTP route this plugin serves (a relative, same-origin path). */
@@ -296,13 +296,6 @@ export interface VariantOutcome {
 }
 
 /**
- * Bounded because the host process is long-lived: a roster that fails every apply
- * must not grow this record without end. `truncated` carries what the cap dropped,
- * so the dialog can say so rather than quietly under-report.
- */
-const MAX_VARIANT_FAILURES = 16
-
-/**
  * The boot counter. Incremented once per effect run and once per dispose, so a
  * reader can tell a stale outcome from this boot's without trusting `at` alone.
  */
@@ -331,7 +324,7 @@ let variantOutcome: VariantOutcome = {
 function writeVariantOutcome(
   next: Omit<VariantOutcome, 'failed' | 'truncated' | 'at'> & { failed: VariantFailure[] },
 ): void {
-  const kept = next.failed.slice(0, MAX_VARIANT_FAILURES)
+  const { kept, truncated } = capFailures(next.failed)
   variantOutcome = {
     state: next.state,
     produced: next.produced,
@@ -341,7 +334,7 @@ function writeVariantOutcome(
       source: failure.source,
       reason: displayReason(failure.reason),
     })),
-    truncated: next.failed.length - kept.length,
+    truncated,
     generation: next.generation,
     at: Math.floor(Date.now() / 1000),
   }

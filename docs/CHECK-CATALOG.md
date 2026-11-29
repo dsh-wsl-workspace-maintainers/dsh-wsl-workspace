@@ -131,7 +131,7 @@ One row is one **decision branch**, not one input value. The representative is a
 | `S-PROTOCOL/decode-utf16` | `encoding:utf16le` | `a NUL-bearing capture is decoded as UTF-16LE.` | `test` | `per-PR` | `wsl-output-decode.test.ts :: a UTF-16LE capture is decoded by its NUL bytes, not read as UTF-8` |
 | `S-PROTOCOL/decode-empty` | `empty:0` | `an empty capture is an empty string and never throws.` | `test` | `per-PR` | `wsl-output-decode.test.ts :: an empty capture decodes to an empty string and never throws` |
 | `S-PROTOCOL/decode-odd` | `encoding:odd` | `an odd-length buffer does not throw.` | `test` | `per-PR` | `wsl-output-decode.test.ts :: an odd-length buffer does not throw` |
-| `S-PROTOCOL/decode-nul-utf8` | `encoding:nul-utf8` | `a NUL inside valid UTF-8 is not read as UTF-16LE.` | `residual` | `none` | `residual :: tech-debt D is a declared red; the decoder still treats any NUL as UTF-16LE.` |
+| `S-PROTOCOL/decode-nul-utf8` | `encoding:nul-utf8` | `a NUL-bearing UTF-8 stream is decoded as UTF-8 unless its NUL layout is UTF-16LE-shaped.` | `test` | `per-PR (ledger)` | `tech-debt-exposure.test.ts :: D: a NUL inside a UTF-8 stream does not flip the decode to UTF-16LE; note :: the sniff is structural, not existential: UTF-16LE means NULs at one parity at >=10% density, so a buffer of 10 bytes or fewer carrying any NUL — and any NUL-dense one-parity stream — still reads as UTF-16LE, and a caller that knows its stream passes the encoding. Measured 2026-11-29: "ab\0cd" (5 bytes) and "a\0b\0c" flip; "Error\0: invalid path" and a 22-byte NUL-delimited listing do not.` |
 | `S-SEARCH/unc-target` | `shape:unc` | `UNC, registered-drive and Linux targets resolve; non-world cwds are refused.` | `test` | `per-PR` | `search.test.mjs :: search resolves UNC, registered drive and Linux targets, and refuses non-world cwds; probe search-real :: scripts/compatibility/search-real.mjs` |
 | `S-SEARCH/argv-passthrough` | `shape:argv` | `every model value after the fixed script stays one element.` | `test` | `per-PR` | `search.test.mjs :: search argv keeps every model value after the fixed script as one element` |
 | `S-SEARCH/parse-nul` | `encoding:nul` | `NUL-framed, multi-byte records parse and only a truncated tail is dropped.` | `test` | `per-PR` | `wsl-search.test.ts :: parses NUL-framed, multi-byte grep records and drops only a truncated tail` |
@@ -158,7 +158,7 @@ One row is one **decision branch**, not one input value. The representative is a
 | `S-PRESET/persona-placeholder` | `shape:template` | `a persona carrying {{cwd}} is resolved or refused instead of failing at turn 1.` | `test` | `per-PR` | `preset-persona.test.mjs :: the world introduces no prompt variable absent from the source; replay #87 (persona-placeholder)` |
 | `S-PRESET/variant-empty` | `empty:source` | `an empty or unknown source still produces exactly one world.` | `test` | `per-PR` | `preset.test.mjs :: an empty or unknown source still produces exactly one world` |
 | `S-PRESET/bare-import` | `shape:file-row` | `a file: row imports a declared package instead of failing at load.` | `probe` | `per-PR` | `probe host-profile-isolation :: tests/host-profile-isolation.mjs; probe host-materialize :: tests/host-materialize.mjs; probe host-declare :: tests/host-declare.mjs; replay #89 (undeclared-bare-import)` |
-| `S-PRESET/failure-cap` | `at:16` | `variant failures are capped at 16 with the truncated count named.` | `residual` | `none` | `residual :: MAX_VARIANT_FAILURES is not exercised by a boundary test.` |
+| `S-PRESET/failure-cap` | `at:16` | `variant failures are capped at 16 with the truncated count named.` | `test` | `per-PR` | `variant-message.test.ts :: exactly 16 failures are kept; the seventeenth is counted, not shown` |
 | `S-PRESET/reason-cap` | `at:300` | `a 300-code-point reason is kept; a longer one is cut and marked.` | `test` | `per-PR` | `variant-message.test.ts :: a 300-code-point reason is kept; 301 is marked as cut` |
 | `S-HOST/service-namespace` | `shape:namespace` | `the preset roster is read by its namespace key, not a bare service name.` | `test` | `per-PR; per-PR (ledger)` | `client-apply.test.mjs :: remote.agentPresets binds a blank session with positional arguments; probe host-materialize :: tests/host-materialize.mjs; probe host-declare :: tests/host-declare.mjs; probe host-probe :: tests/support/host-probe.mjs; probe consumer-coverage :: tests/consumer-coverage.test.mjs; probe rc2-consumers :: tests/support/rc2-consumers.mjs; replay #20 (presets-namespace)` |
 | `S-HOST/spawn-result` | `shape:spawn-result` | `a host wrapper without promisify metadata still settles as { stdout, stderr }.` | `test` | `per-PR` | `wsl-output-decode.test.ts :: issue #35: discovery survives a host wrapper that drops util.promisify metadata; replay #35 (execfile-result-shape)` |
@@ -195,8 +195,7 @@ A residual class is a branch nobody asserts yet. The row exists so the gap is na
 <!-- TEST-RISK-GAPS:START -->
 | Seam/Class | Why uncovered |
 | --- | --- |
-| `S-PROTOCOL/decode-nul-utf8` | `tech-debt D is a declared red; the decoder still treats any NUL as UTF-16LE.` |
-| `S-PRESET/failure-cap` | `MAX_VARIANT_FAILURES is not exercised by a boundary test.` |
+| `—` | `no residual class: every class has a per-PR test or probe (or a declared manual/N/A); the next find must enter the model and the replay corpus before it ships` |
 <!-- TEST-RISK-GAPS:END -->
 
 ## A. Pure-node unit bucket — `npm run test:unit` (+ `npm run test:win32` on windows), no host packages needed

@@ -42,6 +42,19 @@ const FILE_BUCKETS = (() => {
       }
     }
   }
+  // The seams bucket runs its suites through `scripts/run-seams.mjs`, where each suite is an argv
+  // array: a check inside one of those files runs per PR but appears in no plan step's argv, so it
+  // would be labelled `manual`. Only that runner is parsed — `checkProbes` already requires every
+  // seams-bucket probe's file to be listed there, so a file named in it really is run by the bucket.
+  const runner = join(repoRoot, 'scripts', 'run-seams.mjs')
+  if (existsSync(runner)) {
+    for (const match of readFileSync(runner, 'utf8').matchAll(/['"](tests\/[^'"]+?\.test\.(?:mjs|ts|js))['"]/g)) {
+      const rel = match[1]
+      const ids = map.get(rel) ?? []
+      if (!ids.includes('seams')) ids.push('seams')
+      map.set(rel, ids)
+    }
+  }
   return map
 })()
 
@@ -381,9 +394,15 @@ export function probeRows (probes = PROBES) {
 }
 
 export function gapRows (seams = SEAMS) {
-  return allClasses(seams)
+  const rows = allClasses(seams)
     .filter(entry => entry.coverage === 'residual')
     .map(entry => cells([entry.key, entry.reason]))
+  if (rows.length > 0) return rows
+  // Zero residual classes is a reading, not a silence. The table is generated from the model, so an
+  // empty one would read as "nobody filled it in" — and `docs-debt.test.mjs` refuses an empty map
+  // precisely because that shape once meant the list had been deleted. The declaration row keeps the
+  // place and says what the next find owes, so the catalogue still states where coverage stands.
+  return [cells(['—', 'no residual class: every class has a per-PR test or probe (or a declared manual/N/A); the next find must enter the model and the replay corpus before it ships'])]
 }
 
 function rowsOf (text, marker) {

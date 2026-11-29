@@ -132,7 +132,7 @@ export const SEAMS = Object.freeze({
       'decode-utf16': { rep: 'encoding:utf16le', expect: 'a NUL-bearing capture is decoded as UTF-16LE.', coverage: 'test' },
       'decode-empty': { rep: 'empty:0', expect: 'an empty capture is an empty string and never throws.', coverage: 'test' },
       'decode-odd': { rep: 'encoding:odd', expect: 'an odd-length buffer does not throw.', coverage: 'test' },
-      'decode-nul-utf8': { rep: 'encoding:nul-utf8', expect: 'a NUL inside valid UTF-8 is not read as UTF-16LE.', coverage: 'residual', reason: 'tech-debt D is a declared red; the decoder still treats any NUL as UTF-16LE.' },
+      'decode-nul-utf8': { rep: 'encoding:nul-utf8', expect: 'a NUL-bearing UTF-8 stream is decoded as UTF-8 unless its NUL layout is UTF-16LE-shaped.', coverage: 'test', note: 'the sniff is structural, not existential: UTF-16LE means NULs at one parity at >=10% density, so a buffer of 10 bytes or fewer carrying any NUL — and any NUL-dense one-parity stream — still reads as UTF-16LE, and a caller that knows its stream passes the encoding. Measured 2026-11-29: "ab\\0cd" (5 bytes) and "a\\0b\\0c" flip; "Error\\0: invalid path" and a 22-byte NUL-delimited listing do not.' },
     },
   },
   'S-SEARCH': {
@@ -191,7 +191,7 @@ export const SEAMS = Object.freeze({
       'persona-placeholder': { rep: 'shape:template', expect: 'a persona carrying {{cwd}} is resolved or refused instead of failing at turn 1.', coverage: 'test' },
       'variant-empty': { rep: 'empty:source', expect: 'an empty or unknown source still produces exactly one world.', coverage: 'test' },
       'bare-import': { rep: 'shape:file-row', expect: 'a file: row imports a declared package instead of failing at load.', coverage: 'probe', probe: 'host-profile-isolation', probes: ['host-materialize', 'host-declare'] },
-      'failure-cap': { rep: 'at:16', expect: 'variant failures are capped at 16 with the truncated count named.', coverage: 'residual', reason: 'MAX_VARIANT_FAILURES is not exercised by a boundary test.' },
+      'failure-cap': { rep: 'at:16', expect: 'variant failures are capped at 16 with the truncated count named.', coverage: 'test' },
       'reason-cap': { rep: 'at:300', expect: 'a 300-code-point reason is kept; a longer one is cut and marked.', coverage: 'test' },
     },
   },
@@ -272,6 +272,8 @@ export const BOUNDARY_SCAN = [
   'src/host/wsl-bash-protocol.ts',
   'src/shared/wsl-stdin.ts',
   'src/host/wsl-skills.ts',
+  'src/shared/route-body.ts',
+  'src/shared/variant-message.ts',
   'src/index.ts',
   'src/client/api.ts',
 ]
@@ -290,9 +292,9 @@ export const BOUNDARIES = Object.freeze({
   'src/host/wsl-skills.ts#DISCOVERY_POLL_MS': 'S-SKILLS/refresh-cadence',
   'src/host/wsl-skills.ts#PROJECT_DSH_RANK': 'waived: rank ordering, not a threshold',
   'src/host/wsl-skills.ts#PROJECT_AGENTS_RANK': 'waived: rank ordering, not a threshold',
-  'src/index.ts#MAX_BODY_BYTES': 'S-HOST/request-body',
-  'src/index.ts#MAX_VARIANT_FAILURES': 'S-PRESET/failure-cap',
-  'src/index.ts#MAX_VARIANT_REASON_CHARS': 'S-PRESET/reason-cap',
+  'src/shared/route-body.ts#MAX_BODY_BYTES': 'S-HOST/request-body',
+  'src/shared/variant-message.ts#MAX_VARIANT_FAILURES': 'S-PRESET/failure-cap',
+  'src/shared/variant-message.ts#MAX_VARIANT_REASON_CHARS': 'S-PRESET/reason-cap',
   'src/client/api.ts#CALL_TIMEOUT_MS': 'S-CLIENT/call-timeout',
 })
 
