@@ -97,6 +97,7 @@ test('every specifier src/ imports is declared in the manifest', () => {
     'a specifier resolves here but is not in the manifest — the tarball install would not have it')
 })
 
+// @risk S-INSTALL/js-yaml rep=shape:major role=assert
 test('runtime dependencies are real, bounded and never peers; no host package is imported at call time', () => {
   // 1. an open range or a peer entry binds the engine to whatever the dependency graph happens to
   //    carry (the shape that reached a user as #47, when `js-yaml: "*"` resolved to 5.x in a

@@ -522,6 +522,7 @@ test('Retry re-runs the open pass instead of only clearing the message', { timeo
   })
 })
 
+// @risk S-CLIENT/rail rep=shape:rail role=assert
 test('the rail form renders the control a collapsed sidebar actually shows', { timeout: 10_000 }, async () => {
   // #96: the rail must expose both its visible letter and an accessible name.
   await withClient(healthy(), async client => {

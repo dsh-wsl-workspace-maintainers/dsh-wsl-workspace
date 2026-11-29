@@ -143,6 +143,7 @@ test('the PATH lookup answers with a list, never throws', async () => {
 // a `fallback: true` resolution names the Electron executable, and an Electron
 // binary under a ConPTY writes nothing at all — so mounting the PTY world on it
 // makes every `bash` call fail with issue #40's message instead of degrading.
+// @risk S-HOST/shell-tier rep=shape:tier role=assert
 test('a fallback interpreter demotes the persistent shell, and only that', () => {
   const resolved = (fallback) => ({
     path: fallback ? ELECTRON : BUNDLED,

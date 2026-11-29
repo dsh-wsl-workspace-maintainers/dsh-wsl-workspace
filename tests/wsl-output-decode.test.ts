@@ -61,6 +61,7 @@ test('textOf reads a captured stream as UTF-8 text', () => {
   assert.equal(textOf('ok'), 'ok')
 })
 
+// @risk S-HOST/wsl-exe-path rep=shape:path-fallback role=assert
 test('the PATH-name spelling gains an absolute fallback, an explicit path does not', () => {
   // Issue #36: a host whose PATH omits System32 could run everything except listDistros.
   const original = process.env.SystemRoot
@@ -129,6 +130,7 @@ test('listDistros() parses a UTF-16LE listing without spawning wsl.exe', () => {
   assert.deepEqual(report.distros, ['Ubuntu', 'docker-desktop', 'Ubuntu-24.04'])
 })
 
+// @risk S-HOST/spawn-result rep=shape:spawn-result role=assert
 test('issue #35: discovery survives a host wrapper that drops util.promisify metadata', () => {
   // The defect: Desktop replaces `child_process.execFile` with a plain wrapper for `windowsHide: true`,
   // the wrapper inherits no `util.promisify.custom`, `promisify(execFile)` then resolves to *stdout

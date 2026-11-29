@@ -24,10 +24,10 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import yaml from 'js-yaml'
 import { TEST_PLAN, testPlanCatalogRows } from '../ci/test-plan.mjs'
-import { CONTRACTS, LEGACY, SEAMS, allClasses } from '../ci/risk-model.mjs'
+import { CONTRACTS, LEGACY, PROBES, SEAMS, allClasses } from '../ci/risk-model.mjs'
 import {
   boundaryConstants, checkAddresses, checkBoundaries, checkCoverage, checkDuplicates, checkModel,
-  checkOrphans, classRows, gapRows, scanAnnotations, seamRows,
+  checkOrphans, checkProbes, classRows, gapRows, probeRows, scanAnnotations, seamRows,
 } from '../ci/risk-map.mjs'
 import { UNITS } from '../tests/replay/defects.mjs'
 import { subjectExists } from './parity/derive.mjs'
@@ -234,6 +234,16 @@ test('the check catalogue projects every planned bucket and metadata layer', () 
     'the catalogue bucket table must be regenerated from ci/test-plan.mjs after a plan change')
 })
 
+test('the probe registry is wired to real files and plan buckets', () => {
+  assert.deepEqual(checkProbes(), [])
+  assert.ok(Object.keys(PROBES).length >= 12, 'the apparatus probe registry is empty or lost')
+  for (const probe of Object.values(PROBES)) {
+    assert.ok(['S-HOST', 'S-INSTALL', 'S-PROCESS', 'S-PRESET', 'S-CLIENT', 'S-JOBS'].includes(probe.seam),
+      `${probe.file} names an unknown seam ${probe.seam}`)
+    assert.ok(typeof probe.observes === 'string' && probe.observes.length > 20, `${probe.file} has no observation`)
+  }
+})
+
 test('the check catalogue projects the seam map, class map and gaps', () => {
   const catalog = readFileSync(new URL('../docs/CHECK-CATALOG.md', import.meta.url), 'utf8')
   const section = marker => catalog.match(new RegExp(`<!-- ${marker}:START -->([\\s\\S]*?)<!-- ${marker}:END -->`))?.[1]
@@ -244,8 +254,10 @@ test('the check catalogue projects the seam map, class map and gaps', () => {
   }
   assert.deepEqual(rows('TEST-RISK-MAP'), seamRows(),
     'the seam table must be regenerated from ci/risk-model.mjs')
+  assert.deepEqual(rows('TEST-PROBE-MAP'), probeRows(),
+    'the apparatus probe table must be regenerated from the probe registry')
   assert.deepEqual(rows('TEST-CLASS-MAP'), classRows(SCANNED.checks, UNITS),
-    'the class table must be regenerated from the @risk pragmas')
+    'the class table must be regenerated from the @risk pragmas and the probe registry')
   assert.deepEqual(rows('TEST-RISK-GAPS'), gapRows(),
     'the gap table must name every residual class')
   assert.ok(gapRows().length >= 1, 'a map with no residual gap is claiming the apparatus is complete')

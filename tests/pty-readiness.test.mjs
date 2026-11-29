@@ -7,7 +7,7 @@
  * that host reaches the state the backend's completion check looks for. Nothing
  * here spawns anything: each case hands the probe a fake terminal face whose shell
  * is described by two properties — the prompt it prints and whether it answers a
- * command at all — and a short budget, so a never-ready case costs 400 ms rather
+ * command at all — and a short budget, so a never-ready case costs 200 ms rather
  * than the production 15 s.
  *
  * The two prompt shapes are the measured ones: `DEFAULT_PROMPT` is what the shipped
@@ -29,7 +29,7 @@ import {
 } from '../src/host/pty-readiness.ts'
 
 const PATHS = { relayPath: 'D:/fake/lib/wsl-relay.js', nodePath: 'D:/fake/node.exe' }
-const BUDGET_MS = 400
+const BUDGET_MS = 200
 /** A registered workspace path: the cwd shape a WSL session actually gets. */
 const PROBE_CWD = String.raw`\\wsl.localhost\Ubuntu\home`
 

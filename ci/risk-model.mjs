@@ -49,8 +49,33 @@ export const CONTRACTS = Object.freeze({
 })
 
 /**
+ * Existing apparatus that observes a seam but is not a `node:test` file: a profile boot, a probe, a
+ * scheduled compatibility window, a weekly drift radar. The class table links these by name so a
+ * class is not "replay-only" when a per-PR probe already observes the same branch. `runs` is derived
+ * from the bucket's gate in `scripts/risk-map.mjs`; `bucket: null` carries its own cadence.
+ */
+export const PROBES = Object.freeze({
+  'host-materialize': { file: 'tests/host-materialize.mjs', bucket: 'node', seam: 'S-HOST', observes: 'boots a profile and asserts the materialised rows.' },
+  'host-declare': { file: 'tests/host-declare.mjs', bucket: 'node', seam: 'S-HOST', observes: 'declares the preset rows into the host.' },
+  'host-probe': { file: 'tests/support/host-probe.mjs', bucket: 'host-probe', seam: 'S-HOST', observes: 'a real host exposes the expected plugin surface.' },
+  'host-contract': { file: 'scripts/check-host-contract.mjs', bucket: 'contract', seam: 'S-HOST', observes: 'the names this plugin asks the host to honour.' },
+  'compat-window': { file: 'scripts/verify-dsh-compat.sh', bucket: 'compat', seam: 'S-HOST', observes: 'each declared host release installs, starts, answers and uninstalls.' },
+  'drift-radar': { file: 'scripts/probe-upstream.mjs', bucket: null, runs: 'weekly', seam: 'S-HOST', observes: 'the upstream host pin moved.' },
+  'consumer-coverage': { file: 'tests/consumer-coverage.test.mjs', bucket: 'node', seam: 'S-HOST', observes: 'the 45 consumer pairs and the evidence behind each row; the ledger certifies 5 executions.' },
+  'rc2-consumers': { file: 'tests/support/rc2-consumers.mjs', bucket: 'seams', seam: 'S-HOST', observes: 'five host consumers mounted and called once.' },
+  'realm-probe': { file: 'tests/support/realm-probe.mjs', bucket: 'seams', seam: 'S-HOST', observes: 'read_image answers in the root realm and throws in the isolate realm, with the mutation control.' },
+  'confine-probe': { file: 'tests/support/confine-probe.mjs', bucket: 'seams', seam: 'S-HOST', observes: 'run_code resolves the host ACL runner at the root realm; the no-op answers only in wsl-world.' },
+  'host-profile-isolation': { file: 'tests/host-profile-isolation.mjs', bucket: 'profile', seam: 'S-INSTALL', observes: 'a profile-shaped tree and the hoisted js-yaml major.' },
+  'artifact-identity': { file: 'scripts/verify-artifact-identity.mjs', bucket: 'artifact-identity', seam: 'S-INSTALL', observes: 'ignore-scripts and prepack builds produce byte-identical tarballs.' },
+  'lib-sync': { file: 'scripts/verify-lib-sync.mjs', bucket: 'lib-sync', seam: 'S-INSTALL', observes: 'the committed lib/ bytes match HEAD.' },
+  'bash-session-real': { file: 'scripts/compatibility/bash-session-real.mjs', bucket: 'wsl-src', seam: 'S-PROCESS', observes: 'a real distribution session survives a deadline, a cancel and a restart.' },
+  'three-arm': { file: 'tests/support/three-arm-runner.mjs', bucket: 'three-arm', seam: 'S-HOST', observes: 'A/B/C sessions; manual, and C has no negative control yet.' },
+})
+
+/**
  * `coverage` says what kind of evidence a class must have:
  *   test     — at least one `role=assert` pragma on a live test/it
+ *   probe    — an existing probe/script observes the branch (`probe` names it)
  *   replay   — at least one canonical replay unit names it (a re-plantable historical defect)
  *   manual   — `evidence` names the manual command that observes it
  *   residual — nothing observes it yet; `reason` is the honest gap, not a pass
@@ -80,7 +105,7 @@ export const SEAMS = Object.freeze({
       'signal': { rep: 'signal:SIGKILL', expect: 'a killed run carries a signal and no numeric code.', coverage: 'test' },
       'cancel': { rep: 'event:abort', expect: 'caller cancellation is distinct from timeout and the next call is usable.', coverage: 'test' },
       'lifetime': { rep: 'event:dispose', expect: 'a disposed session refuses work and takes its shell down.', coverage: 'test' },
-      'timeout': { rep: 'at:120000', expect: 'a timed-out call is bounded and does not replay a live command.', coverage: 'manual', evidence: 'npm run test:wsl (bash-session-real)' },
+      'timeout': { rep: 'at:120000', expect: 'a timed-out call is bounded and does not replay a live command.', coverage: 'probe', probe: 'bash-session-real' },
     },
   },
   'S-PROTOCOL': {
@@ -147,7 +172,7 @@ export const SEAMS = Object.freeze({
       'output-once': { rep: 'event:race', expect: 'a completion racing repeated polling delivers each chunk exactly once.', coverage: 'test' },
       'pull-source': { rep: 'shape:pull', expect: 'the produced job feeds the registry’s pull-source, so job_output is never silently empty.', coverage: 'test' },
       'concurrency': { rep: 'concurrent:n', expect: 'concurrent jobs keep processes, cursors and outcomes independent.', coverage: 'test' },
-      'producer-roster': { rep: 'shape:roster', expect: 'a minimal roster that was transformed does not mount a producer for tools it lacks.', coverage: 'replay' },
+      'producer-roster': { rep: 'shape:roster', expect: 'a minimal roster that was transformed does not mount a producer for tools it lacks.', coverage: 'test' },
     },
   },
   'S-PRESET': {
@@ -158,9 +183,9 @@ export const SEAMS = Object.freeze({
     classes: {
       'delegation-group': { rep: 'shape:nested', expect: 'nested delegation groups are removed whole without dropping ordinary config.', coverage: 'test' },
       'persona-shape': { rep: 'shape:persona', expect: 'every appendable persona shape gains the WSL environment note.', coverage: 'test' },
-      'persona-placeholder': { rep: 'shape:template', expect: 'a persona carrying {{cwd}} is resolved or refused instead of failing at turn 1.', coverage: 'replay' },
+      'persona-placeholder': { rep: 'shape:template', expect: 'a persona carrying {{cwd}} is resolved or refused instead of failing at turn 1.', coverage: 'test' },
       'variant-empty': { rep: 'empty:source', expect: 'an empty or unknown source still produces exactly one world.', coverage: 'test' },
-      'bare-import': { rep: 'shape:file-row', expect: 'a file: row imports a declared package instead of failing at load.', coverage: 'replay' },
+      'bare-import': { rep: 'shape:file-row', expect: 'a file: row imports a declared package instead of failing at load.', coverage: 'probe', probe: 'host-profile-isolation', probes: ['host-materialize', 'host-declare'] },
       'failure-cap': { rep: 'at:16', expect: 'variant failures are capped at 16 with the truncated count named.', coverage: 'residual', reason: 'MAX_VARIANT_FAILURES is not exercised by a boundary test.' },
       'reason-cap': { rep: 'at:300', expect: 'a failure reason is truncated at 300 characters.', coverage: 'residual', reason: 'MAX_VARIANT_REASON_CHARS is not exercised by a boundary test.' },
     },
@@ -171,15 +196,15 @@ export const SEAMS = Object.freeze({
     contracts: ['R-HOST-COMPAT', 'R-REALM-BOUNDARY'],
     assumption: 'the service name, spawn result, version window and mount scope the host publishes are the ones this plugin reads.',
     classes: {
-      'service-namespace': { rep: 'shape:namespace', expect: 'the preset roster is read by its namespace key, not a bare service name.', coverage: 'test' },
-      'spawn-result': { rep: 'shape:spawn-result', expect: 'a host wrapper without promisify metadata still settles as { stdout, stderr }.', coverage: 'replay' },
-      'version-window': { rep: 'shape:version', expect: 'an unreadable or malformed host archive fails closed instead of being guessed.', coverage: 'test' },
-      'realm': { rep: 'kind:realm', expect: 'a service is called in the realm that owns it, with a control for the other realm.', coverage: 'residual', reason: 'the three-arm harness records a declared provider/realm but has no negative control; it cannot prove realm ownership.' },
-      'run-code-guard': { rep: 'mode:workspace-write', expect: 'only workspace-write on a WSL 9P root is refused, with a named cause and exits.', coverage: 'test' },
-      'duplicate-tool': { rep: 'shape:collision', expect: 'two rows claiming the same tool name are a collision, not a silent second mount.', coverage: 'replay' },
-      'shell-tier': { rep: 'shape:tier', expect: 'a fallback interpreter demotes the world instead of mounting a PTY that writes nothing.', coverage: 'replay' },
-      'wsl-exe-path': { rep: 'shape:path-fallback', expect: 'a wsl.exe outside PATH is found by absolute fallback; an explicit path is not overridden.', coverage: 'replay' },
-      'image-mount': { rep: 'shape:mount', expect: 'the image reader is mounted exactly once, with its fs provider present.', coverage: 'replay' },
+      'service-namespace': { rep: 'shape:namespace', expect: 'the preset roster is read by its namespace key, not a bare service name.', coverage: 'test', probes: ['host-materialize', 'host-declare', 'host-probe', 'consumer-coverage', 'rc2-consumers'] },
+      'spawn-result': { rep: 'shape:spawn-result', expect: 'a host wrapper without promisify metadata still settles as { stdout, stderr }.', coverage: 'test' },
+      'version-window': { rep: 'shape:version', expect: 'an unreadable or malformed host archive fails closed instead of being guessed.', coverage: 'test', probes: ['host-contract', 'compat-window', 'drift-radar'] },
+      'realm': { rep: 'kind:realm', expect: 'a service is called in the realm that owns it, with a control for the other realm.', coverage: 'probe', probe: 'realm-probe', probes: ['confine-probe', 'rc2-consumers', 'three-arm'], note: 'the per-PR arm is the seams ledger; the three-arm arm is manual and C has no negative control.' },
+      'run-code-guard': { rep: 'mode:workspace-write', expect: 'only workspace-write on a WSL 9P root is refused, with a named cause and exits.', coverage: 'test', probes: ['confine-probe'] },
+      'duplicate-tool': { rep: 'shape:collision', expect: 'two rows claiming the same tool name are a collision, not a silent second mount.', coverage: 'test', probes: ['host-contract'] },
+      'shell-tier': { rep: 'shape:tier', expect: 'a fallback interpreter demotes the world instead of mounting a PTY that writes nothing.', coverage: 'test' },
+      'wsl-exe-path': { rep: 'shape:path-fallback', expect: 'a wsl.exe outside PATH is found by absolute fallback; an explicit path is not overridden.', coverage: 'test' },
+      'image-mount': { rep: 'shape:mount', expect: 'the image reader is mounted exactly once, with its fs provider present.', coverage: 'test' },
       'request-body': { rep: 'at:1048576', expect: 'a request body over 1 MiB is refused by name.', coverage: 'residual', reason: 'MAX_BODY_BYTES is not exercised by a boundary test.' },
     },
   },
@@ -193,7 +218,7 @@ export const SEAMS = Object.freeze({
       'empty-error': { rep: 'empty:text', expect: 'no reachable state draws an error row around nothing.', coverage: 'test' },
       'roster-failure': { rep: 'shape:failure', expect: 'a roster refusal names the variant and the host-provided reason.', coverage: 'test' },
       'reference-translation': { rep: 'shape:reference', expect: 'a WSL reference translates to the resource the session can read.', coverage: 'test' },
-      'rail': { rep: 'shape:rail', expect: 'a collapsed sidebar never shows a lone W.', coverage: 'replay' },
+      'rail': { rep: 'shape:rail', expect: 'a collapsed sidebar never shows a lone W.', coverage: 'test' },
       'call-timeout': { rep: 'at:30000', expect: 'a route call is bounded at 30 s.', coverage: 'residual', reason: 'CALL_TIMEOUT_MS is not exercised by a boundary test.' },
     },
   },
@@ -213,10 +238,10 @@ export const SEAMS = Object.freeze({
     contracts: ['R-PACKAGING-CLOSURE'],
     assumption: 'the tarball’s dependency closure is the one the profile will resolve at load time, not the one this checkout has.',
     classes: {
-      'closure-declared': { rep: 'shape:manifest', expect: 'every src/ specifier is declared in the manifest.', coverage: 'test' },
-      'profile-load': { rep: 'shape:profile', expect: 'a profile-shaped tree loads the published entry or names the missing package.', coverage: 'test' },
-      'js-yaml': { rep: 'shape:major', expect: 'an incompatible hoisted js-yaml major is pinned or reported, not guessed.', coverage: 'replay' },
-      'stale-bundle': { rep: 'shape:stale', expect: 'the published tarball carries the same world as src/.', coverage: 'replay' },
+      'closure-declared': { rep: 'shape:manifest', expect: 'every src/ specifier is declared in the manifest.', coverage: 'test', probes: ['compat-window'] },
+      'profile-load': { rep: 'shape:profile', expect: 'a profile-shaped tree loads the published entry or names the missing package.', coverage: 'test', probes: ['host-profile-isolation'] },
+      'js-yaml': { rep: 'shape:major', expect: 'an incompatible hoisted js-yaml major is pinned or reported, not guessed.', coverage: 'test', probes: ['host-profile-isolation'] },
+      'stale-bundle': { rep: 'shape:stale', expect: 'the published tarball carries the same world as src/.', coverage: 'probe', probe: 'artifact-identity', probes: ['lib-sync'] },
     },
   },
   'S-APPARATUS': {
@@ -272,7 +297,7 @@ export const BOUNDARIES = Object.freeze({
  */
 export const LEGACY = Object.freeze({
   'tests/wsl-bash-protocol.test.ts': 16,
-  'tests/wsl-output-decode.test.ts': 9,
+  'tests/wsl-output-decode.test.ts': 7,
   'tests/capabilities/path-fs.test.mjs': 0,
   'tests/fs-policy.test.ts': 6,
   'tests/wsl-bash-session.test.ts': 5,
@@ -285,14 +310,14 @@ export const LEGACY = Object.freeze({
   'tests/capabilities/skills.test.mjs': 17,
   'tests/capabilities/preset-declaration.test.mjs': 0,
   'tests/capabilities/preset-persona-shape.test.mjs': 0,
-  'tests/capabilities/preset.test.mjs': 2,
+  'tests/capabilities/preset.test.mjs': 1,
   'tests/capabilities/client-apply.test.mjs': 6,
   'tests/host-version.test.ts': 11,
   'tests/capabilities/run-code.test.mjs': 2,
-  'tests/client-dom.test.mjs': 25,
+  'tests/client-dom.test.mjs': 24,
   'tests/capabilities/client-references.test.mjs': 3,
   'tests/capabilities/workspace.test.mjs': 0,
-  'tests/install-shapes.test.mjs': 1,
+  'tests/install-shapes.test.mjs': 0,
   'tests/mutation-gate.test.mjs': 3,
 })
 

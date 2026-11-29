@@ -158,6 +158,7 @@ test('a persistent world also mounts the background-job producer', () => {
   assert.ok(noSearch.includes('jobs-wsl'), 'the producer does not depend on the search suite being mounted')
 })
 
+// @risk S-JOBS/producer-roster rep=shape:roster role=assert
 test('a producer is never mounted without the job tools that read it', () => {
   // Minimal mode mounts neither: a job id nothing can read is worse than no
   // producer, and the mode's own one-tool shell contract is not ours to widen.

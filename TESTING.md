@@ -104,7 +104,7 @@ npm run risk-map:report        # the migration view; never red
 npm run risk-map:write-docs    # regenerate the three sections of docs/CHECK-CATALOG.md
 ```
 
-A class whose `coverage` is `test` needs a live `role=assert`; `replay` needs a unit in `tests/replay/defects.mjs`; `manual` names its maintainer command; `residual` states the honest gap and appears in the catalogue's gap table. The `LEGACY` counts in the model are a ratchet: annotate a check, lower the count in the same change. `tests/risk-map.test.mjs` has the positive controls (duplicate, ordinary representative, stray pragma, dynamic-name parser).
+A class whose `coverage` is `test` needs a live `role=assert`; `probe` means an existing apparatus probe observes it (the class names the probe in `ci/risk-model.mjs`); `manual` names its maintainer command; `residual` states the honest gap and appears in the catalogue's gap table. The class table also carries a **`Runs`** column derived from the bucket gate: `per-PR`, `per-PR (ledger)` for `test:seams`, `scheduled` for `compat`, `weekly` for the drift radar, `manual`, `historical` or `none`. The `PROBES` registry in `ci/risk-model.mjs` links the profile boots, host probe, contract, compatibility window, drift radar, consumer ledgers and the realm/confine/rc2 probes; `npm run risk-map:check` refuses a probe whose file or bucket step is missing. The `LEGACY` counts in the model are a ratchet: annotate a check, lower the count in the same change. `tests/risk-map.test.mjs` has the positive controls (duplicate, ordinary representative, stray pragma, dynamic-name parser, skipped assert).
 
 ## Three-arm Host / plugin / boundary attribution
 

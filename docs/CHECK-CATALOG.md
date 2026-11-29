@@ -71,92 +71,116 @@ The map is generated from [`ci/risk-model.mjs`](../ci/risk-model.mjs) and the `@
 | `S-APPARATUS` | `P2` | `test apparatus ↔ shipped product` | `R-APPARATUS-INTEGRITY` | `the check that reports green actually read the shipped object and could have gone red.` |
 <!-- TEST-RISK-MAP:END -->
 
+### Apparatus probes
+
+The map's classes are product branches; the checks that actually boot a host, call a consumer or wait for a release are not `node:test` files. This table links them, so a class is not called "uncovered" when a per-PR probe already observes the same branch. `Runs` is derived from the bucket's gate: `per-PR` for `unit`/`node`/`capabilities`/`client`/`win32`/`wsl-gate`/`profile`, `per-PR (ledger)` for `test:seams`, `scheduled` for `compat`, `weekly` for the drift radar, `manual` for the three-arm runner.
+
+<!-- TEST-PROBE-MAP:START -->
+| Probe | Seam | Bucket | Runs | Observes |
+| --- | --- | --- | --- | --- |
+| `host-materialize` | `S-HOST` | `node` | `per-PR` | `boots a profile and asserts the materialised rows.` |
+| `host-declare` | `S-HOST` | `node` | `per-PR` | `declares the preset rows into the host.` |
+| `host-probe` | `S-HOST` | `host-probe` | `per-PR` | `a real host exposes the expected plugin surface.` |
+| `host-contract` | `S-HOST` | `contract` | `per-PR` | `the names this plugin asks the host to honour.` |
+| `compat-window` | `S-HOST` | `compat` | `scheduled` | `each declared host release installs, starts, answers and uninstalls.` |
+| `drift-radar` | `S-HOST` | `—` | `weekly` | `the upstream host pin moved.` |
+| `consumer-coverage` | `S-HOST` | `node` | `per-PR` | `the 45 consumer pairs and the evidence behind each row; the ledger certifies 5 executions.` |
+| `rc2-consumers` | `S-HOST` | `seams` | `per-PR (ledger)` | `five host consumers mounted and called once.` |
+| `realm-probe` | `S-HOST` | `seams` | `per-PR (ledger)` | `read_image answers in the root realm and throws in the isolate realm, with the mutation control.` |
+| `confine-probe` | `S-HOST` | `seams` | `per-PR (ledger)` | `run_code resolves the host ACL runner at the root realm; the no-op answers only in wsl-world.` |
+| `host-profile-isolation` | `S-INSTALL` | `profile` | `per-PR` | `a profile-shaped tree and the hoisted js-yaml major.` |
+| `artifact-identity` | `S-INSTALL` | `artifact-identity` | `per-PR` | `ignore-scripts and prepack builds produce byte-identical tarballs.` |
+| `lib-sync` | `S-INSTALL` | `lib-sync` | `per-PR` | `the committed lib/ bytes match HEAD.` |
+| `bash-session-real` | `S-PROCESS` | `wsl-src` | `per-PR` | `a real distribution session survives a deadline, a cancel and a restart.` |
+| `three-arm` | `S-HOST` | `three-arm` | `manual` | `A/B/C sessions; manual, and C has no negative control yet.` |
+<!-- TEST-PROBE-MAP:END -->
+
 ### Equivalence classes
 
-One row is one **decision branch**, not one input value. The representative is a boundary value or a result shape (`at:32768`, `shape:echo`), never an ordinary input; `ordinary` is not an allowed kind. `coverage=test` means a `role=assert` pragma names it; `replay` means a re-plantable historical defect; `manual` names the maintainer command that observes it; `residual` is the honest gap. A second assert on the same class and representative is a duplicate — one branch, two tests.
+One row is one **decision branch**, not one input value. The representative is a boundary value or a result shape (`at:32768`, `shape:echo`), never an ordinary input; `ordinary` is not an allowed kind. `coverage=test` means a `role=assert` pragma names it; `probe` means an existing apparatus probe observes it; `replay` means a re-plantable historical defect; `manual` names the maintainer command; `residual` is the honest gap. `Runs` is derived from the bucket gate, so a class with a test in `test:unit` reads `per-PR`, while a class whose only evidence is `test:replay` reads `historical`. A second assert on the same class and representative is a duplicate — one branch, two tests.
 
 <!-- TEST-CLASS-MAP:START -->
-| Seam/Class | Representative | Expected | Coverage | Evidence |
-| --- | --- | --- | --- | --- |
-| `S-PATH/roundtrip` | `shape:unc` | `UNC, drive and Linux spellings round-trip without changing identity.` | `test` | `path-fs.test.mjs :: path shapes round-trip without changing identity` |
-| `S-PATH/refuse-malformed` | `malformed:null` | `empty, relative, NUL and malformed distro inputs fail explicitly.` | `test` | `path-fs.test.mjs :: empty, relative, NUL and malformed distro inputs fail explicitly` |
-| `S-PATH/long` | `above:260` | `a path past MAX_PATH is preserved rather than truncated.` | `test` | `path-fs.test.mjs :: long path boundaries are preserved rather than truncated` |
-| `S-PATH/case-fold` | `shape:case` | `Windows keys unify case and separator spelling.` | `test` | `path-fs.test.mjs :: canonical Windows keys unify case and separator spelling` |
-| `S-PATH/policy-outside` | `mode:workspace-write` | `a write outside the resolved workspace is denied.` | `test` | `fs-policy.test.ts :: workspace-write denies a write outside the workspace` |
-| `S-PROCESS/exit-nonzero` | `at:1` | `exitCode 1 is a result, not a throw.` | `test` | `wsl-jobs.test.ts :: a finished job reports its exit code, and a live one is not an outcome` |
-| `S-PROCESS/spill` | `above:262144` | `the tail stays in memory and the whole stream is named on disk.` | `test` | `wsl-bash-parity.test.ts :: a spilled stderr names its own path and says that path holds the whole stream` |
-| `S-PROCESS/signal` | `signal:SIGKILL` | `a killed run carries a signal and no numeric code.` | `test` | `fake-child-process.test.mjs :: a scripted SIGKILL arrives as a killed error with the options the caller passed` |
-| `S-PROCESS/cancel` | `event:abort` | `caller cancellation is distinct from timeout and the next call is usable.` | `test` | `wsl-bash-session.test.ts :: a caller abort is the caller's action, never a timeout, and the command is not re-run` |
-| `S-PROCESS/lifetime` | `event:dispose` | `a disposed session refuses work and takes its shell down.` | `test` | `wsl-bash-session.test.ts :: a disposed session refuses further work and takes its shell down` |
-| `S-PROCESS/timeout` | `at:120000` | `a timed-out call is bounded and does not replay a live command.` | `manual` | `npm run test:wsl (bash-session-real)` |
-| `S-PROTOCOL/frame-partial` | `shape:partial` | `a frame that has not fully arrived does not settle.` | `test` | `wsl-bash-protocol.test.ts :: a frame that has not fully arrived does not settle` |
-| `S-PROTOCOL/record-partial` | `shape:record-partial` | `a completion record without its state record does not settle.` | `test` | `wsl-bash-protocol.test.ts :: a completion record without its state record does not settle` |
-| `S-PROTOCOL/frame-tail` | `above:20` | `every tail the line editor could deliver is recognised as protocol.` | `test` | `wsl-bash-protocol.test.ts :: every tail the line editor could deliver is recognised as protocol` |
-| `S-PROTOCOL/frame-echo` | `shape:echo` | `the shell echo is dropped; the command’s own stderr is not.` | `test` | `wsl-bash-protocol.test.ts :: the shell echo of a frame is dropped from stderr, and the command’s own stderr is not` |
-| `S-PROTOCOL/frame-nonce` | `shape:forged` | `a foreign nonce never settles a call.` | `test` | `wsl-bash-protocol.test.ts :: a record for a different nonce never settles — a forged sentinel cannot end the call` |
-| `S-PROTOCOL/frame-status` | `malformed:status` | `a non-numeric status is treated as no record.` | `test` | `wsl-bash-protocol.test.ts :: a non-numeric status is treated as no record at all` |
-| `S-PROTOCOL/frame-two` | `shape:two` | `two frames on one stream are read in order.` | `test` | `wsl-bash-protocol.test.ts :: two frames on one stream are read in order` |
-| `S-PROTOCOL/strip-whole` | `shape:record` | `the whole record is removed, not just its head.` | `test` | `wsl-bash-protocol.test.ts :: stripRecords removes the whole record, not just its head` |
-| `S-PROTOCOL/snapshot-cap` | `at:65536` | `a snapshot over the 2^16 cap names the omission instead of dropping the function.` | `test` | `wsl-bash-protocol.test.ts :: a snapshot that could not carry a body names it, and says what was never at risk` |
-| `S-PROTOCOL/stdin-cap` | `at:32768` | `32768 bytes are accepted; 32769 are refused by name, never truncated.` | `test` | `wsl-bash-protocol.test.ts :: an input over the frame ceiling is refused by name, never truncated` |
-| `S-PROTOCOL/decode-utf16` | `encoding:utf16le` | `a NUL-bearing capture is decoded as UTF-16LE.` | `test` | `wsl-output-decode.test.ts :: a UTF-16LE capture is decoded by its NUL bytes, not read as UTF-8` |
-| `S-PROTOCOL/decode-empty` | `empty:0` | `an empty capture is an empty string and never throws.` | `test` | `wsl-output-decode.test.ts :: an empty capture decodes to an empty string and never throws` |
-| `S-PROTOCOL/decode-odd` | `encoding:odd` | `an odd-length buffer does not throw.` | `test` | `wsl-output-decode.test.ts :: an odd-length buffer does not throw` |
-| `S-PROTOCOL/decode-nul-utf8` | `encoding:nul-utf8` | `a NUL inside valid UTF-8 is not read as UTF-16LE.` | `residual` | `residual: tech-debt D is a declared red; the decoder still treats any NUL as UTF-16LE.` |
-| `S-SEARCH/unc-target` | `shape:unc` | `UNC, registered-drive and Linux targets resolve; non-world cwds are refused.` | `test` | `search.test.mjs :: search resolves UNC, registered drive and Linux targets, and refuses non-world cwds` |
-| `S-SEARCH/argv-passthrough` | `shape:argv` | `every model value after the fixed script stays one element.` | `test` | `search.test.mjs :: search argv keeps every model value after the fixed script as one element` |
-| `S-SEARCH/parse-nul` | `encoding:nul` | `NUL-framed, multi-byte records parse and only a truncated tail is dropped.` | `test` | `wsl-search.test.ts :: parses NUL-framed, multi-byte grep records and drops only a truncated tail` |
-| `S-SEARCH/caps` | `at:250` | `max-1 and max are complete; max+1 is capped, in both text and card.` | `test` | `wsl-search.test.ts :: treats max-1 and max as complete and max+1 as capped in both text and card` |
-| `S-SEARCH/drive-cwd` | `shape:drive` | `a registered drive workspace is not refused as a non-world cwd.` | `test` | `wsl-search.test.ts :: does not refuse a registered drive workspace (#86)` |
-| `S-SKILLS/depth` | `at:4` | `depth 0 and 4 are discovered; depth 5 is excluded.` | `test` | `skills.test.mjs :: discovery includes depth zero and depth four but excludes depth five` |
-| `S-SKILLS/roots` | `at:64` | `the root budget stops at 64 and keeps marker order.` | `test` | `skills.test.mjs :: the root budget stops at 64 and preserves dsh-before-agents marker order` |
-| `S-SKILLS/visited` | `at:4096` | `the scan stops at 4096 visited directories and reports that the catalog is partial.` | `test` | `skills.test.mjs :: a catalog cut by the 4096-directory budget says it is partial` |
-| `S-SKILLS/link-budget` | `at:32` | `one lookup hands at most 32 unresolved links to the distribution.` | `test` | `skills.test.mjs :: one lookup hands at most 32 unresolved links to the distribution` |
-| `S-SKILLS/cache-create` | `event:create` | `creating a skill invalidates the cached catalog.` | `test` | `skills.test.mjs :: creating a skill invalidates the cached catalog on a cheap poll` |
-| `S-SKILLS/cache-serve` | `event:serve` | `cached lookups return independent arrays without re-reading.` | `test` | `skills.test.mjs :: cached lookups return independent arrays without re-reading the catalog` |
-| `S-SKILLS/block-scalar` | `shape:block` | `literal and folded block scalars keep their distinct line semantics.` | `test` | `skills.test.mjs :: literal and folded block scalars preserve their distinct line semantics` |
-| `S-SKILLS/scan-root` | `shape:ancestor` | `the nearest Git ancestor bounds the walk while nested projects join.` | `test` | `skills.test.mjs :: the nearest Git ancestor bounds discovery while nested projects still join` |
-| `S-SKILLS/ancestor` | `at:64` | `the ancestor walk is bounded at 64 levels.` | `residual` | `residual: the 64-level ancestor ceiling is not exercised by a test.` |
-| `S-SKILLS/cache-size` | `at:32` | `the cache evicts past 32 entries.` | `residual` | `residual: no test drives the cache past its 32-entry ceiling.` |
-| `S-SKILLS/concurrency` | `at:16` | `the walk keeps at most 16 concurrent probes.` | `residual` | `residual: WALK_CONCURRENCY is a scheduling budget; no test observes the concurrency.` |
-| `S-SKILLS/refresh-cadence` | `at:3000` | `a new nested skills root becomes visible on the refresh cadence.` | `test` | `skills.test.mjs :: a new nested skills root becomes visible on the discovery cadence` |
-| `S-JOBS/output-once` | `event:race` | `a completion racing repeated polling delivers each chunk exactly once.` | `test` | `jobs.test.mjs :: completion racing repeated polling delivers each output chunk exactly once` |
-| `S-JOBS/pull-source` | `shape:pull` | `the produced job feeds the registry’s pull-source, so job_output is never silently empty.` | `test` | `wsl-jobs.test.ts :: the produced job feeds the registry's pull-source output channel, so job_output is never silently empty` |
-| `S-JOBS/concurrency` | `concurrent:n` | `concurrent jobs keep processes, cursors and outcomes independent.` | `test` | `jobs.test.mjs :: N concurrent jobs keep processes, output cursors and outcomes independent` |
-| `S-JOBS/producer-roster` | `shape:roster` | `a minimal roster that was transformed does not mount a producer for tools it lacks.` | `replay` | `replay #5 (jobs-producer-without-tools)` |
-| `S-PRESET/delegation-group` | `shape:nested` | `nested delegation groups are removed whole without dropping ordinary config.` | `test` | `preset-declaration.test.mjs :: nested delegation groups are removed whole without dropping ordinary config` |
-| `S-PRESET/persona-shape` | `shape:persona` | `every appendable persona shape gains the WSL environment note.` | `test` | `preset-persona-shape.test.mjs :: every appendable persona shape gains the WSL environment note` |
-| `S-PRESET/persona-placeholder` | `shape:template` | `a persona carrying {{cwd}} is resolved or refused instead of failing at turn 1.` | `replay` | `replay #87 (persona-placeholder)` |
-| `S-PRESET/variant-empty` | `empty:source` | `an empty or unknown source still produces exactly one world.` | `test` | `preset.test.mjs :: an empty or unknown source still produces exactly one world` |
-| `S-PRESET/bare-import` | `shape:file-row` | `a file: row imports a declared package instead of failing at load.` | `replay` | `replay #89 (undeclared-bare-import)` |
-| `S-PRESET/failure-cap` | `at:16` | `variant failures are capped at 16 with the truncated count named.` | `residual` | `residual: MAX_VARIANT_FAILURES is not exercised by a boundary test.` |
-| `S-PRESET/reason-cap` | `at:300` | `a failure reason is truncated at 300 characters.` | `residual` | `residual: MAX_VARIANT_REASON_CHARS is not exercised by a boundary test.` |
-| `S-HOST/service-namespace` | `shape:namespace` | `the preset roster is read by its namespace key, not a bare service name.` | `test` | `client-apply.test.mjs :: remote.agentPresets binds a blank session with positional arguments` |
-| `S-HOST/spawn-result` | `shape:spawn-result` | `a host wrapper without promisify metadata still settles as { stdout, stderr }.` | `replay` | `replay #35 (execfile-result-shape)` |
-| `S-HOST/version-window` | `shape:version` | `an unreadable or malformed host archive fails closed instead of being guessed.` | `test` | `host-version.test.ts :: hostFamilyVersion fails closed when an Electron archive exists but is unreadable` |
-| `S-HOST/realm` | `kind:realm` | `a service is called in the realm that owns it, with a control for the other realm.` | `residual` | `residual: the three-arm harness records a declared provider/realm but has no negative control; it cannot prove realm ownership.` |
-| `S-HOST/run-code-guard` | `mode:workspace-write` | `only workspace-write on a WSL 9P root is refused, with a named cause and exits.` | `test` | `run-code.test.mjs :: the guard refuses only workspace-write on a WSL 9P root` |
-| `S-HOST/duplicate-tool` | `shape:collision` | `two rows claiming the same tool name are a collision, not a silent second mount.` | `replay` | `replay #105 (duplicate-tool-name)` |
-| `S-HOST/shell-tier` | `shape:tier` | `a fallback interpreter demotes the world instead of mounting a PTY that writes nothing.` | `replay` | `replay #40 (fallback-interpreter-demotes), replay #50 (shell-seam-and-tier)` |
-| `S-HOST/wsl-exe-path` | `shape:path-fallback` | `a wsl.exe outside PATH is found by absolute fallback; an explicit path is not overridden.` | `replay` | `replay #36 (wsl-exe-path-fallback)` |
-| `S-HOST/image-mount` | `shape:mount` | `the image reader is mounted exactly once, with its fs provider present.` | `replay` | `replay #54 (image-row-unmounted)` |
-| `S-HOST/request-body` | `at:1048576` | `a request body over 1 MiB is refused by name.` | `residual` | `residual: MAX_BODY_BYTES is not exercised by a boundary test.` |
-| `S-CLIENT/retry` | `event:retry` | `Retry re-runs the open pass instead of only clearing the message.` | `test` | `client-dom.test.mjs :: Retry re-runs the open pass instead of only clearing the message` |
-| `S-CLIENT/empty-error` | `empty:text` | `no reachable state draws an error row around nothing.` | `test` | `client-dom.test.mjs :: no reachable state draws an error row around nothing` |
-| `S-CLIENT/roster-failure` | `shape:failure` | `a roster refusal names the variant and the host-provided reason.` | `test` | `client-apply.test.mjs :: a broken roster entry names the variant and its reason` |
-| `S-CLIENT/reference-translation` | `shape:reference` | `a WSL reference translates to the resource the session can read.` | `test` | `client-references.test.mjs :: UNC and drive sessions translate in-distribution references without escaping the workspace` |
-| `S-CLIENT/rail` | `shape:rail` | `a collapsed sidebar never shows a lone W.` | `replay` | `replay #96 (rail-letter-blank)` |
-| `S-CLIENT/call-timeout` | `at:30000` | `a route call is bounded at 30 s.` | `residual` | `residual: CALL_TIMEOUT_MS is not exercised by a boundary test.` |
-| `S-WORKSPACE/remove-twice` | `event:remove` | `a drive workspace can be registered, read, removed and removed again.` | `test` | `workspace.test.mjs :: a drive workspace can be registered, read, removed and removed again` |
-| `S-WORKSPACE/canonical-spelling` | `shape:case` | `registration canonicalizes drive spelling and rejects foreign paths.` | `test` | `workspace.test.mjs :: registration canonicalizes drive spelling and rejects foreign paths` |
-| `S-INSTALL/closure-declared` | `shape:manifest` | `every src/ specifier is declared in the manifest.` | `test` | `install-shapes.test.mjs :: every specifier src/ imports is declared in the manifest` |
-| `S-INSTALL/profile-load` | `shape:profile` | `a profile-shaped tree loads the published entry or names the missing package.` | `test` | `install-shapes.test.mjs :: a profile-shaped tree loads the published entry; without the closure the failure names the package` |
-| `S-INSTALL/js-yaml` | `shape:major` | `an incompatible hoisted js-yaml major is pinned or reported, not guessed.` | `replay` | `replay #47 (js-yaml-unpinned)` |
-| `S-INSTALL/stale-bundle` | `shape:stale` | `the published tarball carries the same world as src/.` | `replay` | `replay #95 (stale-bundle-ships)` |
-| `S-APPARATUS/fail-closed-empty` | `empty:report` | `an invalid or empty mutation report is not a pass.` | `test` | `mutation-gate.test.mjs :: mutation gate fails closed on invalid or empty reports` |
-| `S-APPARATUS/timeout-observed` | `shape:timeout-red` | `a timeout after an observed test failure is a catch; a silent timeout is an error.` | `test` | `mutation-gate.test.mjs :: a timeout after an observed test failure is a catch; a silent timeout is an error` |
-| `S-APPARATUS/empty-highrisk` | `empty:highrisk` | `a report with zero canonical rows fails closed.` | `test` | `mutation-gate.test.mjs :: a report with no canonical row is not a pass` |
-| `S-APPARATUS/plant-address` | `shape:plant` | `every replay plant addresses exactly one spot; a stale plant is not a catch.` | `manual` | `npm run test:replay -- --dry` |
+| Seam/Class | Representative | Expected | Coverage | Runs | Evidence |
+| --- | --- | --- | --- | --- | --- |
+| `S-PATH/roundtrip` | `shape:unc` | `UNC, drive and Linux spellings round-trip without changing identity.` | `test` | `per-PR` | `path-fs.test.mjs :: path shapes round-trip without changing identity` |
+| `S-PATH/refuse-malformed` | `malformed:null` | `empty, relative, NUL and malformed distro inputs fail explicitly.` | `test` | `per-PR` | `path-fs.test.mjs :: empty, relative, NUL and malformed distro inputs fail explicitly` |
+| `S-PATH/long` | `above:260` | `a path past MAX_PATH is preserved rather than truncated.` | `test` | `per-PR` | `path-fs.test.mjs :: long path boundaries are preserved rather than truncated` |
+| `S-PATH/case-fold` | `shape:case` | `Windows keys unify case and separator spelling.` | `test` | `per-PR` | `path-fs.test.mjs :: canonical Windows keys unify case and separator spelling` |
+| `S-PATH/policy-outside` | `mode:workspace-write` | `a write outside the resolved workspace is denied.` | `test` | `per-PR` | `fs-policy.test.ts :: workspace-write denies a write outside the workspace` |
+| `S-PROCESS/exit-nonzero` | `at:1` | `exitCode 1 is a result, not a throw.` | `test` | `per-PR` | `wsl-jobs.test.ts :: a finished job reports its exit code, and a live one is not an outcome` |
+| `S-PROCESS/spill` | `above:262144` | `the tail stays in memory and the whole stream is named on disk.` | `test` | `per-PR` | `wsl-bash-parity.test.ts :: a spilled stderr names its own path and says that path holds the whole stream` |
+| `S-PROCESS/signal` | `signal:SIGKILL` | `a killed run carries a signal and no numeric code.` | `test` | `per-PR` | `fake-child-process.test.mjs :: a scripted SIGKILL arrives as a killed error with the options the caller passed` |
+| `S-PROCESS/cancel` | `event:abort` | `caller cancellation is distinct from timeout and the next call is usable.` | `test` | `per-PR` | `wsl-bash-session.test.ts :: a caller abort is the caller's action, never a timeout, and the command is not re-run` |
+| `S-PROCESS/lifetime` | `event:dispose` | `a disposed session refuses work and takes its shell down.` | `test` | `per-PR` | `wsl-bash-session.test.ts :: a disposed session refuses further work and takes its shell down` |
+| `S-PROCESS/timeout` | `at:120000` | `a timed-out call is bounded and does not replay a live command.` | `probe` | `per-PR` | `probe bash-session-real :: scripts/compatibility/bash-session-real.mjs` |
+| `S-PROTOCOL/frame-partial` | `shape:partial` | `a frame that has not fully arrived does not settle.` | `test` | `per-PR` | `wsl-bash-protocol.test.ts :: a frame that has not fully arrived does not settle` |
+| `S-PROTOCOL/record-partial` | `shape:record-partial` | `a completion record without its state record does not settle.` | `test` | `per-PR` | `wsl-bash-protocol.test.ts :: a completion record without its state record does not settle` |
+| `S-PROTOCOL/frame-tail` | `above:20` | `every tail the line editor could deliver is recognised as protocol.` | `test` | `per-PR` | `wsl-bash-protocol.test.ts :: every tail the line editor could deliver is recognised as protocol` |
+| `S-PROTOCOL/frame-echo` | `shape:echo` | `the shell echo is dropped; the command’s own stderr is not.` | `test` | `per-PR` | `wsl-bash-protocol.test.ts :: the shell echo of a frame is dropped from stderr, and the command’s own stderr is not` |
+| `S-PROTOCOL/frame-nonce` | `shape:forged` | `a foreign nonce never settles a call.` | `test` | `per-PR` | `wsl-bash-protocol.test.ts :: a record for a different nonce never settles — a forged sentinel cannot end the call` |
+| `S-PROTOCOL/frame-status` | `malformed:status` | `a non-numeric status is treated as no record.` | `test` | `per-PR` | `wsl-bash-protocol.test.ts :: a non-numeric status is treated as no record at all` |
+| `S-PROTOCOL/frame-two` | `shape:two` | `two frames on one stream are read in order.` | `test` | `per-PR` | `wsl-bash-protocol.test.ts :: two frames on one stream are read in order` |
+| `S-PROTOCOL/strip-whole` | `shape:record` | `the whole record is removed, not just its head.` | `test` | `per-PR` | `wsl-bash-protocol.test.ts :: stripRecords removes the whole record, not just its head` |
+| `S-PROTOCOL/snapshot-cap` | `at:65536` | `a snapshot over the 2^16 cap names the omission instead of dropping the function.` | `test` | `per-PR` | `wsl-bash-protocol.test.ts :: a snapshot that could not carry a body names it, and says what was never at risk` |
+| `S-PROTOCOL/stdin-cap` | `at:32768` | `32768 bytes are accepted; 32769 are refused by name, never truncated.` | `test` | `per-PR` | `wsl-bash-protocol.test.ts :: an input over the frame ceiling is refused by name, never truncated` |
+| `S-PROTOCOL/decode-utf16` | `encoding:utf16le` | `a NUL-bearing capture is decoded as UTF-16LE.` | `test` | `per-PR` | `wsl-output-decode.test.ts :: a UTF-16LE capture is decoded by its NUL bytes, not read as UTF-8` |
+| `S-PROTOCOL/decode-empty` | `empty:0` | `an empty capture is an empty string and never throws.` | `test` | `per-PR` | `wsl-output-decode.test.ts :: an empty capture decodes to an empty string and never throws` |
+| `S-PROTOCOL/decode-odd` | `encoding:odd` | `an odd-length buffer does not throw.` | `test` | `per-PR` | `wsl-output-decode.test.ts :: an odd-length buffer does not throw` |
+| `S-PROTOCOL/decode-nul-utf8` | `encoding:nul-utf8` | `a NUL inside valid UTF-8 is not read as UTF-16LE.` | `residual` | `none` | `residual :: tech-debt D is a declared red; the decoder still treats any NUL as UTF-16LE.` |
+| `S-SEARCH/unc-target` | `shape:unc` | `UNC, registered-drive and Linux targets resolve; non-world cwds are refused.` | `test` | `per-PR` | `search.test.mjs :: search resolves UNC, registered drive and Linux targets, and refuses non-world cwds` |
+| `S-SEARCH/argv-passthrough` | `shape:argv` | `every model value after the fixed script stays one element.` | `test` | `per-PR` | `search.test.mjs :: search argv keeps every model value after the fixed script as one element` |
+| `S-SEARCH/parse-nul` | `encoding:nul` | `NUL-framed, multi-byte records parse and only a truncated tail is dropped.` | `test` | `per-PR` | `wsl-search.test.ts :: parses NUL-framed, multi-byte grep records and drops only a truncated tail` |
+| `S-SEARCH/caps` | `at:250` | `max-1 and max are complete; max+1 is capped, in both text and card.` | `test` | `per-PR` | `wsl-search.test.ts :: treats max-1 and max as complete and max+1 as capped in both text and card` |
+| `S-SEARCH/drive-cwd` | `shape:drive` | `a registered drive workspace is not refused as a non-world cwd.` | `test` | `per-PR` | `wsl-search.test.ts :: does not refuse a registered drive workspace (#86); replay #86 (drive-cwd-refused)` |
+| `S-SKILLS/depth` | `at:4` | `depth 0 and 4 are discovered; depth 5 is excluded.` | `test` | `per-PR` | `skills.test.mjs :: discovery includes depth zero and depth four but excludes depth five` |
+| `S-SKILLS/roots` | `at:64` | `the root budget stops at 64 and keeps marker order.` | `test` | `per-PR` | `skills.test.mjs :: the root budget stops at 64 and preserves dsh-before-agents marker order` |
+| `S-SKILLS/visited` | `at:4096` | `the scan stops at 4096 visited directories and reports that the catalog is partial.` | `test` | `per-PR` | `skills.test.mjs :: a catalog cut by the 4096-directory budget says it is partial` |
+| `S-SKILLS/link-budget` | `at:32` | `one lookup hands at most 32 unresolved links to the distribution.` | `test` | `per-PR` | `skills.test.mjs :: one lookup hands at most 32 unresolved links to the distribution` |
+| `S-SKILLS/cache-create` | `event:create` | `creating a skill invalidates the cached catalog.` | `test` | `per-PR` | `skills.test.mjs :: creating a skill invalidates the cached catalog on a cheap poll` |
+| `S-SKILLS/cache-serve` | `event:serve` | `cached lookups return independent arrays without re-reading.` | `test` | `per-PR` | `skills.test.mjs :: cached lookups return independent arrays without re-reading the catalog; replay #25 (skill-cache-serve)` |
+| `S-SKILLS/block-scalar` | `shape:block` | `literal and folded block scalars keep their distinct line semantics.` | `test` | `per-PR` | `skills.test.mjs :: literal and folded block scalars preserve their distinct line semantics; replay #12 (frontmatter-block-scalar)` |
+| `S-SKILLS/scan-root` | `shape:ancestor` | `the nearest Git ancestor bounds the walk while nested projects join.` | `test` | `per-PR` | `skills.test.mjs :: the nearest Git ancestor bounds discovery while nested projects still join; replay #10 (skill-scan-root)` |
+| `S-SKILLS/ancestor` | `at:64` | `the ancestor walk is bounded at 64 levels.` | `residual` | `none` | `residual :: the 64-level ancestor ceiling is not exercised by a test.` |
+| `S-SKILLS/cache-size` | `at:32` | `the cache evicts past 32 entries.` | `residual` | `none` | `residual :: no test drives the cache past its 32-entry ceiling.` |
+| `S-SKILLS/concurrency` | `at:16` | `the walk keeps at most 16 concurrent probes.` | `residual` | `none` | `residual :: WALK_CONCURRENCY is a scheduling budget; no test observes the concurrency.` |
+| `S-SKILLS/refresh-cadence` | `at:3000` | `a new nested skills root becomes visible on the refresh cadence.` | `test` | `per-PR` | `skills.test.mjs :: a new nested skills root becomes visible on the discovery cadence` |
+| `S-JOBS/output-once` | `event:race` | `a completion racing repeated polling delivers each chunk exactly once.` | `test` | `per-PR` | `jobs.test.mjs :: completion racing repeated polling delivers each output chunk exactly once` |
+| `S-JOBS/pull-source` | `shape:pull` | `the produced job feeds the registry’s pull-source, so job_output is never silently empty.` | `test` | `per-PR` | `wsl-jobs.test.ts :: the produced job feeds the registry's pull-source output channel, so job_output is never silently empty; replay #56 (jobs-pull-sources)` |
+| `S-JOBS/concurrency` | `concurrent:n` | `concurrent jobs keep processes, cursors and outcomes independent.` | `test` | `per-PR` | `jobs.test.mjs :: N concurrent jobs keep processes, output cursors and outcomes independent` |
+| `S-JOBS/producer-roster` | `shape:roster` | `a minimal roster that was transformed does not mount a producer for tools it lacks.` | `test` | `per-PR` | `variants.test.ts :: a producer is never mounted without the job tools that read it; replay #5 (jobs-producer-without-tools)` |
+| `S-PRESET/delegation-group` | `shape:nested` | `nested delegation groups are removed whole without dropping ordinary config.` | `test` | `per-PR` | `preset-declaration.test.mjs :: nested delegation groups are removed whole without dropping ordinary config` |
+| `S-PRESET/persona-shape` | `shape:persona` | `every appendable persona shape gains the WSL environment note.` | `test` | `per-PR` | `preset-persona-shape.test.mjs :: every appendable persona shape gains the WSL environment note; replay #22 (persona-target-fields)` |
+| `S-PRESET/persona-placeholder` | `shape:template` | `a persona carrying {{cwd}} is resolved or refused instead of failing at turn 1.` | `test` | `per-PR` | `preset-persona.test.mjs :: the world introduces no prompt variable absent from the source; replay #87 (persona-placeholder)` |
+| `S-PRESET/variant-empty` | `empty:source` | `an empty or unknown source still produces exactly one world.` | `test` | `per-PR` | `preset.test.mjs :: an empty or unknown source still produces exactly one world` |
+| `S-PRESET/bare-import` | `shape:file-row` | `a file: row imports a declared package instead of failing at load.` | `probe` | `per-PR` | `probe host-profile-isolation :: tests/host-profile-isolation.mjs; probe host-materialize :: tests/host-materialize.mjs; probe host-declare :: tests/host-declare.mjs; replay #89 (undeclared-bare-import)` |
+| `S-PRESET/failure-cap` | `at:16` | `variant failures are capped at 16 with the truncated count named.` | `residual` | `none` | `residual :: MAX_VARIANT_FAILURES is not exercised by a boundary test.` |
+| `S-PRESET/reason-cap` | `at:300` | `a failure reason is truncated at 300 characters.` | `residual` | `none` | `residual :: MAX_VARIANT_REASON_CHARS is not exercised by a boundary test.` |
+| `S-HOST/service-namespace` | `shape:namespace` | `the preset roster is read by its namespace key, not a bare service name.` | `test` | `per-PR; per-PR (ledger)` | `client-apply.test.mjs :: remote.agentPresets binds a blank session with positional arguments; probe host-materialize :: tests/host-materialize.mjs; probe host-declare :: tests/host-declare.mjs; probe host-probe :: tests/support/host-probe.mjs; probe consumer-coverage :: tests/consumer-coverage.test.mjs; probe rc2-consumers :: tests/support/rc2-consumers.mjs; replay #20 (presets-namespace)` |
+| `S-HOST/spawn-result` | `shape:spawn-result` | `a host wrapper without promisify metadata still settles as { stdout, stderr }.` | `test` | `per-PR` | `wsl-output-decode.test.ts :: issue #35: discovery survives a host wrapper that drops util.promisify metadata; replay #35 (execfile-result-shape)` |
+| `S-HOST/version-window` | `shape:version` | `an unreadable or malformed host archive fails closed instead of being guessed.` | `test` | `per-PR; scheduled; weekly` | `host-version.test.ts :: hostFamilyVersion fails closed when an Electron archive exists but is unreadable; probe host-contract :: scripts/check-host-contract.mjs; probe compat-window :: scripts/verify-dsh-compat.sh; probe drift-radar :: scripts/probe-upstream.mjs` |
+| `S-HOST/realm` | `kind:realm` | `a service is called in the realm that owns it, with a control for the other realm.` | `probe` | `per-PR (ledger); manual` | `probe realm-probe :: tests/support/realm-probe.mjs; probe confine-probe :: tests/support/confine-probe.mjs; probe rc2-consumers :: tests/support/rc2-consumers.mjs; probe three-arm :: tests/support/three-arm-runner.mjs; note :: the per-PR arm is the seams ledger; the three-arm arm is manual and C has no negative control.` |
+| `S-HOST/run-code-guard` | `mode:workspace-write` | `only workspace-write on a WSL 9P root is refused, with a named cause and exits.` | `test` | `per-PR; per-PR (ledger)` | `run-code.test.mjs :: the guard refuses only workspace-write on a WSL 9P root; probe confine-probe :: tests/support/confine-probe.mjs; replay #78 (run-code-guard-shape)` |
+| `S-HOST/duplicate-tool` | `shape:collision` | `two rows claiming the same tool name are a collision, not a silent second mount.` | `test` | `per-PR` | `preset.test.mjs :: minimal execution-world rows do not register duplicate bash or fs tools; probe host-contract :: scripts/check-host-contract.mjs; replay #105 (duplicate-tool-name)` |
+| `S-HOST/shell-tier` | `shape:tier` | `a fallback interpreter demotes the world instead of mounting a PTY that writes nothing.` | `test` | `per-PR` | `relay-node.test.mjs :: a fallback interpreter demotes the persistent shell, and only that; replay #40 (fallback-interpreter-demotes); replay #50 (shell-seam-and-tier)` |
+| `S-HOST/wsl-exe-path` | `shape:path-fallback` | `a wsl.exe outside PATH is found by absolute fallback; an explicit path is not overridden.` | `test` | `per-PR` | `wsl-output-decode.test.ts :: the PATH-name spelling gains an absolute fallback, an explicit path does not; replay #36 (wsl-exe-path-fallback)` |
+| `S-HOST/image-mount` | `shape:mount` | `the image reader is mounted exactly once, with its fs provider present.` | `test` | `per-PR` | `preset-image-provider.test.mjs :: a build with an image provider mounts exactly one image reader; replay #54 (image-row-unmounted)` |
+| `S-HOST/request-body` | `at:1048576` | `a request body over 1 MiB is refused by name.` | `residual` | `none` | `residual :: MAX_BODY_BYTES is not exercised by a boundary test.` |
+| `S-CLIENT/retry` | `event:retry` | `Retry re-runs the open pass instead of only clearing the message.` | `test` | `per-PR` | `client-dom.test.mjs :: Retry re-runs the open pass instead of only clearing the message` |
+| `S-CLIENT/empty-error` | `empty:text` | `no reachable state draws an error row around nothing.` | `test` | `per-PR` | `client-dom.test.mjs :: no reachable state draws an error row around nothing; replay #99 (empty-error-strip)` |
+| `S-CLIENT/roster-failure` | `shape:failure` | `a roster refusal names the variant and the host-provided reason.` | `test` | `per-PR` | `client-apply.test.mjs :: a broken roster entry names the variant and its reason; replay #52 (roster-failure-anonymous)` |
+| `S-CLIENT/reference-translation` | `shape:reference` | `a WSL reference translates to the resource the session can read.` | `test` | `per-PR` | `client-references.test.mjs :: UNC and drive sessions translate in-distribution references without escaping the workspace; replay #49 (reference-translation)` |
+| `S-CLIENT/rail` | `shape:rail` | `a collapsed sidebar never shows a lone W.` | `test` | `per-PR` | `client-dom.test.mjs :: the rail form renders the control a collapsed sidebar actually shows; replay #96 (rail-letter-blank)` |
+| `S-CLIENT/call-timeout` | `at:30000` | `a route call is bounded at 30 s.` | `residual` | `none` | `residual :: CALL_TIMEOUT_MS is not exercised by a boundary test.` |
+| `S-WORKSPACE/remove-twice` | `event:remove` | `a drive workspace can be registered, read, removed and removed again.` | `test` | `per-PR` | `workspace.test.mjs :: a drive workspace can be registered, read, removed and removed again` |
+| `S-WORKSPACE/canonical-spelling` | `shape:case` | `registration canonicalizes drive spelling and rejects foreign paths.` | `test` | `per-PR` | `workspace.test.mjs :: registration canonicalizes drive spelling and rejects foreign paths` |
+| `S-INSTALL/closure-declared` | `shape:manifest` | `every src/ specifier is declared in the manifest.` | `test` | `per-PR; scheduled` | `install-shapes.test.mjs :: every specifier src/ imports is declared in the manifest; probe compat-window :: scripts/verify-dsh-compat.sh` |
+| `S-INSTALL/profile-load` | `shape:profile` | `a profile-shaped tree loads the published entry or names the missing package.` | `test` | `per-PR` | `install-shapes.test.mjs :: a profile-shaped tree loads the published entry; without the closure the failure names the package; probe host-profile-isolation :: tests/host-profile-isolation.mjs` |
+| `S-INSTALL/js-yaml` | `shape:major` | `an incompatible hoisted js-yaml major is pinned or reported, not guessed.` | `test` | `per-PR` | `install-shapes.test.mjs :: runtime dependencies are real, bounded and never peers; no host package is imported at call time; probe host-profile-isolation :: tests/host-profile-isolation.mjs; replay #47 (js-yaml-unpinned)` |
+| `S-INSTALL/stale-bundle` | `shape:stale` | `the published tarball carries the same world as src/.` | `probe` | `per-PR` | `probe artifact-identity :: scripts/verify-artifact-identity.mjs; probe lib-sync :: scripts/verify-lib-sync.mjs; replay #95 (stale-bundle-ships)` |
+| `S-APPARATUS/fail-closed-empty` | `empty:report` | `an invalid or empty mutation report is not a pass.` | `test` | `per-PR` | `mutation-gate.test.mjs :: mutation gate fails closed on invalid or empty reports` |
+| `S-APPARATUS/timeout-observed` | `shape:timeout-red` | `a timeout after an observed test failure is a catch; a silent timeout is an error.` | `test` | `per-PR` | `mutation-gate.test.mjs :: a timeout after an observed test failure is a catch; a silent timeout is an error` |
+| `S-APPARATUS/empty-highrisk` | `empty:highrisk` | `a report with zero canonical rows fails closed.` | `test` | `per-PR` | `mutation-gate.test.mjs :: a report with no canonical row is not a pass` |
+| `S-APPARATUS/plant-address` | `shape:plant` | `every replay plant addresses exactly one spot; a stale plant is not a catch.` | `manual` | `manual` | `manual :: npm run test:replay -- --dry` |
 <!-- TEST-CLASS-MAP:END -->
 
 ### Coverage gaps
@@ -172,7 +196,6 @@ A residual class is a branch nobody asserts yet. The row exists so the gap is na
 | `S-SKILLS/concurrency` | `WALK_CONCURRENCY is a scheduling budget; no test observes the concurrency.` |
 | `S-PRESET/failure-cap` | `MAX_VARIANT_FAILURES is not exercised by a boundary test.` |
 | `S-PRESET/reason-cap` | `MAX_VARIANT_REASON_CHARS is not exercised by a boundary test.` |
-| `S-HOST/realm` | `the three-arm harness records a declared provider/realm but has no negative control; it cannot prove realm ownership.` |
 | `S-HOST/request-body` | `MAX_BODY_BYTES is not exercised by a boundary test.` |
 | `S-CLIENT/call-timeout` | `CALL_TIMEOUT_MS is not exercised by a boundary test.` |
 <!-- TEST-RISK-GAPS:END -->

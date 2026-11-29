@@ -15,14 +15,64 @@
  * A second `assert` on the same (class, representative) is a duplicate — the shape this map exists
  * to make visible: two tests, one branch.
  */
-import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  BOUNDARIES, BOUNDARY_SCAN, CONTRACTS, LEGACY, REPRESENTATIVE_KINDS, SEAMS, allClasses,
-} from '../ci/risk-model.mjs'
+  BOUNDARIES, BOUNDARY_SCAN, CONTRACTS, LEGACY, PROBES, REPRESENTATIVE_KINDS, SEAMS, allClasses,
+} from './risk-model.mjs'
+import { TEST_PLAN } from './test-plan.mjs'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+
+/** Every test file a planned bucket runs, and the gate that bucket carries. */
+const FILE_BUCKETS = (() => {
+  const map = new Map()
+  for (const [id, bucket] of Object.entries(TEST_PLAN.buckets)) {
+    for (const step of bucket.steps ?? []) {
+      for (const arg of step.argv ?? []) {
+        const token = String(arg).replaceAll('\\', '/')
+        const index = token.indexOf('tests/')
+        if (index === -1) continue
+        const rel = token.slice(index)
+        if (!/\.test\.(?:mjs|ts|js|mts|cts)$/.test(rel)) continue
+        if (!map.has(rel)) map.set(rel, [])
+        if (!map.get(rel).includes(id)) map.get(rel).push(id)
+      }
+    }
+  }
+  return map
+})()
+
+function gateRuns (gate) {
+  if (gate === 'required') return 'per-PR'
+  if (String(gate).includes('ledger')) return 'per-PR (ledger)'
+  if (gate === 'scheduled') return 'scheduled'
+  if (gate === 'manual') return 'manual'
+  return 'unregistered'
+}
+
+function probeRuns (probe) {
+  if (probe === undefined) return 'unregistered'
+  if (probe.runs !== undefined) return probe.runs
+  if (probe.bucket === null || probe.bucket === undefined) return 'manual'
+  const bucket = TEST_PLAN.buckets[probe.bucket]
+  return bucket === undefined ? 'unregistered' : gateRuns(bucket.gate)
+}
+
+function runsFor (entry, asserts, probes) {
+  const runs = new Set()
+  for (const check of asserts) {
+    for (const id of FILE_BUCKETS.get(check.file) ?? []) runs.add(gateRuns(TEST_PLAN.buckets[id].gate))
+  }
+  if (entry.coverage === 'probe') runs.add(probeRuns(PROBES[entry.probe]))
+  for (const name of probes) runs.add(probeRuns(PROBES[name]))
+  if (runs.size === 0) {
+    runs.add(entry.coverage === 'replay' ? 'historical' : entry.coverage === 'residual' ? 'none' : 'manual')
+  }
+  const order = ['per-PR', 'per-PR (ledger)', 'scheduled', 'weekly', 'manual', 'historical', 'unregistered', 'none']
+  return [...runs].sort((left, right) => order.indexOf(left) - order.indexOf(right))
+}
 const RISK_PRAGMA = /^\s*\/\/\s*@risk\s+(\S+)\s+rep=(\S+)\s+role=(assert|control|negative)\s*$/
 const CHECK_LINE = /^\s*(?:test|it)(?:\.(?:skip|only|todo|failing))?\s*\(/
 const CHECK_NAME = /^\s*(?:test|it)(?:\.(?:skip|only|todo|failing))?\s*\(\s*(['"`])((?:\\.|(?!\1).)*)\1/
@@ -131,9 +181,16 @@ export function checkModel ({ seams = SEAMS, contracts = CONTRACTS } = {}) {
         errors.push(`${seam}/${name}: representative ${entry.rep} has no allowed kind`)
       }
       if (typeof entry.expect !== 'string' || entry.expect.length < 20) errors.push(`${seam}/${name}: no expectation`)
-      if (!['test', 'replay', 'manual', 'residual'].includes(entry.coverage)) {
+      if (!['test', 'probe', 'replay', 'manual', 'residual'].includes(entry.coverage)) {
         errors.push(`${seam}/${name}: unknown coverage ${entry.coverage}`)
       }
+      if (entry.coverage === 'probe' && PROBES[entry.probe] === undefined) {
+        errors.push(`${seam}/${name}: coverage=probe without a declared probe`)
+      }
+      for (const probe of entry.probes ?? []) {
+        if (PROBES[probe] === undefined) errors.push(`${seam}/${name}: unknown probe ${probe}`)
+      }
+      if (entry.note !== undefined && typeof entry.note !== 'string') errors.push(`${seam}/${name}: note is not a string`)
       if (entry.coverage === 'manual' && (typeof entry.evidence !== 'string' || entry.evidence === '')) {
         errors.push(`${seam}/${name}: manual coverage without evidence`)
       }
@@ -171,6 +228,34 @@ export function checkAddresses (checks, classes) {
   return errors
 }
 
+export function checkProbes (root = repoRoot, probes = PROBES, plan = TEST_PLAN) {
+  const errors = []
+  const runner = readFileSync(join(root, 'scripts/run-seams.mjs'), 'utf8')
+  for (const [id, probe] of Object.entries(probes)) {
+    if (!existsSync(join(root, probe.file))) {
+      errors.push(`${id}: probe file is missing (${probe.file})`)
+      continue
+    }
+    if (probe.bucket === null || probe.bucket === undefined) {
+      if (typeof probe.runs !== 'string' || probe.runs === '') errors.push(`${id}: no bucket and no runs cadence`)
+      continue
+    }
+    const bucket = plan.buckets[probe.bucket]
+    if (bucket === undefined) {
+      errors.push(`${id}: unknown bucket ${probe.bucket}`)
+      continue
+    }
+    if (probe.bucket === 'seams') {
+      if (!runner.includes(probe.file)) errors.push(`${id}: ${probe.file} is not listed by scripts/run-seams.mjs`)
+      continue
+    }
+    const found = (bucket.steps ?? []).some(step =>
+      (step.argv ?? []).some(arg => String(arg).replaceAll('\\', '/').endsWith(probe.file)))
+    if (!found) errors.push(`${id}: ${probe.file} is not a step of bucket ${probe.bucket}`)
+  }
+  return errors
+}
+
 export function checkCoverage (checks, units, classes, seams = SEAMS) {
   const errors = []
   const asserts = new Map()
@@ -181,6 +266,9 @@ export function checkCoverage (checks, units, classes, seams = SEAMS) {
   }
   for (const [key, entry] of classes) {
     if (entry.coverage === 'test' && !asserts.has(key)) errors.push(`${key}: no role=assert check`)
+    if (entry.coverage === 'probe' && PROBES[entry.probe] === undefined) {
+      errors.push(`${key}: coverage=probe but ${String(entry.probe)} is not a declared probe`)
+    }
     if (entry.coverage === 'replay' && !units.some(unit => unit.risk === key)) {
       errors.push(`${key}: coverage=replay but no replay unit names it`)
     }
@@ -268,15 +356,27 @@ export function classRows (checks, units, seams = SEAMS) {
       const key = `${seam}/${name}`
       const asserts = checks.filter(check => check.risk === key && check.role === 'assert' && check.skipped !== true)
       const replay = units.filter(unit => unit.risk === key)
-      let evidence = '—'
-      if (asserts.length > 0) evidence = asserts.map(check => `${basename(check.file)} :: ${check.test}`).join('; ')
-      else if (replay.length > 0) evidence = replay.map(unit => `replay #${unit.issue} (${unit.id})`).join(', ')
-      else if (entry.coverage === 'manual') evidence = entry.evidence
-      else if (entry.coverage === 'residual') evidence = `residual: ${entry.reason}`
-      rows.push(cells([key, entry.rep, entry.expect, entry.coverage, evidence]))
+      const probeNames = [...(entry.coverage === 'probe' && entry.probe !== undefined ? [entry.probe] : []), ...(entry.probes ?? [])]
+      const runs = runsFor(entry, asserts, entry.probes ?? [])
+      const evidence = []
+      for (const check of asserts) evidence.push(`${basename(check.file)} :: ${check.test}`)
+      for (const probeName of probeNames) {
+        const probe = PROBES[probeName]
+        if (probe !== undefined) evidence.push(`probe ${probeName} :: ${probe.file}`)
+      }
+      for (const unit of replay) evidence.push(`replay #${unit.issue} (${unit.id})`)
+      if (entry.coverage === 'manual') evidence.push(`manual :: ${entry.evidence}`)
+      if (entry.coverage === 'residual') evidence.push(`residual :: ${entry.reason}`)
+      if (entry.note !== undefined) evidence.push(`note :: ${entry.note}`)
+      rows.push(cells([key, entry.rep, entry.expect, entry.coverage, runs.join('; ') || '—', evidence.join('; ') || '—']))
     }
   }
   return rows
+}
+
+export function probeRows (probes = PROBES) {
+  return Object.entries(probes).map(([id, probe]) =>
+    cells([id, probe.seam, probe.bucket ?? '—', probeRuns(probe), probe.observes]))
 }
 
 export function gapRows (seams = SEAMS) {
@@ -297,6 +397,7 @@ export function checkDocs (root, checks, units, seams = SEAMS) {
   const text = readFileSync(path, 'utf8')
   const expected = {
     'TEST-RISK-MAP': seamRows(seams),
+    'TEST-PROBE-MAP': probeRows(),
     'TEST-CLASS-MAP': classRows(checks, units, seams),
     'TEST-RISK-GAPS': gapRows(seams),
   }
@@ -322,7 +423,8 @@ export function writeDocs (root, checks, units, seams = SEAMS) {
   ].join('\n')
   const blocks = {
     'TEST-RISK-MAP': `${header(['Seam', 'Tier', 'Joins', 'Contracts', 'Assumption'])}\n${seamRows(seams).join('\n')}`,
-    'TEST-CLASS-MAP': `${header(['Seam/Class', 'Representative', 'Expected', 'Coverage', 'Evidence'])}\n${classRows(checks, units, seams).join('\n')}`,
+    'TEST-PROBE-MAP': `${header(['Probe', 'Seam', 'Bucket', 'Runs', 'Observes'])}\n${probeRows().join('\n')}`,
+    'TEST-CLASS-MAP': `${header(['Seam/Class', 'Representative', 'Expected', 'Coverage', 'Runs', 'Evidence'])}\n${classRows(checks, units, seams).join('\n')}`,
     'TEST-RISK-GAPS': `${header(['Seam/Class', 'Why uncovered'])}\n${gapRows(seams).join('\n')}`,
   }
   let next = text
@@ -340,7 +442,7 @@ async function replayUnits () {
 }
 
 function modelReport (tests, checks, units, classes, seams = SEAMS) {
-  const counts = { total: 0, test: 0, replay: 0, manual: 0, residual: 0 }
+  const counts = { total: 0, test: 0, probe: 0, replay: 0, manual: 0, residual: 0 }
   for (const entry of classes.values()) {
     counts.total += 1
     counts[entry.coverage] += 1
@@ -378,6 +480,7 @@ export async function main (argv) {
     ...checkCoverage(scanned.checks, units, classes),
     ...checkDuplicates(scanned.checks),
     ...checkOrphans(scanned.tests, scanned.checks),
+    ...checkProbes(),
     ...checkBoundaries(boundaryConstants(repoRoot), BOUNDARIES, classes),
     ...units.filter(unit => unit.risk === undefined || !classes.has(unit.risk))
       .map(unit => `${unit.id}: replay unit names unknown or missing risk ${String(unit.risk)}`),
@@ -403,7 +506,7 @@ export async function main (argv) {
     console.log(JSON.stringify({ ok: errors.length === 0, errors, summary }, null, 2))
   } else {
     console.log(`seams=${summary.seams} classes=${summary.classes.total} ` +
-      `(test=${summary.classes.test} replay=${summary.classes.replay} manual=${summary.classes.manual} residual=${summary.classes.residual}) ` +
+      `(test=${summary.classes.test} probe=${summary.classes.probe} replay=${summary.classes.replay} manual=${summary.classes.manual} residual=${summary.classes.residual}) ` +
       `checks=${summary.checks} replay=${summary.replayMapped}/${summary.replayUnits}`)
     for (const entry of summary.legacy) {
       if (entry.missing > entry.baseline) console.error(`RED ${entry.file}: ${entry.missing} unannotated > ratchet ${entry.baseline}`)

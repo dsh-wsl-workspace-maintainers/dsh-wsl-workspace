@@ -5,6 +5,7 @@ import { transformPresetForWsl } from '../../src/host/variants.ts'
 const transform = source => transformPresetForWsl(source, '/lib/shell.js', '/lib/fs.js')
 const references = text => new Set([...text.matchAll(/\{\{([A-Za-z0-9_]+)\}\}/g)].map(match => match[1]))
 
+// @risk S-PRESET/persona-placeholder rep=shape:template role=assert
 test('the world introduces no prompt variable absent from the source', () => {
   const sources = [
     '- id: persona\n  name: "@deepseek-ai/dsh-persona"\n  config:\n    text: You are {{model}}.\n',

@@ -193,6 +193,20 @@ export function derivedConsumers () {
  */
 export function harnessMentions (pkg) {
   const needle = `@deepseek-ai/${pkg}`
+  return corpus()
+    .filter(entry => entry.text.includes(needle))
+    .map(entry => entry.file)
+    .sort()
+}
+
+/**
+ * The harness corpus, read once per process. `consumer-coverage.test.mjs` asks this question once per
+ * ledger row; re-walking and re-reading the tree for each row was the 4.3 s cost of the queue, not the
+ * derivation itself.
+ */
+let CORPUS = null
+function corpus () {
+  if (CORPUS !== null) return CORPUS
   const walk = (dir, found = []) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const full = join(dir, entry.name)
@@ -206,10 +220,11 @@ export function harnessMentions (pkg) {
     return found
   }
   const files = [...walk(join(repoRoot, 'tests')), ...walk(join(repoRoot, 'scripts'))]
-  return files
-    .filter(file => readFileSync(file, 'utf8').includes(needle))
-    .map(file => relative(repoRoot, file).replaceAll('\\', '/'))
-    .sort()
+  CORPUS = files.map(file => ({
+    file: relative(repoRoot, file).replaceAll('\\', '/'),
+    text: readFileSync(file, 'utf8'),
+  }))
+  return CORPUS
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {

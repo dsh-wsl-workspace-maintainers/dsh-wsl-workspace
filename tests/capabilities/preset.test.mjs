@@ -22,6 +22,7 @@ test('duplicate top-level ids collapse to the first row', () => {
   assert.doesNotMatch(output, /@me\/second/)
 })
 
+// @risk S-HOST/duplicate-tool rep=shape:collision role=assert
 test('minimal execution-world rows do not register duplicate bash or fs tools', () => {
   const source = `${BASE}- id: persistent-shell\n  name: cordis:group\n  group: true\n  config:\n    - id: persistent-bash\n      name: "@deepseek-ai/dsh-tool-bash-persistent"\n- id: filesystem\n  name: cordis:group\n  group: true\n  config:\n    - id: fs-local\n      name: "@deepseek-ai/dsh-fs-local"\n`
   const output = transform(source)
