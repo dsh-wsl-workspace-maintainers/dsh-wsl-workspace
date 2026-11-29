@@ -48,13 +48,24 @@
 //
 // What the number is not: it does not say the suite catches the next defect. It says every defect this
 // repository has suffered can be re-planted and is noticed. The residual risk is the classes with no
-// row here at all - which is why the table only grows from a real report.
+// row here at all - which is why the table grows only from a real report or a defect the apparatus
+// itself found. A finding carries no report number: `issue: null`, labelled FOUND in every reading.
 
 /** The fast per-commit gates, in run order; a unit may add planes or override the list. */
 const FAST = ['unit', 'capabilities', 'world', 'install', 'client']
 
 /** @returns a multi-line find-string from its lines (keeps the table free of backslash soup). */
 const span = (...lines) => lines.join('\n')
+
+/**
+ * The corpus label of a unit.
+ *
+ * A reported defect carries its report number; a defect the apparatus itself found carries none, and
+ * saying FOUND is honest where borrowing a number would attribute it to a report that never existed.
+ * @param unit - a row from `UNITS`.
+ * @returns `#<issue>` for a report, `FOUND` for a finding.
+ */
+export const unitLabel = unit => (unit.issue == null ? 'FOUND' : `#${unit.issue}`)
 
 export const UNITS = [
   // ---------------------------------------------------------------- A: the fake is kinder than the host
@@ -519,7 +530,7 @@ export const UNITS = [
     ],
   },
 
-  // ---------------------------------------------------------------- extras (post-audit / duplicate reports)
+  // ---------------------------------------------------------------- extras (post-audit reports, and findings)
   {
     id: 'stale-bundle-ships',
     issue: 95,
@@ -595,6 +606,32 @@ export const UNITS = [
         note: 'the world group is pushed twice, so every row id it carries appears twice',
       },
     ],
+  },
+  {
+    id: 'silent-catalog-truncation',
+    // Found by the 2026-11-29 risk baseline, not reported by a user: a walk that hit the
+    // 4096-directory budget returned a short catalog with no sentence saying it had stopped. It is in
+    // the corpus because a find that cannot be re-planted is a story, not a measurement.
+    issue: null,
+    escape: 'C',
+    klass: 'lifecycle',
+    canonical: false,
+    risk: 'S-SKILLS/visited',
+    symptom: 'a workspace large enough to hit the 4096-directory budget returns a short skill catalog with no sentence saying the walk stopped',
+    trigger: 'a tree whose discovery walk visits 4096 directories before it ends',
+    // Class property: a budget that cuts a user-visible walk must say it cut it. The fix added the
+    // sentence; this plant removes the sentence, not the budget, so the catalog stays short either way.
+    plants: [{
+      file: 'src/host/wsl-skills.ts',
+      find: span(
+        '      onTruncated?.(visited.size)',
+        '      return roots',
+        '',
+      ),
+      replace: span('      return roots', ''),
+      gates: ['capabilities'],
+      note: 'the walk still stops at the budget, but the partial catalog is no longer named',
+    }],
   },
 ]
 

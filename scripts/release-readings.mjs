@@ -78,7 +78,7 @@ function replayReading() {
   const misses = reading.rows
     .filter(row => row.canonical && row.verdict !== 'caught')
     .map(row => ({ issue: row.issue, id: row.id, plants: row.plants.map(plant => `${plant.verdict}: ${plant.detail}`) }))
-  const extras = reading.rows.filter(row => !row.canonical).map(row => `#${row.issue} ${row.verdict}`)
+  const extras = reading.rows.filter(row => !row.canonical).map(row => `${row.label ?? `#${row.issue}`} ${row.verdict}`)
   return {
     caught: reading.caught,
     total: reading.total,

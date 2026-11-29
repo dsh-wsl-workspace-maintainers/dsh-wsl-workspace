@@ -27,7 +27,7 @@ import { join, relative, resolve } from 'node:path'
 import {
   LIB_READING, assertCleanTree, baselineRed, buildLib, firstRed, plant, repoRoot, revert, runGate, runnableIds,
 } from '../../scripts/mutation-engine.mjs'
-import { CANONICAL, UNITS, gatesFor } from './defects.mjs'
+import { CANONICAL, UNITS, gatesFor, unitLabel } from './defects.mjs'
 
 /** @returns the CLI options this run was given. */
 function options(argv) {
@@ -81,6 +81,7 @@ function checkPlants(units) {
  * @returns `'issue-named'` or `'generic'`.
  */
 function catchSource(issue, names) {
+  if (issue == null) return 'generic'
   return names.some(name => name.includes(`#${issue}`)) ? 'issue-named' : 'generic'
 }
 
@@ -135,7 +136,7 @@ const opts = options(process.argv.slice(2))
 const units = opts.only === undefined ? UNITS : UNITS.filter(unit => opts.only.has(unit.id))
 
 if (opts.list) {
-  for (const unit of units) console.log(`${unit.id}\t#${unit.issue}\t${unit.escape}\t${unit.plants.length} plant(s)`)
+  for (const unit of units) console.log(`${unit.id}\t${unitLabel(unit)}\t${unit.escape}\t${unit.plants.length} plant(s)`)
   process.exit(0)
 }
 
@@ -221,6 +222,7 @@ for (const unit of units) {
   const generic = caught.filter(row => row.source === 'generic').length
   for (const row of caught) (row.gates ?? []).forEach(g => { planeCatches[g] = (planeCatches[g] ?? 0) + 1 })
   rows.push({
+    label: unitLabel(unit),
     issue: unit.issue,
     id: unit.id,
     escape: unit.escape,
@@ -231,7 +233,7 @@ for (const unit of units) {
     plants: results,
   })
   const label = verdict === 'caught' ? (rows.at(-1).strict ? 'OK  ' : 'ok  ') : verdict === 'INVALID' ? 'BAD ' : 'MISS'
-  console.log(`${label} ${unit.id.padEnd(28)} #${String(unit.issue).padEnd(4)} ${verdict.padEnd(7)} ${caught.map(row => `${row.detail}${row.source === undefined ? '' : ` [${row.source}]`}`).join(' ; ') || missed.map(row => row.detail).join(' ; ') || invalid.map(row => row.detail).join(' ; ')}`)
+  console.log(`${label} ${unit.id.padEnd(28)} ${unitLabel(unit).padEnd(4)} ${verdict.padEnd(7)} ${caught.map(row => `${row.detail}${row.source === undefined ? '' : ` [${row.source}]`}`).join(' ; ') || missed.map(row => row.detail).join(' ; ') || invalid.map(row => row.detail).join(' ; ')}`)
   for (const row of results) if (row.caughtAs !== undefined) console.log(`       ↳ ${row.caughtAs}`)
 }
 

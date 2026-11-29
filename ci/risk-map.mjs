@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url'
 import {
   BOUNDARIES, BOUNDARY_SCAN, CONTRACTS, LEGACY, PROBES, REPRESENTATIVE_KINDS, SEAMS, allClasses,
 } from './risk-model.mjs'
+import { UNITS, unitLabel } from '../tests/replay/defects.mjs'
 import { TEST_PLAN } from './test-plan.mjs'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -364,7 +365,7 @@ export function classRows (checks, units, seams = SEAMS) {
         const probe = PROBES[probeName]
         if (probe !== undefined) evidence.push(`probe ${probeName} :: ${probe.file}`)
       }
-      for (const unit of replay) evidence.push(`replay #${unit.issue} (${unit.id})`)
+      for (const unit of replay) evidence.push(`replay ${unitLabel(unit)} (${unit.id})`)
       if (entry.coverage === 'manual') evidence.push(`manual :: ${entry.evidence}`)
       if (entry.coverage === 'residual') evidence.push(`residual :: ${entry.reason}`)
       if (entry.note !== undefined) evidence.push(`note :: ${entry.note}`)
@@ -437,7 +438,6 @@ export function writeDocs (root, checks, units, seams = SEAMS) {
 }
 
 async function replayUnits () {
-  const { UNITS } = await import('../tests/replay/defects.mjs')
   return UNITS.map(unit => ({ id: unit.id, issue: unit.issue, canonical: unit.canonical === true, risk: unit.risk }))
 }
 

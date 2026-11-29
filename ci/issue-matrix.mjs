@@ -6,7 +6,8 @@
  *   C  no apparatus on that surface (surface coverage)
  *   D  only a real machine reproduces it (environment fidelity)
  *
- * Every row is an issue from the replay corpus. Every cell says what evidence currently exists for
+ * Every row is a unit from the replay corpus (a user report, or a defect the apparatus found). Every
+ * cell says what evidence currently exists for
  * that seam and that failure mode. `--check` fails when an issue sits in a cell with no per-PR
  * evidence, or when a B issue has no negative/control check. This is a plan, not a new test suite:
  * it tells us which cell to attack next.
@@ -17,7 +18,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { UNITS } from '../tests/replay/defects.mjs'
+import { UNITS, unitLabel } from '../tests/replay/defects.mjs'
 import { PROBES, SEAMS, allClasses } from './risk-model.mjs'
 import { probeRuns, runsFor, scanAnnotations } from './risk-map.mjs'
 
@@ -159,6 +160,7 @@ function build () {
     const entry = classes.get(unit.risk)
     const classRuns = entry === undefined ? [] : runsFor(entry, asserts.get(unit.risk) ?? [], entry.probes ?? [])
     return {
+      label: unitLabel(unit),
       issue: unit.issue, id: unit.id, risk: unit.risk, mode,
       symptom: unit.symptom,
       classRuns: classRuns.join('; ') || 'none',
@@ -186,7 +188,11 @@ function markdown (report) {
   const md = []
   md.push('# 2-D inspection matrix — seam × failure mode')
   md.push('')
-  md.push('Generated from `tests/replay/defects.mjs` (23 user-reported issues), `ci/risk-model.mjs` (seams/classes/probes) and the `@risk` checks. A row is a seam; a column is one of the four ways an inspection can miss a seam bug. `--check` fails when an issue sits in a cell with no per-PR evidence, or when a B issue has no negative/control check. `not observed` is a cell the corpus does not report and no evidence currently covers; it is a blind cell, not a pass.')
+  const found = UNITS.filter(unit => unit.issue == null).length
+  const corpus = found === 0
+    ? `${UNITS.length} user-reported issues`
+    : `${UNITS.length} units: ${UNITS.length - found} reported, ${found} found`
+  md.push(`Generated from \`tests/replay/defects.mjs\` (${corpus}), \`ci/risk-model.mjs\` (seams/classes/probes) and the \`@risk\` checks. A row is a seam; a column is one of the four ways an inspection can miss a seam bug. \`--check\` fails when an issue sits in a cell with no per-PR evidence, or when a B issue has no negative/control check. \`not observed\` is a cell the corpus does not report and no evidence currently covers; it is a blind cell, not a pass.`)
   md.push('')
   md.push('| mode | meaning | issues |')
   md.push('| --- | --- | --- |')
@@ -201,7 +207,7 @@ function markdown (report) {
   md.push('| Seam | Mode | Issues | Current evidence | Status |')
   md.push('| --- | --- | --- | --- | --- |')
   for (const row of report.rows) {
-    const issues = row.issues.map(unit => `#${unit.issue} ${unit.id}`).join(', ') || '—'
+    const issues = row.issues.map(unit => `${unitLabel(unit)} ${unit.id}`).join(', ') || '—'
     md.push(`| \`${row.seam}\` | \`${row.mode}\` ${row.label} | ${issues} | ${row.evidence} | **${row.status}** |`)
   }
   md.push('')
@@ -210,7 +216,7 @@ function markdown (report) {
   md.push('| Issue | Id | Seam/class | Mode | Class runs | Cell evidence | Status |')
   md.push('| --- | --- | --- | --- | --- | --- | --- |')
   for (const row of report.issueRows) {
-    md.push(`| #${row.issue} | \`${row.id}\` | \`${row.risk}\` | \`${row.mode}\` | ${row.classRuns} | ${row.cellEvidence} | **${row.status}** |`)
+    md.push(`| ${row.label} | \`${row.id}\` | \`${row.risk}\` | \`${row.mode}\` | ${row.classRuns} | ${row.cellEvidence} | **${row.status}** |`)
   }
   md.push('')
   md.push('## Gaps')
@@ -219,11 +225,11 @@ function markdown (report) {
     md.push('No gap: every issue sits in a cell with per-PR evidence (or a B control).')
   } else {
     for (const gap of report.gaps) {
-      md.push(`- **${gap.seam} × ${gap.mode}**: ${gap.issues.map(unit => `#${unit.issue}`).join(', ')} — ${gap.evidence}`)
+      md.push(`- **${gap.seam} × ${gap.mode}**: ${gap.issues.map(unit => unitLabel(unit)).join(', ')} — ${gap.evidence}`)
     }
   }
   md.push('')
-  md.push('What a covered cell still does not claim: it is one representative of the cell, not every input in it. `not observed` means the 23-unit corpus has no report there *and* no evidence currently covers it; it is the list to fill, not a safe blank. `N/A` is a declared non-applicability with the reason in the evidence cell.')
+  md.push(`What a covered cell still does not claim: it is one representative of the cell, not every input in it. \`not observed\` means the ${UNITS.length}-unit corpus has no unit there *and* no evidence currently covers it; it is the list to fill, not a safe blank. \`N/A\` is a declared non-applicability with the reason in the evidence cell.`)
   return `${md.join('\n')}\n`
 }
 
