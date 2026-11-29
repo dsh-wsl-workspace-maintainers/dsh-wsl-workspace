@@ -86,9 +86,9 @@
       }
     },
     "0.7.13": {
-      "takenAt": "2026-11-29 1438",
-      "head": "d0b85b5",
-      "tableSha": "9d3743829975",
+      "takenAt": "2026-11-29 1526",
+      "head": "80840c6",
+      "tableSha": "4b5092bd2386",
       "replay": {
         "caught": 20,
         "total": 20,
@@ -98,7 +98,9 @@
           "#95 caught",
           "#96 caught",
           "#105 caught",
-          "FOUND caught"
+          "FOUND caught",
+          "#143 caught",
+          "#144 caught"
         ]
       },
       "contract": {
