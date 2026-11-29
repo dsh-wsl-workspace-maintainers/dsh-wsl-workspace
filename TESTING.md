@@ -4,7 +4,7 @@
 
 This document describes how to verify `dsh-wsl-workspace` after a change or before a release. The suite covers unit tests, the two preset-channel integration tests (the retired directory generation and the declaration generation), a real-WSL smoke test, and a post-build lib verification gate.
 
-The machine-readable source for test buckets, argv, OS/WSL matrix, plane, timeout, owner and gate metadata is [`ci/test-plan.mjs`](ci/test-plan.mjs). Package scripts and CI invoke those buckets; [docs/CHECK-CATALOG.md](docs/CHECK-CATALOG.md) is the human catalogue and is checked against the plan.
+The machine-readable source for test buckets, argv, OS/WSL matrix, plane, timeout, owner and gate metadata is [`ci/test-plan.mjs`](ci/test-plan.mjs). Package scripts and CI invoke those buckets; [docs/CHECK-CATALOG.md](docs/CHECK-CATALOG.md) is the human catalogue and is checked against the plan. The **risk map** is a separate, slower-moving file — [`ci/risk-model.mjs`](ci/risk-model.mjs) — because a bucket is a runner, not a risk owner. It is joined with the `@risk` pragmas beside individual checks and with the replay units; `npm run risk-map:check` is the gate that keeps the three in sync.
 
 > **Fast path (same commands CI runs):** after `npm ci && node ci/install-pinned.mjs`,
 > run `npm run test:unit`, `npm run test:client`, `npm run test:node`, `npm run test:capabilities`, `npm run test:world`,
@@ -86,6 +86,25 @@ npm run test:capabilities
 `tests/capabilities/` holds issue-neutral invariants over path/fs, preset generation, shell/jobs, search, skills, client APIs and workspace lifecycle. Cases are selected by equivalence class and real boundaries — empty, malformed, threshold−1/threshold/+1, NUL/UTF-16, cancellation, timeout, exactly-once, partial failure and rollback — rather than enumerating ordinary values. These tests run with the pinned host closure in `runtime-tests`; they are separate from pure-node unit tests and from issue-specific regression locks.
 
 The discovery gate is `npm run test:mutation`. It reuses `tests/replay/run.mjs`, requires every canonical high-risk plant to be killed, and enforces an overall mutation score of at least 85%. It is maintainer-only because it temporarily plants defects in a clean working tree.
+
+## The risk map (seams, branches, boundaries)
+
+The map's unit is a **decision branch**, not an input value. `ci/risk-model.mjs` declares the seams (where the plugin and a host or distribution assume something about each other) and, per seam, its equivalence classes: one class per branch, with the representative value that crosses it. A class is covered by a pragma beside the check that owns it:
+
+```ts
+// @risk S-PROTOCOL/stdin-cap rep=at:32768 role=assert
+test('an input over the frame ceiling is refused by name, never truncated', …)
+```
+
+`rep` starts with a closed kind (`at`, `above`, `empty`, `encoding`, `shape`, `event`, …); `ordinary` is deliberately not one, so a test that only enumerates ordinary values cannot register as coverage. `role=assert` is the evidence for a class; `control`/`negative` are apparatus. A second `assert` on the same class and representative is a duplicate and fails the gate — one branch, two tests.
+
+```powershell
+npm run risk-map:check          # address, model, coverage, duplicate, orphan ratchet, constants, docs
+npm run risk-map:report        # the migration view; never red
+npm run risk-map:write-docs    # regenerate the three sections of docs/CHECK-CATALOG.md
+```
+
+A class whose `coverage` is `test` needs a live `role=assert`; `replay` needs a unit in `tests/replay/defects.mjs`; `manual` names its maintainer command; `residual` states the honest gap and appears in the catalogue's gap table. The `LEGACY` counts in the model are a ratchet: annotate a check, lower the count in the same change. `tests/risk-map.test.mjs` has the positive controls (duplicate, ordinary representative, stray pragma, dynamic-name parser).
 
 ## Three-arm Host / plugin / boundary attribution
 

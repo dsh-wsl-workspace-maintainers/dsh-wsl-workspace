@@ -206,6 +206,7 @@ test('hostFamilyVersion prefers the Electron archive over a profile-local copy',
   })
 })
 
+// @risk S-HOST/version-window rep=shape:version role=assert
 test('hostFamilyVersion fails closed when an Electron archive exists but is unreadable', () => {
   withTempDir((dir) => {
     const packageDir = join(dir, 'node_modules', FAMILY)

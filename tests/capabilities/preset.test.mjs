@@ -6,6 +6,7 @@ const BASE = '- id: persona\n  name: "@deepseek-ai/dsh-persona"\n  config:\n    
 const transform = source => transformPresetForWsl(source, '/lib/shell.js', '/lib/fs.js')
 const count = (text, needle) => text.split(needle).length - 1
 
+// @risk S-PRESET/variant-empty rep=empty:source role=assert
 test('an empty or unknown source still produces exactly one world', () => {
   for (const source of ['', '- id: unknown\n  name: "@me/unknown"\n']) {
     const output = transform(source)

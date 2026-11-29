@@ -21,6 +21,7 @@ test('session addresses preserve encoded names, queries and fragments', () => {
   })
 })
 
+// @risk S-CLIENT/reference-translation rep=shape:reference role=assert
 test('UNC and drive sessions translate in-distribution references without escaping the workspace', () => {
   assert.equal(fileAddressFor(SESSION, unc.cwd, './src/index.ts'), 'dsh-resource://file/session/session-1/src/index.ts')
   assert.equal(rewriteReferenceAddress(sessionFileAddress(SESSION, '/home/alice/project/src/index.ts'), () => unc),

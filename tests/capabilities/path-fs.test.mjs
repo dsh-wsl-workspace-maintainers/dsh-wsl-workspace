@@ -10,6 +10,7 @@ import {
   windowsToMntPath,
 } from '../../src/shared/paths.ts'
 
+// @risk S-PATH/roundtrip rep=shape:unc role=assert
 test('path shapes round-trip without changing identity', () => {
   for (const host of ['wsl.localhost', 'wsl$']) {
     const unc = `\\\\${host}\\Ubuntu\\home\\ruler\\项目`
@@ -24,6 +25,7 @@ test('path shapes round-trip without changing identity', () => {
   assert.equal(normalizeLinuxPath('//home///ruler///'), '/home/ruler')
 })
 
+// @risk S-PATH/refuse-malformed rep=malformed:null role=assert
 test('empty, relative, NUL and malformed distro inputs fail explicitly', () => {
   for (const path of ['', 'relative/path', '/tmp/\0bad']) assert.equal(isAbsoluteLinuxPath(path), false)
   assert.throws(() => joinUnc('Ubuntu', 'relative/path'), /non-absolute/)
@@ -33,6 +35,7 @@ test('empty, relative, NUL and malformed distro inputs fail explicitly', () => {
   assert.equal(parseWslUnc('\\\\server\\share\\folder'), null)
 })
 
+// @risk S-PATH/long rep=above:260 role=assert
 test('long path boundaries are preserved rather than truncated', () => {
   for (const length of [259, 260, 261]) {
     const suffix = 'x'.repeat(length - 'D:\\'.length)
@@ -44,6 +47,7 @@ test('long path boundaries are preserved rather than truncated', () => {
   }
 })
 
+// @risk S-PATH/case-fold rep=shape:case role=assert
 test('canonical Windows keys unify case and separator spelling', () => {
   assert.equal(canonicalWindowsPath('D:\\Temp\\Workspace'), canonicalWindowsPath('d:/temp/workspace'))
   assert.equal(canonicalWindowsPath('relative/path'), null)

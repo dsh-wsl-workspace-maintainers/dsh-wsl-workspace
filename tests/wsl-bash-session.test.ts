@@ -191,6 +191,7 @@ test('a shell that dies mid-call is rebuilt and the command re-runs there', asyn
   await session.dispose()
 })
 
+// @risk S-PROCESS/cancel rep=event:abort role=assert
 test('a caller abort is the caller\'s action, never a timeout, and the command is not re-run', async () => {
   const { host, shells } = fakeHost(command =>
     command === BOOTSTRAP_COMMAND ? BOOT : command === 'sleep 99' ? { silent: true } : { status: 0 })
@@ -297,6 +298,7 @@ test('a foreground read on the shell survives the early watchdog observations', 
   }
 })
 
+// @risk S-PROCESS/lifetime rep=event:dispose role=assert
 test('a disposed session refuses further work and takes its shell down', async () => {
   const { host, shells } = fakeHost(() => BOOT)
   const session = new WslBashSession(host, spec())

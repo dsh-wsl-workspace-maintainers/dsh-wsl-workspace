@@ -258,6 +258,7 @@ test('the hooks bridge cancel, done and readOutput to the registry', async () =>
   assert.equal(hooks.readOutput?.(), 'partial\n\n[output truncated: unread bytes were dropped]\n[full stdout: /tmp/spill]')
 })
 
+// @risk S-PROCESS/exit-nonzero rep=at:1 role=assert
 test('a finished job reports its exit code, and a live one is not an outcome', () => {
   assert.deepEqual(outcomeOf({ status: 'completed', exitCode: 0, signal: null }), { status: 'completed', detail: 'exit code: 0' })
   assert.deepEqual(outcomeOf({ status: 'completed', exitCode: 3, signal: null }), { status: 'completed', detail: 'exit code: 3' })
@@ -301,6 +302,7 @@ test('mounts with schema defaults when the row carries no config at all', () => 
   assert.deepEqual([...empty.keys()], [TOOL_NAME])
 })
 
+// @risk S-JOBS/pull-source rep=shape:pull role=assert
 test('the produced job feeds the registry\'s pull-source output channel, so job_output is never silently empty', async () => {
   // The 0.2.x registry drains bytes only from `spec.output` pull-sources; it
   // never calls `run()`'s `readOutput`. The fake below mirrors that drain loop,

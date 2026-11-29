@@ -225,6 +225,7 @@ for (const unit of units) {
     id: unit.id,
     escape: unit.escape,
     canonical: unit.canonical,
+    risk: unit.risk,
     verdict,
     strict: verdict === 'caught' && generic === caught.length,
     plants: results,

@@ -506,6 +506,7 @@ test('the help panel opens over the form and closing it restores the same messag
   })
 })
 
+// @risk S-CLIENT/retry rep=event:retry role=assert
 test('Retry re-runs the open pass instead of only clearing the message', { timeout: 10_000 }, async () => {
   // #44 §6 / #52: Retry must re-run the open pass, not merely clear the message.
   const scenario = healthy({ listDistros: 'refuse' })
@@ -559,6 +560,7 @@ test('the preset answer is rendered by its text, whichever shape it arrives in',
   }
 })
 
+// @risk S-CLIENT/empty-error rep=empty:text role=assert
 test('no reachable state draws an error row around nothing', { timeout: 20_000 }, async () => {
   // Shared property across every reachable state, in both forms: no error row is ever empty.
   const scenarios = {

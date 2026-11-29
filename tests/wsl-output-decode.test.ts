@@ -23,6 +23,7 @@ import { WSL_ODD_BUFFER, WSL_UTF16_TEXT, WSL_UTF8_TEXT } from './support/wsl-out
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
+// @risk S-PROTOCOL/decode-utf16 rep=encoding:utf16le role=assert
 test('a UTF-16LE capture is decoded by its NUL bytes, not read as UTF-8', () => {
   const buffer = Buffer.from(WSL_UTF16_TEXT, 'utf16le')
   assert.ok(buffer.includes(0), 'the fixture really is UTF-16LE')
@@ -35,10 +36,12 @@ test('a UTF-8 capture without NUL bytes is returned verbatim', () => {
   assert.equal(decodeWslOutput(buffer), WSL_UTF8_TEXT)
 })
 
+// @risk S-PROTOCOL/decode-empty rep=empty:0 role=assert
 test('an empty capture decodes to an empty string and never throws', () => {
   assert.equal(decodeWslOutput(Buffer.alloc(0)), '')
 })
 
+// @risk S-PROTOCOL/decode-odd rep=encoding:odd role=assert
 test('an odd-length buffer does not throw', () => {
   // Truncation is Node's documented behaviour; the gate cares that decoding never becomes
   // an exception on the discovery path, where a throw would read as "WSL is not installed".

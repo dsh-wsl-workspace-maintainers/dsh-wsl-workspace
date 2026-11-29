@@ -89,6 +89,7 @@ function harness ({ processes = [makeProcess()] } = {}) {
   }
 }
 
+// @risk S-JOBS/concurrency rep=concurrent:n role=assert
 test('N concurrent jobs keep processes, output cursors and outcomes independent', async () => {
   const processes = Array.from({ length: 3 }, (_, index) => {
     const process = makeProcess()
@@ -118,6 +119,7 @@ test('N concurrent jobs keep processes, output cursors and outcomes independent'
   ])
 })
 
+// @risk S-JOBS/output-once rep=event:race role=control
 test('overflow output preserves loss and spill metadata without duplicate replay', async () => {
   const process = makeProcess()
   process.process.observed.stdout = makeReader({ overflowBytes: 4, spillPath: '/tmp/stdout.full' })
@@ -138,6 +140,7 @@ test('overflow output preserves loss and spill metadata without duplicate replay
   assert.deepEqual(afterCompletion.map(read => read.lossy), [true, true])
 })
 
+// @risk S-JOBS/output-once rep=event:race role=assert
 test('completion racing repeated polling delivers each output chunk exactly once', async () => {
   for (const completionFirst of [false, true]) {
     const process = makeProcess()

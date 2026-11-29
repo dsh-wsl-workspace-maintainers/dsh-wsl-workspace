@@ -70,6 +70,7 @@ test('workspace-write allows a write inside the workspace', async () => {
   }
 })
 
+// @risk S-PATH/policy-outside rep=mode:workspace-write role=assert
 test('workspace-write denies a write outside the workspace', async () => {
   const { root, outside, cleanup } = await workspace()
   try {

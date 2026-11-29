@@ -122,6 +122,7 @@ test('an unmatched call is reported as a fixture gap, never spawned for real', (
   assert.match(report.error.message, /no scripted answer for wsl\.exe/)
 })
 
+// @risk S-PROCESS/signal rep=signal:SIGKILL role=assert
 test('a scripted SIGKILL arrives as a killed error with the options the caller passed', () => {
   const { report } = run({
     calls: [{ match: { file: 'wsl.exe' }, code: null, signal: 'SIGKILL', killed: true, stderr: 'gone' }],

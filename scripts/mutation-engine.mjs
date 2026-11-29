@@ -33,6 +33,7 @@ const child = spawn(process.execPath, [npmCli, ...gateArgs], {
 let stdout = ''
 let stderr = ''
 let finishing = false
+let timedOut = false
 const finish = (code, error) => {
   if (finishing) return
   finishing = true
@@ -42,6 +43,7 @@ const finish = (code, error) => {
   process.exit(code)
 }
 const timer = setTimeout(() => {
+  timedOut = true
   if (process.platform === 'win32') {
     const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'pipe' })
     killer.on('error', () => finish(124, new Error('ETIMEDOUT')))
@@ -56,6 +58,13 @@ child.stderr.on('data', chunk => { stderr += chunk })
 child.on('error', error => { clearTimeout(timer); finish(1, error) })
 child.on('exit', (code, signal) => {
   clearTimeout(timer)
+  // Windows' taskkill reaps the child before the killer reports its own exit. Without this flag the
+  // child's exit (code null, signal SIGKILL) settles the wrapper as a plain exit 1 and a timed-out
+  // gate is indistinguishable from a silent failure — the exact shape runGate now refuses.
+  if (timedOut) {
+    finish(124, new Error('ETIMEDOUT'))
+    return
+  }
   finish(code ?? 1, signal ? new Error(signal) : undefined)
 })
 `

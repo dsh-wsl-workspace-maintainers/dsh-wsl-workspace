@@ -21,6 +21,7 @@ function withHome (t) {
   })
 }
 
+// @risk S-WORKSPACE/remove-twice rep=event:remove role=assert
 test('a drive workspace can be registered, read, removed and removed again', t => {
   withHome(t)
   const path = 'D:\\Temp\\workspace-capability'
@@ -34,6 +35,7 @@ test('a drive workspace can be registered, read, removed and removed again', t =
   assert.equal(unregisterWorkspace(path), null)
 })
 
+// @risk S-WORKSPACE/canonical-spelling rep=shape:case role=assert
 test('registration canonicalizes drive spelling and rejects foreign paths', t => {
   withHome(t)
   registerWindowsWorkspace('d:/temp/Workspace-Capability', 'Ubuntu', undefined)

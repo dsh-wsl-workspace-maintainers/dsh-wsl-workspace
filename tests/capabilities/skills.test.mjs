@@ -178,6 +178,7 @@ test('absent and non-WSL workspaces return an empty catalog without filesystem t
   assert.deepEqual(harness.counters, { readdir: 0, readFile: 0, stat: 0, resolvedLinks: 0 })
 })
 
+// @risk S-SKILLS/scan-root rep=shape:ancestor role=assert
 test('the nearest Git ancestor bounds discovery while nested projects still join', async t => {
   const tree = new MemoryTree()
   const outer = '/home/tester/ws'
@@ -207,6 +208,7 @@ test('a cwd without a Git ancestor scans itself rather than its parent', async t
   assert.deepEqual(names(await harness.provider.list({ cwd: cwd(scanRoot) })), ['local'])
 })
 
+// @risk S-SKILLS/depth rep=at:4 role=assert
 test('discovery includes depth zero and depth four but excludes depth five', async t => {
   const tree = new MemoryTree()
   tree.skill(WORKSPACE, 'root.md', skillMarkdown('root'))
@@ -222,6 +224,7 @@ test('discovery includes depth zero and depth four but excludes depth five', asy
   assert.deepEqual(names(await harness.provider.list({ cwd: cwd(WORKSPACE) })), ['four', 'root', 'three'])
 })
 
+// @risk S-SKILLS/roots rep=at:64 role=assert
 test('the root budget stops at 64 and preserves dsh-before-agents marker order', async t => {
   const tree = new MemoryTree()
   for (let index = 0; index < 63; index += 1) {
@@ -281,6 +284,7 @@ test('BOM and CRLF are accepted and a tight body keeps its first character', asy
     'First body character.')
 })
 
+// @risk S-SKILLS/block-scalar rep=shape:block role=assert
 test('literal and folded block scalars preserve their distinct line semantics', async t => {
   const tree = new MemoryTree()
   tree.skill(WORKSPACE, 'blocks.md',
@@ -342,6 +346,7 @@ test('get returns undefined when the file is absent or its frontmatter name chan
   assert.equal(await harness.provider.get(candidate, { cwd: cwd(WORKSPACE) }), undefined)
 })
 
+// @risk S-SKILLS/cache-serve rep=event:serve role=assert
 test('cached lookups return independent arrays without re-reading the catalog', async t => {
   const tree = new MemoryTree()
   tree.skill(WORKSPACE, 'cached.md', skillMarkdown('cached'))
@@ -357,6 +362,7 @@ test('cached lookups return independent arrays without re-reading the catalog', 
   assert.equal(harness.counters.readFile, reads)
 })
 
+// @risk S-SKILLS/cache-create rep=event:create role=assert
 test('creating a skill invalidates the cached catalog on a cheap poll', async t => {
   useClock(t)
   const tree = new MemoryTree()
@@ -401,6 +407,7 @@ test('deleting a skill invalidates and removes it from the next catalog', async 
   assert.deepEqual(await harness.provider.list({ cwd: cwd(WORKSPACE) }), [])
 })
 
+// @risk S-SKILLS/refresh-cadence rep=at:3000 role=assert
 test('a new nested skills root becomes visible on the discovery cadence', async t => {
   useClock(t)
   const tree = new MemoryTree()
@@ -500,6 +507,7 @@ test('file, absent and cyclic link targets are omitted while valid skills remain
   assert.equal(harness.counters.resolvedLinks, 4)
 })
 
+// @risk S-SKILLS/link-budget rep=at:32 role=assert
 test('one lookup hands at most 32 unresolved links to the distribution', async t => {
   const tree = new MemoryTree()
   for (let index = 0; index < 33; index += 1) {

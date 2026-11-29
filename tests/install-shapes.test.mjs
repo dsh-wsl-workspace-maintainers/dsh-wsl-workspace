@@ -72,6 +72,7 @@ const packageOf = specifier => (specifier.startsWith('@')
   ? specifier.split('/').slice(0, 2).join('/')
   : specifier.split('/')[0])
 
+// @risk S-INSTALL/closure-declared rep=shape:manifest role=assert
 test('every specifier src/ imports is declared in the manifest', () => {
   // A bare specifier that resolves on this machine but is not in the manifest is an install-shape
   // assumption: it works until someone installs the tarball, where only the declared tree exists.
@@ -133,6 +134,7 @@ function probeImport(cwd, specifier) {
   return { ok: run.status === 0, stdout: run.stdout.trim(), stderr: run.stderr.trim() }
 }
 
+// @risk S-INSTALL/profile-load rep=shape:profile role=assert
 test('a profile-shaped tree loads the published entry; without the closure the failure names the package', () => {
   const scratch = mkdtempSync(join(tmpdir(), 'dsh-install-shape-'))
   try {

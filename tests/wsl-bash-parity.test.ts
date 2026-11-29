@@ -208,6 +208,7 @@ test('the markers the client parses are the ones we emit, in the host’s senten
   assert.ok(rendered.includes('[the shell was restarted]'), rendered)
 })
 
+// @risk S-PROCESS/spill rep=above:262144 role=assert
 test('a spilled stderr names its own path and says that path holds the whole stream', () => {
   // `#79` put a spill path into the body for fd 2, and the host's excerpt sentence lands beside
   // whichever arm spilled — so the note has to follow this arm too. And when only fd 2 overflowed,

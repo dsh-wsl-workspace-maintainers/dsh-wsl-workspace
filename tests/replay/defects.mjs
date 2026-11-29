@@ -64,6 +64,7 @@ export const UNITS = [
     escape: 'A',
     klass: 'host-drift',
     canonical: true,
+    risk: 'S-HOST/service-namespace',
     symptom: 'plugin load dies on 0.1.2-rc.1: `Cannot read properties of undefined (reading agentPresets)`',
     trigger: 'a host that publishes the roster only as the `remote.agentPresets` namespace service',
     // Class property: reading a host service by a bare name instead of its namespace key.
@@ -82,6 +83,7 @@ export const UNITS = [
     escape: 'A',
     klass: 'host-drift',
     canonical: true,
+    risk: 'S-PRESET/persona-shape',
     symptom: 'the WSL persona note is silently not appended, so the model loses its environment',
     trigger: 'a persona config whose model-facing text sits in `suffix:`/`prefix:` rather than `text:`',
     // Class property: the transform only knows one persona field shape.
@@ -98,6 +100,7 @@ export const UNITS = [
     escape: 'A',
     klass: 'host-drift',
     canonical: true,
+    risk: 'S-HOST/spawn-result',
     symptom: 'the distribution picker reports "cannot list WSL distributions" although `wsl.exe -l` works',
     trigger: "a host that patches `child_process.execFile` with a wrapper lacking `util.promisify.custom`",
     // Class property: trusting a captured result to be `{ stdout, stderr }`.
@@ -114,6 +117,7 @@ export const UNITS = [
     escape: 'A',
     klass: 'packaging',
     canonical: true,
+    risk: 'S-INSTALL/js-yaml',
     symptom: '`未找到健康的 wsl preset`: zero `wsl-*` variants generated on Desktop',
     trigger: 'a sibling plugin hoists an incompatible major over this package’s `*` range for js-yaml',
     // Class property: a parse-critical dependency left to whatever the install tree hoists.
@@ -141,6 +145,7 @@ export const UNITS = [
     escape: 'A',
     klass: 'host-drift',
     canonical: true,
+    risk: 'S-JOBS/pull-source',
     symptom: '`job_output` always answers `(no new output)` for a running background bash job',
     trigger: 'a 0.2.x jobs registry that pumps its ring only from `spec.output` pull-sources',
     // Class property: handing the producer only, and nothing for the registry to pull.
@@ -164,6 +169,7 @@ export const UNITS = [
     escape: 'A',
     klass: 'packaging',
     canonical: true,
+    risk: 'S-PRESET/bare-import',
     symptom: 'every `wsl-*` variant shows 加载失败; five `file:` rows "never started"',
     trigger: 'a mounted provider file whose bare import resolves in no closure the profile carries',
     // Class property: a mounted file importing something no tree in the profile provides. #89 itself
@@ -185,6 +191,7 @@ export const UNITS = [
     escape: 'B',
     klass: 'host-drift',
     canonical: true,
+    risk: 'S-JOBS/producer-roster',
     symptom: 'a minimal mode whose roster the transform changed anyway (the reported chain-of-thought loss was never a plugin fix)',
     trigger: 'a source preset that carries the job tools, detected by a rule that stopped matching',
     // Class property: deriving "does this preset already have the job tools" from its roster text.
@@ -201,6 +208,7 @@ export const UNITS = [
     escape: 'B',
     klass: 'input-shape',
     canonical: true,
+    risk: 'S-SKILLS/block-scalar',
     symptom: 'a skill whose `description:` is a YAML block scalar is dropped from the catalog in silence',
     trigger: '`description: |` (literal) or `description: >` (folded) in a SKILL.md frontmatter block',
     // Class property: the frontmatter parser handling only single-line scalars. #12 item 5.
@@ -218,6 +226,7 @@ export const UNITS = [
     escape: 'B',
     klass: 'host-drift',
     canonical: true,
+    risk: 'S-PRESET/persona-placeholder',
     symptom: 'every `wsl-*` session fails at turn 1 step 1: `unknown prompt variable "{{cwd}}"`',
     trigger: 'the appended persona sentence carries a `{{…}}` group the host no longer registers',
     // Class property: introducing a prompt variable into text this plugin appends. The lock is the
@@ -237,6 +246,7 @@ export const UNITS = [
     escape: 'C',
     klass: 'input-shape',
     canonical: true,
+    risk: 'S-SKILLS/scan-root',
     symptom: 'the session sees an empty skill catalog although the workspace has nested projects with skills',
     trigger: 'a `\\\\wsl.localhost\\<distro>\\<root>` workspace with no `.git` at the root and skills below it',
     // Class property: scanning only the session cwd instead of the enclosing project.
@@ -254,6 +264,7 @@ export const UNITS = [
     escape: 'C',
     klass: 'lifecycle',
     canonical: true,
+    risk: 'S-SKILLS/cache-serve',
     symptom: 'every request in a UNC workspace takes ~30 s before it answers',
     trigger: 'a catalog already collected, on a tree big enough that re-walking the share costs seconds',
     // Class property: re-deriving published state on the request path instead of serving it.
@@ -276,6 +287,7 @@ export const UNITS = [
     escape: 'C',
     klass: 'input-shape',
     canonical: true,
+    risk: 'S-CLIENT/reference-translation',
     symptom: 'a file reference in a WSL session opens as `error.notFound`',
     trigger: 'a reference address carrying an absolute Linux path (`/mnt/d/…`, `/etc/hosts`) in a WSL session',
     // Class property: the client half not translating Linux paths into the host’s address space.
@@ -294,6 +306,7 @@ export const UNITS = [
     escape: 'C',
     klass: 'frontend-state',
     canonical: true,
+    risk: 'S-CLIENT/roster-failure',
     symptom: 'generation fails and the dialog shows one generic "plugin missing" sentence; the reason goes only to host stdout',
     trigger: 'a roster whose `wsl-*` entries carry a `broken` reason',
     // Class property: dropping the attributed reason on the way to the user.
@@ -312,6 +325,7 @@ export const UNITS = [
     escape: 'C',
     klass: 'packaging',
     canonical: true,
+    risk: 'S-HOST/image-mount',
     symptom: '`read_image` always fails `cannot get property "fs" without inject` in a WSL session',
     trigger: "a world that isolates `fs`, where the host's injected-proxy lookup cannot cross the realm",
     // Class property: the world having no realm-safe answer for a tool name the model calls.
@@ -330,6 +344,7 @@ export const UNITS = [
     escape: 'C',
     klass: 'input-shape',
     canonical: true,
+    risk: 'S-HOST/run-code-guard',
     symptom: '`run_code` dies at worker start on a UNC workspace root: `GetNamedSecurityInfoW failed (Win32 1)`',
     trigger: 'a `wsl-*` session, `workspace-write`, root `\\\\wsl.localhost\\…`',
     // Two plants, because #78 has two surfaces: the predicate that names the shape, and the mount that
@@ -357,6 +372,7 @@ export const UNITS = [
     escape: 'C',
     klass: 'input-shape',
     canonical: true,
+    risk: 'S-SEARCH/drive-cwd',
     symptom: '`grep`/`glob` always answer "only available in a WSL workspace session" in a `/mnt/<drive>` workspace',
     trigger: 'a session cwd that is a registered Windows drive path (`F:\\TechEnergy\\Code\\Scanner`)',
     // Class property: a provider that knows only the UNC and absolute-Linux cwd shapes, refusing the
@@ -396,6 +412,7 @@ export const UNITS = [
     escape: 'C',
     klass: 'frontend-state',
     canonical: true,
+    risk: 'S-CLIENT/empty-error',
     symptom: 'a healthy install draws a red-bordered error strip containing no text at all',
     trigger: '`checkPreset()` answers `undefined` (healthy, or a stale generation) and the strip keys off `!== null`',
     // Two plants: the fold that lets `undefined` through, and the render condition that asks only
@@ -432,6 +449,7 @@ export const UNITS = [
     escape: 'D',
     klass: 'host-drift',
     canonical: true,
+    risk: 'S-HOST/wsl-exe-path',
     symptom: 'the distribution picker is empty / reports WSL2 missing while `wsl.exe -l -q` works in a terminal',
     trigger: "a host `PATH` that omits `System32`, so the bare `wsl.exe` name is unstartable",
     // Class property: spawning a PATH name with no absolute fallback.
@@ -459,6 +477,7 @@ export const UNITS = [
     escape: 'D',
     klass: 'host-drift',
     canonical: true,
+    risk: 'S-HOST/shell-tier',
     symptom: 'every `bash` call in a WSL workspace returns `PTY shell exited during startup`',
     trigger: 'the relay interpreter resolves to the Electron executable while the substrate probe says PTY works',
     // Class property: trusting the substrate probe alone about whether a persistent shell can start.
@@ -476,6 +495,7 @@ export const UNITS = [
     escape: 'D',
     klass: 'host-drift',
     canonical: true,
+    risk: 'S-HOST/shell-tier',
     symptom: 'WSL bash is entirely unusable on 0.2.0-rc.2 while the file tools work (four independent points)',
     trigger: "the 0.2.x seam `ctx.shell.execute(resolve(spec)) → result()`, and a PTY assumed where the pipe session is the tier that works",
     // Two plants: the seam the host calls, and the tier decision that selects which world is generated.
@@ -506,6 +526,7 @@ export const UNITS = [
     escape: 'A',
     klass: 'packaging',
     canonical: false,
+    risk: 'S-INSTALL/stale-bundle',
     symptom: 'the same `{{cwd}}` failure as #87, but against the published tarball',
     trigger: 'an artifact built before the fix landed, published anyway, so `lib/` carries text `src/` no longer does',
     // #95 was closed as a duplicate of #87; what is separately replayable is the pipeline facet — the
@@ -524,6 +545,7 @@ export const UNITS = [
     escape: 'C',
     klass: 'frontend-state',
     canonical: false,
+    risk: 'S-CLIENT/rail',
     symptom: 'a lone "W" sits in the bottom-left corner of the collapsed sidebar',
     trigger: 'the rail form of the trigger (`wide === false`) renders only the letter glyph',
     // Class property: a rendered surface no test opens. The rail shape has never been mounted by the
@@ -542,6 +564,7 @@ export const UNITS = [
     escape: 'A',
     klass: 'host-drift',
     canonical: false,
+    risk: 'S-HOST/duplicate-tool',
     symptom: '`wsl-standard` never mounts: `tool "read_image" is already registered in this scope`',
     trigger: 'a generated world in which two rows register the same model-facing tool name',
     // Class property: two rows claiming one tool name. Offline gates compare row **ids** and the row

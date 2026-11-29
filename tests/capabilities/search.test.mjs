@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { buildWslArgv, linuxTarget, resolveTarget } from '../../src/host/wsl-search.ts'
 import { registerWindowsWorkspace } from '../../src/shared/wsl-credentials.ts'
 
+// @risk S-SEARCH/unc-target rep=shape:unc role=assert
 test('search resolves UNC, registered drive and Linux targets, and refuses non-world cwds', t => {
   const home = mkdtempSync(join(tmpdir(), 'dsh-search-capability-'))
   const previous = process.env.DSH_HOME
@@ -34,6 +35,7 @@ test('search resolves UNC, registered drive and Linux targets, and refuses non-w
   assert.equal(linuxTarget(undefined), '')
 })
 
+// @risk S-SEARCH/argv-passthrough rep=shape:argv role=assert
 test('search argv keeps every model value after the fixed script as one element', () => {
   const values = ['value with spaces', '$(whoami)', '--flag', '']
   assert.deepEqual(buildWslArgv({ distro: 'Ubuntu', linuxCwd: '/ws' }, 'fixed-script', values), [

@@ -12,6 +12,7 @@ test('only WSL 9P roots are classified as ACL-incompatible', () => {
   assert.equal(isWsl9pRoot('D:\\Temp\\project'), false)
 })
 
+// @risk S-HOST/run-code-guard rep=mode:workspace-write role=assert
 test('the guard refuses only workspace-write on a WSL 9P root', () => {
   const root = '\\\\wsl.localhost\\Ubuntu\\home\\ruler\\project'
   const refusal = denyRunCodeOn9p(runCode, policy('workspace-write', root))

@@ -23,7 +23,13 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import yaml from 'js-yaml'
-import { RISKS, TEST_PLAN, testPlanCatalogRows, testPlanRiskRows } from '../ci/test-plan.mjs'
+import { TEST_PLAN, testPlanCatalogRows } from '../ci/test-plan.mjs'
+import { CONTRACTS, LEGACY, SEAMS, allClasses } from '../ci/risk-model.mjs'
+import {
+  boundaryConstants, checkAddresses, checkBoundaries, checkCoverage, checkDuplicates, checkModel,
+  checkOrphans, classRows, gapRows, scanAnnotations, seamRows,
+} from '../scripts/risk-map.mjs'
+import { UNITS } from '../tests/replay/defects.mjs'
 import { subjectExists } from './parity/derive.mjs'
 import {
   APPLICABLE_CLAIMS, APPLICABLE_WATCHED_CONSTANTS, CLAIMS, DECLARED_RED_CLAIMS, GREEN_CLAIMS,
@@ -184,33 +190,65 @@ test('the check catalogue projects every planned bucket and metadata layer', () 
     'the catalogue bucket table must be regenerated from ci/test-plan.mjs after a plan change')
 })
 
-test('every bucket has a complete risk-map entry', () => {
-  const layers = new Set(['regression', 'capability', 'boundary', 'e2e', 'discovery', 'static'])
-  const surfaces = new Set(['path/fs', 'shell', 'jobs', 'search', 'skills', 'preset', 'client', 'workspace', 'packaging', 'host', 'apparatus', 'docs', 'release', 'multi'])
-  for (const [id, bucket] of Object.entries(TEST_PLAN.buckets)) {
-    assert.ok(layers.has(bucket.layer), `${id} has an unknown layer: ${bucket.layer}`)
-    assert.ok(Array.isArray(bucket.surface) && bucket.surface.length > 0, `${id} has no surface`)
-    for (const surface of bucket.surface) assert.ok(surfaces.has(surface), `${id} has an unknown surface: ${surface}`)
-    assert.ok(Array.isArray(bucket.riskIds) && bucket.riskIds.length > 0, `${id} has no risk ids`)
-    assert.equal(new Set(bucket.riskIds).size, bucket.riskIds.length, `${id} has duplicate risk ids`)
-    for (const riskId of bucket.riskIds) assert.ok(RISKS[riskId] !== undefined, `${id} names an unknown risk: ${riskId}`)
-    assert.ok(typeof bucket.oracle === 'string' && bucket.oracle.length > 20, `${id} has no oracle`)
-    assert.ok(typeof bucket.portability?.host === 'string' && bucket.portability.host !== '', `${id} has no host portability`)
-  }
-  for (const [riskId, risk] of Object.entries(RISKS)) {
-    assert.ok(surfaces.has(risk.surface), `${riskId} has an unknown surface: ${risk.surface}`)
-    assert.ok(typeof risk.invariant === 'string' && risk.invariant.length > 20, `${riskId} has no invariant`)
-    assert.ok(Object.values(TEST_PLAN.buckets).some(bucket => bucket.riskIds.includes(riskId)), `${riskId} is not referenced by any bucket`)
+// The checks below are the same gates `npm run test:risk-map` runs; keeping them here as well means
+// the map's own integrity is locked even when the CLI step is skipped by a narrow local run.
+const SCANNED = scanAnnotations()
+const CLASSES = new Map(allClasses().map(entry => [entry.key, entry]))
+
+test('the seam model is internally true', () => {
+  assert.deepEqual(checkModel().errors, [])
+  assert.ok(Object.keys(SEAMS).length >= 12, 'the seam map lost its seams')
+  assert.ok(CLASSES.size >= 40, 'the class map lost its branches')
+  for (const [id] of Object.entries(CONTRACTS)) {
+    assert.ok(Object.values(SEAMS).some(model => model.contracts.includes(id)), `${id} is attached to no seam`)
   }
 })
 
-test('the check catalogue projects the risk map', () => {
+test('every @risk pragma resolves to a declared class and a live test', () => {
+  assert.deepEqual(SCANNED.errors, [])
+  assert.ok(SCANNED.checks.length >= 50, `only ${SCANNED.checks.length} @risk pragma(s) were found`)
+  assert.deepEqual(checkAddresses(SCANNED.checks, CLASSES), [])
+  assert.deepEqual(checkDuplicates(SCANNED.checks), [],
+    'one branch, two asserts: merge the check or mark the second role=control')
+})
+
+test('every class has the evidence its coverage declares', () => {
+  assert.deepEqual(checkCoverage(SCANNED.checks, UNITS, CLASSES), [])
+})
+
+test('the unannotated ratchet is not exceeded', () => {
+  assert.deepEqual(checkOrphans(SCANNED.tests, SCANNED.checks), [])
+  assert.ok(Object.keys(LEGACY).length >= 4, 'the ratchet has no files in it')
+})
+
+test('every numeric boundary in the enforced surface names a class or a waiver', () => {
+  assert.deepEqual(checkBoundaries(boundaryConstants(), undefined, CLASSES), [])
+})
+
+test('the check catalogue projects every planned bucket and metadata layer', () => {
   const catalog = readFileSync(new URL('../docs/CHECK-CATALOG.md', import.meta.url), 'utf8')
-  const section = catalog.match(/<!-- TEST-RISK-MAP:START -->([\s\S]*?)<!-- TEST-RISK-MAP:END -->/)?.[1]
-  assert.ok(section !== undefined, 'CHECK-CATALOG.md has no machine-checked risk-map projection')
+  const section = catalog.match(/<!-- TEST-PLAN:START -->([\s\S]*?)<!-- TEST-PLAN:END -->/)?.[1]
+  assert.ok(section !== undefined, 'CHECK-CATALOG.md has no machine-checked test-plan projection')
   const rows = section.split(/\r?\n/).map(line => line.trim()).filter(line => line.startsWith('| `'))
-  assert.deepEqual(rows, testPlanRiskRows(),
-    'the catalogue risk map must be regenerated from ci/test-plan.mjs after a metadata change')
+  assert.deepEqual(rows, testPlanCatalogRows(),
+    'the catalogue bucket table must be regenerated from ci/test-plan.mjs after a plan change')
+})
+
+test('the check catalogue projects the seam map, class map and gaps', () => {
+  const catalog = readFileSync(new URL('../docs/CHECK-CATALOG.md', import.meta.url), 'utf8')
+  const section = marker => catalog.match(new RegExp(`<!-- ${marker}:START -->([\\s\\S]*?)<!-- ${marker}:END -->`))?.[1]
+  const rows = marker => {
+    const block = section(marker)
+    assert.ok(block !== undefined, `CHECK-CATALOG.md has no ${marker} projection`)
+    return block.split(/\r?\n/).map(line => line.trim()).filter(line => line.startsWith('| `'))
+  }
+  assert.deepEqual(rows('TEST-RISK-MAP'), seamRows(),
+    'the seam table must be regenerated from ci/risk-model.mjs')
+  assert.deepEqual(rows('TEST-CLASS-MAP'), classRows(SCANNED.checks, UNITS),
+    'the class table must be regenerated from the @risk pragmas')
+  assert.deepEqual(rows('TEST-RISK-GAPS'), gapRows(),
+    'the gap table must name every residual class')
+  assert.ok(gapRows().length >= 1, 'a map with no residual gap is claiming the apparatus is complete')
 })
 
 test('the CI WSL matrix and job budget match the plan', () => {

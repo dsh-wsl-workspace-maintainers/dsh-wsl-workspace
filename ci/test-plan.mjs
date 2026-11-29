@@ -41,6 +41,7 @@ const unitFiles = [
   'tests/support/drivers/backroom.test.mjs',
   'tests/support/driver-equivalence.test.mjs',
   'tests/support/three-arm.test.mjs',
+  'tests/risk-map.test.mjs',
   'tests/wsl-env.test.ts',
   'tests/wsl-bash-protocol.test.ts',
   'tests/wsl-bash-starve.test.ts',
@@ -177,6 +178,7 @@ export const TEST_PLAN = {
         step('unit-files', node('--experimental-strip-types', '--test', ...unitFiles)),
         step('doc-paths', node('scripts/check-doc-paths.mjs')),
         step('discoverability', node('scripts/check-discoverability.mjs')),
+        step('risk-map', node('scripts/risk-map.mjs', '--check')),
       ],
     },
     win32: {
@@ -372,95 +374,11 @@ export const TEST_PLAN = {
   },
 }
 
-export const RISKS = Object.freeze({
-  'R-PATH-SHAPE': Object.freeze({ surface: 'path/fs', invariant: 'UNC, drive and Linux paths resolve to the same session world without escaping the workspace.' }),
-  'R-PATH-POLICY': Object.freeze({ surface: 'path/fs', invariant: 'The policy is judged on the resolved target and denies writes outside the allowed roots.' }),
-  'R-FS-ENCODING': Object.freeze({ surface: 'path/fs', invariant: 'UTF-16LE, UTF-8, NUL and odd-length captures are decoded without losing bytes or throwing.' }),
-  'R-FS-LIMITS': Object.freeze({ surface: 'path/fs', invariant: 'Empty, boundary and over-limit inputs are refused or truncated with an explicit result.' }),
-  'R-SHELL-LIFETIME': Object.freeze({ surface: 'shell', invariant: 'A shell keeps state while alive, rebuilds only when necessary, and never replays a live command.' }),
-  'R-SHELL-CANCEL': Object.freeze({ surface: 'shell', invariant: 'Caller cancellation and timeout are distinct, bounded, and leave the next call usable.' }),
-  'R-SHELL-OUTPUT': Object.freeze({ surface: 'shell', invariant: 'stdout and stderr preserve bytes across caps, spills, signals and multi-byte boundaries.' }),
-  'R-JOBS-OWNERSHIP': Object.freeze({ surface: 'jobs', invariant: 'Only the live owner can read or stop a job, and disposal reaps only that owner’s children.' }),
-  'R-JOBS-OUTPUT': Object.freeze({ surface: 'jobs', invariant: 'Background output is pulled exactly once across empty, incremental, capped and completed states.' }),
-  'R-SEARCH-PARSE': Object.freeze({ surface: 'search', invariant: 'grep/glob frames parse empty, truncated, NUL and multi-byte input without inventing matches.' }),
-  'R-SEARCH-LIMITS': Object.freeze({ surface: 'search', invariant: 'Result caps are inclusive at the boundary and preserve partial results after timeout or spill.' }),
-  'R-SKILLS-DISCOVERY': Object.freeze({ surface: 'skills', invariant: 'Nested, linked and malformed skill roots are discovered within depth/root budgets.' }),
-  'R-SKILLS-CACHE': Object.freeze({ surface: 'skills', invariant: 'Create, edit, delete and dispose invalidate the catalog without stale or duplicate entries.' }),
-  'R-PRESET-TRANSFORM': Object.freeze({ surface: 'preset', invariant: 'Variant generation replaces or removes each target row exactly once and preserves unknown rows.' }),
-  'R-PRESET-DECLARATION': Object.freeze({ surface: 'preset', invariant: 'Declaration publication is atomic, stale entries are retired, and nested groups stay whole.' }),
-  'R-CLIENT-STATE': Object.freeze({ surface: 'client', invariant: 'Healthy, loading, empty, error and busy states render the text and actions a user can act on.' }),
-  'R-CLIENT-REFERENCES': Object.freeze({ surface: 'client', invariant: 'File references from WSL sessions open the same resource the session can read.' }),
-  'R-WORKSPACE-LIFECYCLE': Object.freeze({ surface: 'workspace', invariant: 'Create, open, list, reload and close are idempotent under retry and roll back partial failure.' }),
-  'R-PACKAGING-CLOSURE': Object.freeze({ surface: 'packaging', invariant: 'Every install shape resolves the same declared closure and fails loudly when it does not.' }),
-  'R-HOST-COMPAT': Object.freeze({ surface: 'host', invariant: 'Host-version boundaries select a supported API shape and fail closed on malformed evidence.' }),
-  'R-REALM-BOUNDARY': Object.freeze({ surface: 'host', invariant: 'Services and tools are called in the realm that owns them, with a positive control for the other realm.' }),
-  'R-APPARATUS-INTEGRITY': Object.freeze({ surface: 'apparatus', invariant: 'The test apparatus measures the shipped object, names its premises, and cannot pass by measuring nothing.' }),
-})
-
-const BUCKET_METADATA = {
-  unit: { layer: 'capability', surface: ['path/fs', 'preset', 'shell', 'client', 'apparatus'], riskIds: ['R-PATH-SHAPE', 'R-FS-ENCODING', 'R-FS-LIMITS', 'R-PRESET-TRANSFORM', 'R-SHELL-CANCEL', 'R-CLIENT-STATE', 'R-APPARATUS-INTEGRITY'], oracle: 'Pure functions and fake boundaries obey their declared invariants.', portability: { host: 'any' } },
-  win32: { layer: 'capability', surface: ['skills', 'path/fs', 'shell'], riskIds: ['R-SKILLS-DISCOVERY', 'R-SKILLS-CACHE', 'R-PATH-POLICY', 'R-SHELL-LIFETIME'], oracle: 'Windows-only adapters preserve the same contracts as the portable core.', portability: { host: 'pinned' } },
-  node: { layer: 'capability', surface: ['preset', 'shell', 'jobs', 'search', 'packaging', 'apparatus'], riskIds: ['R-PRESET-TRANSFORM', 'R-PRESET-DECLARATION', 'R-SHELL-LIFETIME', 'R-JOBS-OWNERSHIP', 'R-JOBS-OUTPUT', 'R-SEARCH-PARSE', 'R-PACKAGING-CLOSURE', 'R-APPARATUS-INTEGRITY'], oracle: 'Real host integration points are mounted, called and observed in the correct realm.', portability: { host: 'pinned' } },
-  capabilities: { layer: 'capability', surface: ['path/fs', 'preset', 'shell', 'jobs', 'search', 'skills', 'client', 'workspace', 'host'], riskIds: ['R-PATH-SHAPE', 'R-PRESET-TRANSFORM', 'R-PRESET-DECLARATION', 'R-SHELL-LIFETIME', 'R-JOBS-OWNERSHIP', 'R-JOBS-OUTPUT', 'R-SEARCH-LIMITS', 'R-SKILLS-DISCOVERY', 'R-SKILLS-CACHE', 'R-CLIENT-STATE', 'R-CLIENT-REFERENCES', 'R-WORKSPACE-LIFECYCLE', 'R-HOST-COMPAT'], oracle: 'Neutral capability invariants hold across representative input classes and boundaries without issue-specific hints.', portability: { host: 'pinned' } },
-  seams: { layer: 'regression', surface: ['client', 'search', 'path/fs', 'host'], riskIds: ['R-CLIENT-STATE', 'R-SEARCH-PARSE', 'R-FS-ENCODING', 'R-REALM-BOUNDARY'], oracle: 'The observed red/skip set equals the declared ledger and every probe has a live positive control.', portability: { host: 'pinned' } },
-  'node-fresh': { layer: 'capability', surface: ['packaging'], riskIds: ['R-PACKAGING-CLOSURE'], oracle: 'A clean rebuild runs the same node bucket without stale artifacts.', portability: { host: 'pinned' } },
-  wsl: { layer: 'e2e', surface: ['path/fs', 'shell'], riskIds: ['R-PATH-SHAPE', 'R-FS-ENCODING', 'R-SHELL-LIFETIME'], oracle: 'A real distribution completes the smoke round-trip and reports failures explicitly.', portability: { host: 'pinned' } },
-  rank: { layer: 'capability', surface: ['skills'], riskIds: ['R-SKILLS-DISCOVERY'], oracle: 'Provider ranks match the host implementation or fail as not verified.', portability: { host: 'pinned' } },
-  profile: { layer: 'regression', surface: ['packaging', 'preset'], riskIds: ['R-PACKAGING-CLOSURE', 'R-PRESET-DECLARATION'], oracle: 'Profile-shaped installs stay isolated and name missing closure packages.', portability: { host: 'pinned' } },
-  compat: { layer: 'e2e', surface: ['packaging', 'host'], riskIds: ['R-PACKAGING-CLOSURE', 'R-HOST-COMPAT'], oracle: 'Each declared host release installs, starts, answers and uninstalls in an isolated profile.', portability: { host: 'multi' } },
-  replay: { layer: 'discovery', surface: ['multi'], riskIds: ['R-APPARATUS-INTEGRITY'], oracle: 'Every canonical defect class is re-planted and noticed by a named check.', portability: { host: 'pinned' } },
-  mutation: { layer: 'discovery', surface: ['multi'], riskIds: ['R-APPARATUS-INTEGRITY'], oracle: 'Every high-risk mutant is killed and the overall mutation score stays above the declared floor.', portability: { host: 'pinned' } },
-  contract: { layer: 'capability', surface: ['preset', 'host'], riskIds: ['R-PRESET-DECLARATION', 'R-HOST-COMPAT'], oracle: 'Service names, worlds and mounts have no undeclared collision.', portability: { host: 'pinned' } },
-  readings: { layer: 'regression', surface: ['release'], riskIds: ['R-APPARATUS-INTEGRITY'], oracle: 'Release readings are present, current and derived from the shipped tree.', portability: { host: 'pinned' } },
-  'apparatus-size': { layer: 'regression', surface: ['apparatus'], riskIds: ['R-APPARATUS-INTEGRITY'], oracle: 'The apparatus stays inside its declared size budget.', portability: { host: 'any' } },
-  shapes: { layer: 'capability', surface: ['path/fs', 'shell'], riskIds: ['R-PATH-SHAPE', 'R-SHELL-OUTPUT'], oracle: 'Representative input shapes survive the public execution path.', portability: { host: 'any' } },
-  matrix: { layer: 'regression', surface: ['release'], riskIds: ['R-HOST-COMPAT'], oracle: 'Declared releases and compatibility evidence stay in sync.', portability: { host: 'any' } },
-  'docs-claims': { layer: 'regression', surface: ['docs'], riskIds: ['R-APPARATUS-INTEGRITY'], oracle: 'Documentation claims match the code and constants they describe.', portability: { host: 'any' } },
-  'host-probe': { layer: 'e2e', surface: ['host'], riskIds: ['R-HOST-COMPAT', 'R-APPARATUS-INTEGRITY'], oracle: 'A real host exposes the expected plugin surface and reports its own premises.', portability: { host: 'multi' } },
-  'realm-probe': { layer: 'regression', surface: ['host', 'path/fs'], riskIds: ['R-REALM-BOUNDARY'], oracle: 'The same call answers in one realm and fails in the other, and the mutation removes the token.', portability: { host: 'pinned' } },
-  'confine-probe': { layer: 'regression', surface: ['path/fs', 'host'], riskIds: ['R-PATH-POLICY', 'R-REALM-BOUNDARY'], oracle: 'Sandbox ownership is observed in both the root and generated world.', portability: { host: 'pinned' } },
-  'rc2-consumers': { layer: 'capability', surface: ['host', 'workspace'], riskIds: ['R-REALM-BOUNDARY', 'R-WORKSPACE-LIFECYCLE'], oracle: 'Each derived consumer is mounted and called once with its realm recorded.', portability: { host: 'pinned' } },
-  'command-census': { layer: 'capability', surface: ['shell'], riskIds: ['R-SHELL-LIFETIME', 'R-SHELL-CANCEL', 'R-SHELL-OUTPUT'], oracle: 'Representative real commands settle inside their own deadline without protocol leakage.', portability: { host: 'pinned' } },
-  world: { layer: 'regression', surface: ['path/fs', 'search', 'client'], riskIds: ['R-PATH-SHAPE', 'R-SEARCH-LIMITS', 'R-CLIENT-REFERENCES'], oracle: 'Every provider derives the same world for the same cwd or refuses explicitly.', portability: { host: 'pinned' } },
-  client: { layer: 'regression', surface: ['client'], riskIds: ['R-CLIENT-STATE', 'R-CLIENT-REFERENCES', 'R-WORKSPACE-LIFECYCLE'], oracle: 'The committed client renders every reachable state and dispatches the expected action.', portability: { host: 'pinned' } },
-  install: { layer: 'regression', surface: ['packaging'], riskIds: ['R-PACKAGING-CLOSURE'], oracle: 'Every supported install shape loads the published entry or names the missing closure.', portability: { host: 'pinned' } },
-  session: { layer: 'e2e', surface: ['shell', 'path/fs', 'skills', 'jobs'], riskIds: ['R-SHELL-LIFETIME', 'R-PATH-SHAPE', 'R-SKILLS-DISCOVERY', 'R-JOBS-OUTPUT'], oracle: 'One real WSL session completes all six tool tasks with per-cell ceilings.', portability: { host: 'pinned' } },
-  'three-arm': { layer: 'e2e', surface: ['host', 'workspace'], riskIds: ['R-PATH-SHAPE', 'R-REALM-BOUNDARY', 'R-WORKSPACE-LIFECYCLE'], oracle: 'A/B/C attribute a boundary failure only when both prerequisite arms pass.', portability: { host: 'pinned' } },
-  'lib-sync': { layer: 'static', surface: ['packaging'], riskIds: ['R-PACKAGING-CLOSURE', 'R-APPARATUS-INTEGRITY'], oracle: 'Committed lib bytes exactly match HEAD.', portability: { host: 'any' } },
-  'verify-lib': { layer: 'static', surface: ['packaging'], riskIds: ['R-PACKAGING-CLOSURE'], oracle: 'Every builtin call in lib has a matching node: import.', portability: { host: 'any' } },
-  'artifact-identity': { layer: 'static', surface: ['packaging'], riskIds: ['R-PACKAGING-CLOSURE', 'R-APPARATUS-INTEGRITY'], oracle: 'Ignore-scripts and prepack builds produce byte-identical tarballs.', portability: { host: 'any' } },
-  typecheck: { layer: 'static', surface: ['apparatus'], riskIds: ['R-APPARATUS-INTEGRITY'], oracle: 'Type errors do not exceed the declared baseline.', portability: { host: 'pinned' } },
-  'verify-install': { layer: 'static', surface: ['packaging'], riskIds: ['R-PACKAGING-CLOSURE'], oracle: 'The install tree satisfies the package manifest and runtime closure.', portability: { host: 'any' } },
-  'wsl-src': { layer: 'e2e', surface: ['path/fs', 'shell', 'search', 'host'], riskIds: ['R-PATH-SHAPE', 'R-SHELL-LIFETIME', 'R-SEARCH-PARSE', 'R-HOST-COMPAT'], oracle: 'The src plane passes the real-WSL compatibility sequence.', portability: { host: 'pinned' } },
-  'wsl-lib': { layer: 'e2e', surface: ['path/fs', 'shell', 'search', 'host'], riskIds: ['R-PATH-SHAPE', 'R-SHELL-LIFETIME', 'R-SEARCH-PARSE', 'R-HOST-COMPAT'], oracle: 'The shipped lib plane passes the same real-WSL sequence.', portability: { host: 'pinned' } },
-  'plane-src': { layer: 'e2e', surface: ['path/fs', 'shell', 'search', 'host'], riskIds: ['R-APPARATUS-INTEGRITY', 'R-HOST-COMPAT'], oracle: 'Every src-plane log contains the expected module reading.', portability: { host: 'pinned' } },
-  'plane-lib': { layer: 'e2e', surface: ['path/fs', 'shell', 'search', 'host'], riskIds: ['R-APPARATUS-INTEGRITY', 'R-HOST-COMPAT'], oracle: 'Every lib-plane log contains the expected module reading.', portability: { host: 'pinned' } },
-}
-
-for (const [id, metadata] of Object.entries(BUCKET_METADATA)) {
-  const bucket = TEST_PLAN.buckets[id]
-  if (bucket === undefined) throw new Error(`test metadata names an unknown bucket: ${id}`)
-  Object.assign(bucket, metadata)
-}
-for (const [id, bucket] of Object.entries(TEST_PLAN.buckets)) {
-  if (BUCKET_METADATA[id] === undefined) throw new Error(`test bucket has no risk metadata: ${id}`)
-  for (const riskId of bucket.riskIds) {
-    if (RISKS[riskId] === undefined) throw new Error(`${id} names an unknown risk: ${riskId}`)
-  }
-}
-
 /** The catalogue projection, kept in one formatter so docs cannot drift from plan metadata. */
 export function testPlanCatalogRows() {
   return Object.entries(TEST_PLAN.buckets).map(([id, bucket]) => {
     const entry = bucket.script ? `npm run ${bucket.script}` : `node ci/test-plan.mjs ${id}`
     const cells = [id, entry, bucket.os, bucket.wsl, bucket.plane.join('/') || '—', bucket.timeout, bucket.owner, bucket.gate]
-    return `| ${cells.map(cell => `\`${cell}\``).join(' | ')} |`
-  })
-}
-
-export function testPlanRiskRows() {
-  return Object.entries(TEST_PLAN.buckets).map(([id, bucket]) => {
-    const cells = [id, bucket.layer, bucket.surface.join('/'), bucket.riskIds.join(','), bucket.oracle, bucket.portability.host]
     return `| ${cells.map(cell => `\`${cell}\``).join(' | ')} |`
   })
 }

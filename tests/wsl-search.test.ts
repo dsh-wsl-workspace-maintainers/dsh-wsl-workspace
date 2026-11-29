@@ -70,6 +70,7 @@ function mustGet(tools: Map<string, ToolDefinition>, name: string): ToolDefiniti
 }
 
 describe('record framing', () => {
+  // @risk S-SEARCH/parse-nul rep=encoding:nul role=assert
   it('parses NUL-framed, multi-byte grep records and drops only a truncated tail', () => {
     const stdout = Buffer.from('/ws/a file.txt\u000012:needs: a colon\n/ws/ünï.txt\u00003:中文 ünïcode\n/ws/od\nd name.txt\u00007:body\n/ws/tail\u0000', 'utf8')
     assert.deepEqual(parseGrepRecords(stdout), [
@@ -145,6 +146,7 @@ describe('host renderer and card contract', () => {
 })
 
 describe('glob cap regression lock', () => {
+  // @risk S-SEARCH/caps rep=at:250 role=assert
   it('treats max-1 and max as complete and max+1 as capped in both text and card', () => {
     const head = { maxResults: 3, sampleOverCapGlobResults: false }
     assert.equal(renderGlobText(['a', 'b'], head, '.'), 'a\nb')
@@ -195,6 +197,7 @@ describe('mount and drive-workspace locks', () => {
     assert.doesNotThrow(() => apply(fakeContext({}), CONFIG))
   })
 
+  // @risk S-SEARCH/drive-cwd rep=shape:drive role=assert
   it('does not refuse a registered drive workspace (#86)', async () => {
     await withStore({ 'f:\\techenergy\\code\\scanner': { distro: 'Ubuntu-24.04' } }, async () => {
       const { ctx, tools } = registry()

@@ -53,12 +53,14 @@ test('a complete frame settles with the exit code and the shell state', () => {
     'the reader knows exactly where the next command’s window begins')
 })
 
+// @risk S-PROTOCOL/record-partial rep=shape:record-partial role=assert
 test('a completion record without its state record does not settle', () => {
   const frame = encodeFrame('true')
   assert.equal(readFrame(one(RECORD_TAG, frame.nonce, 0), frame.nonce), undefined,
     'a restart without the state would silently lose the user cwd, so the frame is not done')
 })
 
+// @risk S-PROTOCOL/frame-nonce rep=shape:forged role=assert
 test('a record for a different nonce never settles — a forged sentinel cannot end the call', () => {
   const mine = encodeFrame('true')
   const attacker = frameRecords(newNonce(), 0)
@@ -66,6 +68,7 @@ test('a record for a different nonce never settles — a forged sentinel cannot 
     'the host bug was a sentinel matched by text; ours is matched by an unguessable nonce')
 })
 
+// @risk S-PROTOCOL/frame-partial rep=shape:partial role=assert
 test('a frame that has not fully arrived does not settle', () => {
   const frame = encodeFrame('true')
   const whole = frameRecords(frame.nonce, 0)
@@ -76,11 +79,13 @@ test('a frame that has not fully arrived does not settle', () => {
   assert.notEqual(readFrame(whole, frame.nonce), undefined, 'the complete frame does settle')
 })
 
+// @risk S-PROTOCOL/frame-status rep=malformed:status role=assert
 test('a non-numeric status is treated as no record at all', () => {
   const frame = encodeFrame('true')
   assert.equal(readFrame(frameRecords(frame.nonce, 'x7'), frame.nonce), undefined)
 })
 
+// @risk S-PROTOCOL/frame-two rep=shape:two role=assert
 test('two frames on one stream are read in order', () => {
   const first = encodeFrame('echo one')
   const second = encodeFrame('echo two')
@@ -103,6 +108,7 @@ test('stripRecords removes only our records', () => {
   assert.ok(!stripped.includes(RECORD_TAG) && !stripped.includes(STATE_TAG), 'the protocol never reaches the model')
 })
 
+// @risk S-PROTOCOL/frame-echo rep=shape:echo role=assert
 test('the shell echo of a frame is dropped from stderr, and the command’s own stderr is not', () => {
   const frame = encodeFrame('echo oops >&2')
   const noisy = `bash-5.1$ ${frame.line.trim()}\noops\n`
@@ -147,6 +153,7 @@ test('the echo filter also drops a line carrying the stdin payload', () => {
   assert.ok(kept.includes('output') && kept.includes('more output'), 'the program\'s own streams survive')
 })
 
+// @risk S-PROTOCOL/stdin-cap rep=at:32768 role=assert
 test('an input over the frame ceiling is refused by name, never truncated', () => {
   assert.equal(stdinRefusal(undefined), undefined)
   assert.equal(stdinRefusal('x'.repeat(STDIN_CAP_BYTES)), undefined, 'exactly at the ceiling is allowed')
@@ -159,6 +166,7 @@ test('an input over the frame ceiling is refused by name, never truncated', () =
   assert.notEqual(stdinRefusal(multi), undefined, 'three bytes per character, so this one is over')
 })
 
+// @risk S-PROTOCOL/frame-tail rep=above:20 role=assert
 test('every tail the line editor could deliver is recognised as protocol', () => {
   // Recorded from this machine: bash writes the echo of a frame to stderr as `\r` plus the **last 79
   // bytes** of the line, terminated by a newline — the head, with the payload and both record tags,
@@ -192,6 +200,7 @@ test('the state record is sections, and the replay orders them and drops what is
   assert.deepEqual(plan.skipped, [], 'nothing was left out, so nothing is reported as left out')
 })
 
+// @risk S-PROTOCOL/snapshot-cap rep=at:65536 role=assert
 test('a snapshot that could not carry a body names it, and says what was never at risk', () => {
   // The cap used to be all-or-nothing over the whole dump, which on a distribution whose own
   // startup functions are 86,954 bytes threw away every function in the shell — including the one
@@ -276,6 +285,7 @@ test('the session argv keeps its long options ahead of the shell name', () => {
     'wsl.exe -e claims any later `--x` argument for itself, so bash never starts')
 })
 
+// @risk S-PROTOCOL/strip-whole rep=shape:record role=assert
 test('stripRecords removes the whole record, not just its head', () => {
   const frame = encodeFrame('pwd')
   const stream = Buffer.concat([Buffer.from('/tmp\n'), frameRecords(frame.nonce, 0)])

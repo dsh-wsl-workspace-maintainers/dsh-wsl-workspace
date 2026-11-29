@@ -8,6 +8,7 @@ const healthyPresets = [
   { id: 'wsl-code' },
 ]
 
+// @risk S-HOST/service-namespace rep=shape:namespace role=assert
 test('remote.agentPresets binds a blank session with positional arguments', async t => {
   const client = mountClient(t, { presets: healthyPresets })
   await flush()
@@ -53,6 +54,7 @@ test('missing preset services surface an explicit availability message', async t
   assert.equal(await client.dialog.checkPreset(), 'no remote api available')
 })
 
+// @risk S-CLIENT/roster-failure rep=shape:failure role=assert
 test('a broken roster entry names the variant and its reason', async t => {
   const client = mountClient(t, {
     presets: [{ id: 'standard', isDefault: true }, { id: 'wsl-code', broken: 'preset file is unreadable' }],
