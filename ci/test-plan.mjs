@@ -179,6 +179,7 @@ export const TEST_PLAN = {
         step('doc-paths', node('scripts/check-doc-paths.mjs')),
         step('discoverability', node('scripts/check-discoverability.mjs')),
         step('risk-map', node('scripts/risk-map.mjs', '--check')),
+        step('issue-matrix', node('ci/issue-matrix.mjs', '--check')),
       ],
     },
     win32: {

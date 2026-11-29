@@ -9,14 +9,15 @@
  * Every row is a unit from the replay corpus (a user report, or a defect the apparatus found). Every
  * cell says what evidence currently exists for
  * that seam and that failure mode. `--check` fails when an issue sits in a cell with no per-PR
- * evidence, or when a B issue has no negative/control check. This is a plan, not a new test suite:
- * it tells us which cell to attack next.
+ * evidence, when a B issue has no negative/control check, or when the committed document no longer
+ * describes this tree (the statuses are derived, the file is a projection of them). This is a plan,
+ * not a new test suite: it tells us which cell to attack next.
  *
  *   node ci/issue-matrix.mjs --out docs/issue-matrix-2026-11-29.md
  *   node ci/issue-matrix.mjs --check
  */
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { UNITS, unitLabel } from '../tests/replay/defects.mjs'
 import { PROBES, SEAMS, allClasses } from './risk-model.mjs'
@@ -129,7 +130,11 @@ function build () {
         evidence = controlText(controls)
       } else if (mode === 'C') {
         kind = 'class'
-        evidence = `${coveredClasses.length} class(es) per-PR${seam === 'S-HOST' ? '; consumer ledger 5/45 executed' : ''}`
+        // The consumer reading is deliberately NOT copied here. It used to be a literal ("5/45
+        // executed") and had already drifted from the ledger's own ratchet on 2026-11-29 (43 of 56
+        // uncovered, i.e. 13 executed); a copied number has no gate. The ledger is the one source and
+        // `consumer-coverage.test.mjs` pins its ceiling.
+        evidence = `${coveredClasses.length} class(es) per-PR${seam === 'S-HOST' ? '; consumer ledger: docs/CONSUMER-COVERAGE.md (ceiling pinned by test:node)' : ''}`
       } else {
         kind = 'probe'
         evidence = probeText(real)
@@ -233,25 +238,71 @@ function markdown (report) {
   return `${md.join('\n')}\n`
 }
 
-const outIndex = process.argv.indexOf('--out')
-const json = process.argv.includes('--json')
-const check = process.argv.includes('--check')
-const report = build()
-if (outIndex !== -1) {
-  const path = resolve(process.argv[outIndex + 1])
-  writeFileSync(path, markdown(report), 'utf8')
-  console.log(`issue-matrix: wrote ${path}`)
+/** The markdown this tree would write, as one string. */
+export function matrixMarkdown () {
+  return markdown(build())
 }
-if (json) console.log(JSON.stringify(report, null, 2))
-if (check) {
-  if (report.gaps.length > 0 || report.counts.notObserved > 0) {
-    for (const gap of report.gaps) console.error(`GAP ${gap.seam} × ${gap.mode}: ${gap.evidence}`)
-    for (const row of report.rows.filter(candidate => candidate.status === 'not observed')) {
-      console.error(`UNOBSERVED ${row.seam} × ${row.mode}`)
-    }
-    process.exitCode = 1
-  } else {
-    console.log(`issue-matrix: every issue cell has per-PR evidence; ${report.counts.na} N/A cell(s) declared`)
+
+/**
+ * The newest committed matrix document, or `undefined` when none is committed.
+ *
+ * Newest by name: the file carries its date, and older dated files are snapshots kept for the record
+ * — comparing those would red every later change for a reason that is not drift.
+ * @param root - repository root.
+ * @returns the absolute path, or undefined.
+ */
+export function latestMatrixDoc (root) {
+  const dir = join(root, 'docs')
+  if (!existsSync(dir)) return undefined
+  const names = readdirSync(dir).filter(name => /^issue-matrix-.+\.md$/.test(name)).sort()
+  return names.length === 0 ? undefined : join(dir, names.at(-1))
+}
+
+/**
+ * What makes the committed matrix document not describe this tree.
+ *
+ * The statuses `--check` reads are derived from the live model, so the gate can be green while the
+ * file a person reads drifts (it did: at 3b02270 the 2026-11-29 file still said 9 class(es) per-PR
+ * for S-SKILLS, while the model said 12). The document is a projection, so staleness is a failure.
+ * @param root - repository root.
+ * @param expected - the document this tree would write; defaults to the live projection.
+ * @returns the problems, empty when the newest committed document is current.
+ */
+export function matrixDocProblems (root, expected = matrixMarkdown()) {
+  const path = latestMatrixDoc(root)
+  if (path === undefined) return ['no docs/issue-matrix-*.md is committed — run `npm run issue-matrix`']
+  if (readFileSync(path, 'utf8') === expected) return []
+  return [`${relative(root, path)} does not describe this tree — run \`npm run issue-matrix\``]
+}
+
+function main () {
+  const outIndex = process.argv.indexOf('--out')
+  const json = process.argv.includes('--json')
+  const check = process.argv.includes('--check')
+  const report = build()
+  if (outIndex !== -1) {
+    const path = resolve(process.argv[outIndex + 1])
+    writeFileSync(path, markdown(report), 'utf8')
+    console.log(`issue-matrix: wrote ${path}`)
   }
+  if (json) console.log(JSON.stringify(report, null, 2))
+  if (check) {
+    const problems = []
+    for (const gap of report.gaps) problems.push(`GAP ${gap.seam} × ${gap.mode}: ${gap.evidence}`)
+    for (const row of report.rows.filter(candidate => candidate.status === 'not observed')) {
+      problems.push(`UNOBSERVED ${row.seam} × ${row.mode}`)
+    }
+    // `--out` has just written the file, so it is current by construction; only a plain check
+    // compares the committed document, which is the shape the unit bucket runs.
+    if (outIndex === -1) problems.push(...matrixDocProblems(repoRoot, markdown(report)))
+    if (problems.length > 0) {
+      for (const problem of problems) console.error(`issue-matrix: ${problem}`)
+      process.exitCode = 1
+    } else {
+      console.log(`issue-matrix: every issue cell has per-PR evidence; ${report.counts.na} N/A cell(s) declared; document current`)
+    }
+  }
+  if (outIndex === -1 && !json && !check) console.log(`issue-matrix: cells=${report.rows.length} gaps=${report.gaps.length}`)
 }
-if (outIndex === -1 && !json && !check) console.log(`issue-matrix: cells=${report.rows.length} gaps=${report.gaps.length}`)
+
+if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main()

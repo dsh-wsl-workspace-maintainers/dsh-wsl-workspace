@@ -45,7 +45,7 @@ Cells: **48** — issue-covered **12**, covered with no issue **30**, N/A **6**,
 | `S-PRESET` | `D` real machine only (environment fidelity) | — | host-declare (per-PR), host-profile-isolation (per-PR), host-declare (per-PR) | **covered (no issue)** |
 | `S-HOST` | `A` fake kinder than host (fidelity) | #20 presets-namespace, #35 execfile-result-shape, #105 duplicate-tool-name | host-materialize (per-PR), host-declare (per-PR), host-probe (per-PR) | **covered** |
 | `S-HOST` | `B` assertion cannot fail (kill power) | — | tests/capabilities/client-apply.test.mjs :: a runtime without either preset service degrades without binding | **covered (no issue)** |
-| `S-HOST` | `C` no apparatus on that surface (surface coverage) | #54 image-row-unmounted, #78 run-code-guard-shape | 10 class(es) per-PR; consumer ledger 5/45 executed | **covered** |
+| `S-HOST` | `C` no apparatus on that surface (surface coverage) | #54 image-row-unmounted, #78 run-code-guard-shape | 10 class(es) per-PR; consumer ledger: docs/CONSUMER-COVERAGE.md (ceiling pinned by test:node) | **covered** |
 | `S-HOST` | `D` real machine only (environment fidelity) | #36 wsl-exe-path-fallback, #40 fallback-interpreter-demotes, #50 shell-seam-and-tier | host-declare (per-PR), host-probe (per-PR), compat-window (scheduled), drift-radar (weekly) | **covered** |
 | `S-CLIENT` | `A` fake kinder than host (fidelity) | — | the client is a browser UI; the committed bundle is tested against a fake host and the real pass is manual (TESTING.md) | **N/A** |
 | `S-CLIENT` | `B` assertion cannot fail (kill power) | — | tests/client-dom.test.mjs :: a preset failure names the variant and the host's own reason | **covered (no issue)** |
@@ -81,8 +81,8 @@ Cells: **48** — issue-covered **12**, covered with no issue **30**, N/A **6**,
 | #25 | `skill-cache-serve` | `S-SKILLS/cache-serve` | `C` | per-PR | 12 class(es) per-PR | **covered** |
 | #49 | `reference-translation` | `S-CLIENT/reference-translation` | `C` | per-PR | 6 class(es) per-PR | **covered** |
 | #52 | `roster-failure-anonymous` | `S-CLIENT/roster-failure` | `C` | per-PR | 6 class(es) per-PR | **covered** |
-| #54 | `image-row-unmounted` | `S-HOST/image-mount` | `C` | per-PR | 10 class(es) per-PR; consumer ledger 5/45 executed | **covered** |
-| #78 | `run-code-guard-shape` | `S-HOST/run-code-guard` | `C` | per-PR; per-PR (ledger) | 10 class(es) per-PR; consumer ledger 5/45 executed | **covered** |
+| #54 | `image-row-unmounted` | `S-HOST/image-mount` | `C` | per-PR | 10 class(es) per-PR; consumer ledger: docs/CONSUMER-COVERAGE.md (ceiling pinned by test:node) | **covered** |
+| #78 | `run-code-guard-shape` | `S-HOST/run-code-guard` | `C` | per-PR; per-PR (ledger) | 10 class(es) per-PR; consumer ledger: docs/CONSUMER-COVERAGE.md (ceiling pinned by test:node) | **covered** |
 | #86 | `drive-cwd-refused` | `S-SEARCH/drive-cwd` | `C` | per-PR | 5 class(es) per-PR | **covered** |
 | #99 | `empty-error-strip` | `S-CLIENT/empty-error` | `C` | per-PR | 6 class(es) per-PR | **covered** |
 | #36 | `wsl-exe-path-fallback` | `S-HOST/wsl-exe-path` | `D` | per-PR | host-declare (per-PR), host-probe (per-PR), compat-window (scheduled), drift-radar (weekly) | **covered** |

@@ -21,9 +21,12 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import yaml from 'js-yaml'
 import { TEST_PLAN, testPlanCatalogRows } from '../ci/test-plan.mjs'
+import { matrixDocProblems, matrixMarkdown } from '../ci/issue-matrix.mjs'
 import { CONTRACTS, LEGACY, PROBES, SEAMS, allClasses } from '../ci/risk-model.mjs'
 import {
   boundaryConstants, checkAddresses, checkBoundaries, checkCoverage, checkDuplicates, checkModel,
@@ -260,6 +263,30 @@ test('the check catalogue projects the seam map, class map and gaps', () => {
   assert.deepEqual(rows('TEST-RISK-GAPS'), gapRows(),
     'the gap table must name every residual class')
   assert.ok(gapRows().length >= 1, 'a map with no residual gap is claiming the apparatus is complete')
+})
+
+test('the matrix document is checked for freshness, not only for status', () => {
+  // Kill power: the same document with its title changed must be reported stale. This is the shape
+  // that passed green at 3b02270 — the file said 9 classes per-PR for S-SKILLS while the model said
+  // 12, and `--check` only ever derived the statuses. The title is used instead of a cell count so
+  // this fixture does not break when the model grows.
+  const expected = matrixMarkdown()
+  const root = mkdtempSync(join(tmpdir(), 'dsh-matrix-doc-'))
+  try {
+    assert.equal(matrixDocProblems(root, expected).length, 1, 'no committed document at all is not a pass')
+    mkdirSync(join(root, 'docs'))
+    const file = join(root, 'docs', 'issue-matrix-2099-01-01.md')
+    writeFileSync(file, expected.replace('# 2-D inspection matrix', '# 2-D inspection matrix (stale)'), 'utf8')
+    const stale = matrixDocProblems(root, expected)
+    assert.equal(stale.length, 1)
+    assert.match(stale[0], /does not describe this tree/)
+    // An older stale snapshot is allowed to stay stale: the newest dated file is the projection.
+    writeFileSync(file, expected, 'utf8')
+    writeFileSync(join(root, 'docs', 'issue-matrix-2000-01-01.md'), 'stale\n', 'utf8')
+    assert.deepEqual(matrixDocProblems(root, expected), [])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 test('the CI WSL matrix and job budget match the plan', () => {
