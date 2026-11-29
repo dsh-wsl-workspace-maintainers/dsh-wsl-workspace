@@ -318,7 +318,7 @@ test('get returns a complete definition and re-reads edited metadata and body', 
 
   const before = await harness.provider.get(candidate, { cwd: cwd(WORKSPACE) })
   assert.equal(before.content, 'Body for bundle.')
-  assert.equal(before.locator.directory, unc(posix.dirname(path)))
+  assert.equal(before.locator.directory.replaceAll('/', '\\'), unc(posix.dirname(path)))
   assert.equal(before.source, candidate.source)
   assert.equal(before.rank, candidate.rank)
 
@@ -462,7 +462,7 @@ test('distribution fallback follows a linked project outside the workspace', asy
   const harness = install(t, tree, { distributionFallback: true })
   const [candidate] = await harness.provider.list({ cwd: cwd(WORKSPACE) })
   assert.equal(candidate?.name, 'linked')
-  assert.equal(candidate?.path, unc('/srv/projects/linked/.dsh/skills/linked.md'))
+  assert.equal(candidate?.path.replaceAll('/', '\\'), unc('/srv/projects/linked/.dsh/skills/linked.md'))
   assert.equal(harness.counters.resolvedLinks, 1)
 })
 

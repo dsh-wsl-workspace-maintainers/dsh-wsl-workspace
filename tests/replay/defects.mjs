@@ -41,7 +41,7 @@
 // `DSH_REPLAY_SKIP_GATES=artifacts,docs` still read 20 of 20 — neither G3 (`artifact-semantics`) nor
 // the docs gate was load-bearing for these 20 defects; their plants were caught upstream by unit /
 // world / install / client / contract. On 2026-10-21 the user decided to retire both, so `FAST` is
-// now four gates and this table's readings are taken against those four. What left with them, stated
+// now five gates and this table's readings are taken against those five. What left with them, stated
 // so it is not rediscovered the day something breaks: G3 also asserted that every path a generated
 // world mounts exists in the package, and the docs gate held declared README section names, the
 // CHANGELOG pair, the link graph and ten-locale parity. Nothing in this ruler covers those two.
@@ -50,8 +50,8 @@
 // repository has suffered can be re-planted and is noticed. The residual risk is the classes with no
 // row here at all - which is why the table only grows from a real report.
 
-/** The six fast per-commit gates, in run order; a unit may add planes or override the list. */
-const FAST = ['unit', 'world', 'install', 'client']
+/** The fast per-commit gates, in run order; a unit may add planes or override the list. */
+const FAST = ['unit', 'capabilities', 'world', 'install', 'client']
 
 /** @returns a multi-line find-string from its lines (keeps the table free of backslash soup). */
 const span = (...lines) => lines.join('\n')

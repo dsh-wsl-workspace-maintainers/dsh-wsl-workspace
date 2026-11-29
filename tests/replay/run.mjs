@@ -124,6 +124,7 @@ function worstGate(ids, needsBuild) {
       if (!built.ok) return { gate: ['build'], output: built.detail }
     }
     const result = runGate(id)
+    if (result.error !== undefined) throw new Error(`gate ${id} did not complete: ${result.error}`)
     if (!result.ok) reds.push({ id, output: result.output })
   }
   if (reds.length === 0) return { gate: null, output: '' }
@@ -179,7 +180,7 @@ for (const unit of units) {
       // report "0 of 20" as if that were a reading about the plane. (It did, on the first run.)
       const consulted = opts.onlyGates === undefined ? gatesFor(unit) : opts.onlyGates
       // A plant judged against no gate is a broken run, not a miss — `lessons.zh.md` #2 is this exact
-      // accident (four gates exited 0 because a prerequisite was missing, and the frame read green).
+      // accident (gates exited 0 because a prerequisite was missing, and the frame read green).
       // Note the guard is about an *empty* consulted set: a fast green is not evidence of a broken
       // instrument. The first `session` adjudication was believed to be one and was not — the gate
       // really does answer in 7.5 s, and 0 of 31 plants is a reading about the gate.

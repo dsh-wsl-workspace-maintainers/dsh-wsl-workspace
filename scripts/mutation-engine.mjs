@@ -43,6 +43,7 @@ export function npmCli() {
 /** The per-commit gates, cheapest first; the first red one ends the row. */
 export const GATES = [
   { id: 'unit', script: 'test:unit' },
+  { id: 'capabilities', script: 'test:capabilities' },
   { id: 'world', script: 'test:world' },
   { id: 'install', script: 'test:install' },
   { id: 'client', script: 'test:client' },
@@ -109,8 +110,16 @@ export function assertCleanTree(label) {
  */
 export function runGate(id) {
   const gate = gateById(id)
-  const run = spawnSync(process.execPath, [npmCli(), 'run', gate.script], { cwd: repoRoot, encoding: 'utf8' })
+  const timeoutMs = id === 'wsl' ? 1_800_000 : id === 'seams' ? 900_000 : 120_000
+  const run = spawnSync(process.execPath, [npmCli(), 'run', gate.script], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+    timeout: timeoutMs,
+  })
   const output = `${run.stdout ?? ''}${run.stderr ?? ''}`
+  if (run.error !== undefined) {
+    return { ok: false, status: run.status, output: `${output}\n${run.error.message}`, error: run.error.message }
+  }
   return { ok: run.status === 0, status: run.status, output }
 }
 
@@ -193,6 +202,7 @@ export function firstRed(ids, needsBuild) {
       if (!built.ok) return { gate: 'build', output: built.detail }
     }
     const result = runGate(id)
+    if (result.error !== undefined) throw new Error(`gate ${id} did not complete: ${result.error}`)
     if (!result.ok) return { gate: id, output: result.output }
   }
   return { gate: null, output: '' }
