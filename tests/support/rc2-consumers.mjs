@@ -159,7 +159,7 @@ const BASE_ROWS = [...PROFILE_ROWS, ...worldRows()]
  * @param insideWorld - `[id, package]` pairs mounted inside the generated isolate rather than beside it.
  */
 async function arm (label, extraRows, measure, insideWorld = []) {
-  // `W92_ONLY=<label>` runs one arm. Fifteen boots cost about thirty minutes and an arm that needs a diagnosis
+  // `W92_ONLY=<label>` runs one arm. Sixteen boots cost about thirty-two minutes and an arm that needs a diagnosis
   // should not have to pay for the four that already answered.
   if (process.env.W92_ONLY !== undefined && process.env.W92_ONLY !== label) {
     armsFiltered += 1
@@ -852,6 +852,38 @@ await arm('pwsh-tool', [
   } catch (error) {
     add('pwsh-tool-shell', shellCalls.length > 0,
       `execute threw after ${shellCalls.length} shell call(s): ${String(error?.message ?? error).slice(0, 220)}`)
+  }
+})
+
+// ── arm 16: the persistent bash tool at the profile level (one pair) ──
+// W92_PERSISTENT_BASH — `terminals` x `dsh-tool-bash-persistent`: the tool owns a `bash` that spawns
+// one PTY through `ctx.terminals` (backendType wsl) and sends every command into it. The arm mounts
+// the host terminal registry, a wsl backend running this plugin's relay, and the tool, provides the
+// `agents` liveness fixture, and calls the tool; the command proves the spawned shell executed.
+await arm('persistent-bash', [
+  ...row('working-directory', '@deepseek-ai/dsh-working-directory'),
+  ...row('terminal', '@deepseek-ai/dsh-terminal'),
+  ...row('terminal-bash', '@deepseek-ai/dsh-terminal-bash'),
+  '      config:',
+  '        backendType: wsl',
+  '        shellDialect: bash',
+  `        shellPath: '${process.execPath.replaceAll('\\', '/')}'`,
+  '        shellArgs:',
+  `          - '${libPath('wsl-relay.js')}'`,
+  ...row('tool-bash-persistent', '@deepseek-ai/dsh-tool-bash-persistent'),
+  '      config:',
+  '        backendType: wsl',
+], async (ctx) => {
+  ctx.provide('agents', { get: id => (id === agent.id ? agent : undefined) })
+  const bash = ctx.get('tools', false)?.get?.('bash')
+  if (bash === undefined) { add('persistent-bash', false, 'no bash tool after mounting the persistent tool'); return }
+  try {
+    const value = await within(bash.execute({ command: 'echo W92_PERSISTENT_BASH', description: 'w92 probe' },
+      { signal: AbortSignal.timeout(90_000), agent }), 120_000, 'bash.execute')
+    add('persistent-bash', JSON.stringify(value ?? null).includes('W92_PERSISTENT_BASH'),
+      `the persistent bash tool spawned through terminals and ran the command: ${JSON.stringify(value).slice(0, 200)}`)
+  } catch (error) {
+    add('persistent-bash', false, `bash threw: ${String(error?.message ?? error).slice(0, 260)}`)
   }
 })
 

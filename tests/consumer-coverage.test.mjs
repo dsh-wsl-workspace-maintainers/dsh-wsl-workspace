@@ -74,8 +74,8 @@ const UNREACHABLE_KINDS = new Set([
   'client-web', 'not-generated', 'absent-closure', 'needs-desktop-host', 'needs-live-relay',
 ])
 const NOT_COVERED_CEILINGS = [
-  { since: '0.2.2-rc.5', value: 5 },
-  { since: '0.2.3-alpha.2', value: 9 },
+  { since: '0.2.2-rc.5', value: 3 },
+  { since: '0.2.3-alpha.2', value: 7 },
 ]
 
 function compareVersions (left, right) {

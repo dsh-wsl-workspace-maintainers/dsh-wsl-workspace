@@ -163,6 +163,33 @@ function packageSources (pkg) {
  * @param id - the service name.
  * @returns `{ lookup, inject, provider, property }` occurrence counts.
  */
+/**
+ * Whether a position sits inside a quoted segment of its own source line.
+ *
+ * The property shape must count `ctx.fs` in CODE, not prose. A bundled API catalog or a tool
+ * description stores sentences like "requires a confining `ctx.shell` executor" inside a string, and
+ * a plain text match counted that as a consumer. A small same-line scanner tracks one quote kind at a
+ * time (an escaped quote does not close, and a backtick inside a quoted string does not open a
+ * template). Only same-line quoting is considered: a real `ctx.fs` on a line with balanced quoting
+ * is counted, so a mention cannot be hidden by a quote that opens on another line.
+ * @param line - the source line holding the match.
+ * @param index - the match offset inside that line.
+ * @returns whether the match is inside a quoted segment on this line.
+ */
+function inStringOnLine (line, index) {
+  let quote = null
+  for (let at = 0; at < index; at += 1) {
+    const ch = line[at]
+    if (quote !== null) {
+      if (ch === '\\') { at += 1; continue }
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '"' || ch === "'" || ch === '`') quote = ch
+  }
+  return quote !== null
+}
+
 export function mentionShapes (pkg, id) {
   const quoted = [`"${id}"`, `'${id}'`, `\`${id}\``]
     .map(q => q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
@@ -175,7 +202,16 @@ export function mentionShapes (pkg, id) {
   const totals = { lookup: 0, inject: 0, provider: 0, property: 0 }
   for (const file of packageSources(pkg)) {
     const source = stripDocComments(readFileSync(file, 'utf8'))
-    for (const [key, pattern] of builders) totals[key] += (source.match(pattern) ?? []).length
+    for (const [key, pattern] of builders) {
+      if (key !== 'property') { totals[key] += (source.match(pattern) ?? []).length; continue }
+      for (const match of source.matchAll(pattern)) {
+        const start = match.index ?? 0
+        const lineStart = source.lastIndexOf('\n', start - 1) + 1
+        const lineEnd = source.indexOf('\n', start)
+        const line = source.slice(lineStart, lineEnd === -1 ? source.length : lineEnd)
+        if (!inStringOnLine(line, start - lineStart)) totals.property += 1
+      }
+    }
   }
   return totals
 }
