@@ -6,7 +6,7 @@
     "why": "test-system rework in progress: no ceiling until it completes (owner decision 2026-11-29); re-record a numeric limit when it does"
   },
   "srcLines": 14982,
-  "apparatusLines": 31319,
+  "apparatusLines": 31323,
   "ratio": 2.09,
   "limitRatio": 2.09,
   "heaviest": [
@@ -32,7 +32,7 @@
     },
     {
       "file": "tests/route-envelope.mjs",
-      "lines": 699
+      "lines": 703
     },
     {
       "file": "tests/client-lifecycle.test.mjs",

@@ -228,10 +228,14 @@ try {
   assert(atCapAnswer.status === 200 && atCapAnswer.envelope?.ok === true,
     'a body of exactly 1 MiB is accepted')
   const overCapAnswer = await post(undefined, { raw: overCap })
-  assert(overCapAnswer.status === 400 && overCapAnswer.envelope?.ok === false
+  // 413 is the contract, not 400: the size refusal is its own status (`S-HOST/request-body`,
+  // `route-body.test.ts`). This probe was written when the route answered 400 and had gone stale —
+  // the seam suite caught it only when the bucket was run.
+  assert(overCapAnswer.status === 413 && overCapAnswer.envelope?.ok === false
     && typeof overCapAnswer.envelope?.error === 'string'
-    && /too large/.test(overCapAnswer.envelope.error),
-    'a body of 1 MiB + 1 byte is refused with a parseable envelope naming the size limit')
+    && /too large/.test(overCapAnswer.envelope.error)
+    && overCapAnswer.envelope.error.includes(String(MAX_BODY_BYTES)),
+    'a body of 1 MiB + 1 byte is refused with a parseable 413 envelope naming the size limit')
 
   // ── 4. params that is not an object ─────────────────────────────────────
   // The ticket asks for "a parseable 200 {ok:false} envelope naming the bad field,
