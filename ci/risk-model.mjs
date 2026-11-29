@@ -62,7 +62,7 @@ export const PROBES = Object.freeze({
   'compat-window': { file: 'scripts/verify-dsh-compat.sh', bucket: 'compat', seam: 'S-HOST', observes: 'each declared host release installs, starts, answers and uninstalls.' },
   'drift-radar': { file: 'scripts/probe-upstream.mjs', bucket: null, runs: 'weekly', seam: 'S-HOST', observes: 'the upstream host pin moved.' },
   'consumer-coverage': { file: 'tests/consumer-coverage.test.mjs', bucket: 'node', seam: 'S-HOST', observes: 'the 46 applicable consumer pairs in the stable window (50 in 0.2.3-alpha.2) and the evidence behind each row; the ledger certifies 13 executions.' },
-  'rc2-consumers': { file: 'tests/support/rc2-consumers.mjs', bucket: 'seams', seam: 'S-HOST', observes: 'six host consumers mounted and called once.' },
+  'rc2-consumers': { file: 'tests/support/rc2-consumers.mjs', bucket: 'seams', seam: 'S-HOST', observes: 'seven host consumers mounted and called once.' },
   'realm-probe': { file: 'tests/support/realm-probe.mjs', bucket: 'seams', seam: 'S-HOST', observes: 'read_image answers in the root realm and throws in the isolate realm, with the mutation control.' },
   'confine-probe': { file: 'tests/support/confine-probe.mjs', bucket: 'seams', seam: 'S-HOST', observes: 'run_code resolves the host ACL runner at the root realm; the no-op answers only in wsl-world.' },
   'host-profile-isolation': { file: 'tests/host-profile-isolation.mjs', bucket: 'profile', seam: 'S-INSTALL', observes: 'a profile-shaped tree and the hoisted js-yaml major.' },

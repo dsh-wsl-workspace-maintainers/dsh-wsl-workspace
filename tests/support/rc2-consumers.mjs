@@ -156,7 +156,7 @@ const BASE_ROWS = [...PROFILE_ROWS, ...worldRows()]
  * @param insideWorld - `[id, package]` pairs mounted inside the generated isolate rather than beside it.
  */
 async function arm (label, extraRows, measure, insideWorld = []) {
-  // `W92_ONLY=<label>` runs one arm. Six boots cost about twelve minutes and an arm that needs a diagnosis
+  // `W92_ONLY=<label>` runs one arm. Seven boots cost about fourteen minutes and an arm that needs a diagnosis
   // should not have to pay for the four that already answered.
   if (process.env.W92_ONLY !== undefined && process.env.W92_ONLY !== label) {
     armsFiltered += 1
@@ -524,6 +524,29 @@ await arm('editor', [
       `view over the UNC path through the host fs: ${body.slice(0, 120)}`)
   } catch (error) {
     add('editor-view', false, `threw: ${String(error?.message ?? error).slice(0, 200)}`)
+  } finally {
+    try { rmSync(probe, { force: true }) } catch { /* the arm reports the read */ }
+  }
+})
+
+// ── arm 7: agent-instructions over the host fs, called for real ──
+// The package exports the same loader `apply` uses (`loadBaselineInstructions`), so calling it with
+// the context's own fs on a UNC cwd is the package's consume path, not a reimplementation. No row is
+// mounted: the pair is "does this package ask `fs`", and the read below is the answer. The realm is
+// the root LocalFileSystem — that is where a profile mounts this package in the shipped shapes.
+await arm('instructions', [], async (ctx, loader) => {
+  add('realm:instructions', true, `loadBaselineInstructions is called with the context's own fs: ${JSON.stringify(fsRealmOf(loader, 'dsh-wsl-workspace'))}`)
+  const { loadBaselineInstructions } = await import(canonicalUrl(hostFile('@deepseek-ai/dsh-agent-instructions')))
+  const probe = join(UNC_CWD, 'AGENTS.md')
+  try {
+    writeFileSync(probe, '# W92 instructions probe\nW92_INSTRUCTIONS_FS_CALL\n', 'utf8')
+    const rendered = await within(loadBaselineInstructions({ cwd: UNC_CWD, maxBytes: 20_000, maxSourceBytes: 20_000 }, ctx.get('fs')),
+      30_000, 'loadBaselineInstructions')
+    const text = String(rendered?.text ?? '')
+    add('instructions-read', text.includes('W92_INSTRUCTIONS_FS_CALL'),
+      `loadBaselineInstructions over a UNC AGENTS.md: ${JSON.stringify(text.slice(0, 140))}`)
+  } catch (error) {
+    add('instructions-read', false, `threw: ${String(error?.message ?? error).slice(0, 220)}`)
   } finally {
     try { rmSync(probe, { force: true }) } catch { /* the arm reports the read */ }
   }
