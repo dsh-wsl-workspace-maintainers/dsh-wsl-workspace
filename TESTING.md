@@ -8,9 +8,12 @@ The machine-readable source for test buckets, argv, OS/WSL matrix, plane, timeou
 
 > **Fast path (same commands CI runs):** after `npm ci && node ci/install-pinned.mjs`,
 > run `npm run test:unit`, `npm run test:client`, `npm run test:node`, `npm run test:capabilities`, `npm run test:world`,
-> `npm run test:install`, `npm run test:profile`, `npm run test:wsl`
+> `npm run test:install`, `npm run test:profile`, `npm run test:wsl`, `npm run test:seams`
 > (Windows + a real distribution), `npm run typecheck:gate` and `npm run verify:artifact`.
 > Before a release, also `npm run test:session` (needs Windows + a distribution).
+> A seam change needs both real-plane buckets: `test:wsl` compares the fake production shapes against
+> a real share, and `test:seams` holds the suite ledger — an expectation that drifted from the product
+> (a status code, a message) is only red when its suite actually runs.
 > The full inventory of every check — command, prerequisites, CI home, and what is
 > still human — is [docs/CHECK-CATALOG.md](docs/CHECK-CATALOG.md). This document keeps
 > the background and the release checklist.

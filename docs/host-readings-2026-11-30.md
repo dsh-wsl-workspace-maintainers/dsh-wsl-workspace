@@ -62,3 +62,38 @@ defect:
 
 This is what the A column means in practice: each of those four was a place where the in-memory
 fake was kinder than the real share, and only the real-plane bucket could see it.
+## The seams bucket (`npm run test:seams`) — six suites, ledger intact
+
+GREEN: route-envelope / search-run-fakes / realm-probe / confine-probe / rc2-consumers (and the
+tech-debt suite): `run-seams: 0 of 6 suite(s) red`, `ledger (win32): declared 0, observed red 0,
+observed skip 1`, and the ledger printed the one skip (the route-envelope non-win32 row) as a
+declared platform skip. The stale 400 assertion in route-envelope was the only seam expectation
+that had drifted; it is pinned to 413 now.
+
+## The running Desktop archive — the real shape behind the synthetic ones
+
+`hostFamilyVersion` and `readArchiveMember` were pointed at the installed host, not a synthetic
+archive:
+
+```
+resources  C:\Users\enmusubi4\AppData\Local\Programs\DeepSeek Harness\resources
+archive    …\resources\app.asar (209,083,007 bytes)
+member     dsh/node_modules/@deepseek-ai/dsh/package.json -> version 0.2.2-rc.5
+hostFamilyVersion -> 0.2.2-rc.5
+```
+
+The archive reader answers the real 200 MB pickle container (two small reads, no slurp) and names
+the same release the in-process probes report. That is the A-column check for the `app.asar` fake:
+the synthetic archive tests and the real container agree here.
+
+## The fake inventory and its real-shape check
+
+| Fake | Real shape it stands for | Check | Finding |
+| --- | --- | --- | --- |
+| `MemoryTree` / `nodeSkillIo` | the `\\wsl.localhost\…` share | `skills-real` | a linked project was dropped (fixed) |
+| `search-run-fakes` | GNU grep/find over the share | `search-real` | none |
+| `fake-child-process` | the host’s `execFile` wrapper | `exec-shape` | none (the wrapper shape is asserted as a premise) |
+| route-envelope fake `webServer` | a real loopback socket | the probe’s own real server | a stale 413 (fixed) |
+| in-process profile boot | the shipped host packages | `host-materialize` / `host-declare` | none |
+| synthetic `app.asar` writers | the installed Desktop archive | this reading | none |
+| jsdom React tree | a real browser | — | declared N/A (manual click pass) |
