@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { listWorkspaces, registerWindows, removeWorkspace } from '../../src/client/api.ts'
+import { CALL_TIMEOUT_MS, call } from '../../src/client/api.ts'
 
 function withFetch (t, implementation) {
   const previous = globalThis.fetch
@@ -37,4 +38,13 @@ test('transport and envelope failures name the method and preserve the cause', a
 
   answer = new Response(JSON.stringify({ ok: false }), { status: 200 })
   await assert.rejects(listWorkspaces(), /refused without a reason/)
+})
+
+// @risk S-CLIENT/call-timeout rep=at:30000 role=assert
+test('a route call is bounded at 30 s and its rejection names the deadline', async t => {
+  assert.equal(CALL_TIMEOUT_MS, 30_000)
+  withFetch(t, (_url, init) => new Promise((_resolve, reject) => {
+    init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true })
+  }))
+  await assert.rejects(call('listDistros', {}, { timeoutMs: 20 }), /did not answer within 0\.02s/)
 })

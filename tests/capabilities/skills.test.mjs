@@ -546,3 +546,71 @@ test('one lookup hands at most 32 unresolved links to the distribution', async t
   assert.equal(skills.length, 32)
   assert.equal(harness.counters.resolvedLinks, 32)
 })
+
+// @risk S-SKILLS/ancestor rep=at:64 role=assert
+test('the ancestor walk finds a .git at 64 hops and stops before 65', async t => {
+  const root = '/home/tester/ancestor'
+  const tree = new MemoryTree()
+  tree.file(`${root}/.git`, 'gitdir: elsewhere\n')
+  tree.skill(root, 'root.md', skillMarkdown('root'))
+  let deep = root
+  for (let index = 0; index < 64; index += 1) {
+    deep = posix.join(deep, `d${index}`)
+    tree.directory(deep)
+  }
+  const at64 = install(t, tree)
+  assert.deepEqual(names(await at64.provider.list({ cwd: cwd(deep) })), ['root'],
+    '64 hops reaches the project root')
+  const deeper = posix.join(deep, 'd64')
+  tree.directory(deeper)
+  const at65 = install(t, tree)
+  assert.deepEqual(names(await at65.provider.list({ cwd: cwd(deeper) })), [],
+    '65 hops is outside the ancestor budget; the cwd itself is the scan root')
+})
+
+// @risk S-SKILLS/cache-size rep=at:32 role=assert
+test('the cache evicts its oldest scan root after 32 entries', async t => {
+  const tree = new MemoryTree()
+  const roots = Array.from({ length: 33 }, (_, index) => `/home/tester/cache/r${index}`)
+  for (const root of roots) {
+    tree.file(`${root}/.git`, 'gitdir: elsewhere\n')
+    tree.skill(root, 'x.md', skillMarkdown('x'))
+  }
+  const harness = install(t, tree, { refreshMs: 1_000_000, discoveryMs: 1_000_000 })
+  for (const root of roots) await harness.provider.list({ cwd: cwd(root) })
+  const before = harness.counters.readdir
+  await harness.provider.list({ cwd: cwd(roots[0]) })
+  assert.ok(harness.counters.readdir > before, 'the oldest root was evicted and re-walked')
+})
+
+// @risk S-SKILLS/concurrency rep=at:16 role=assert
+test('the walk keeps at most 16 concurrent probes', async t => {
+  const root = '/home/tester/concurrent'
+  const tree = new MemoryTree()
+  for (let index = 0; index < 64; index += 1) tree.directory(posix.join(root, `d${index}`))
+  const { io } = tree.io()
+  let inFlight = 0
+  let maximum = 0
+  const base = io.readdir
+  io.readdir = async value => {
+    inFlight += 1
+    maximum = Math.max(maximum, inFlight)
+    try {
+      await new Promise(resolve => setTimeout(resolve, 2))
+      return await base(value)
+    } finally {
+      inFlight -= 1
+    }
+  }
+  const lifecycle = new AbortController()
+  const provider = new WslSkillsProvider(
+    { signal: lifecycle.signal, invalidate: () => {} },
+    io,
+    1_000_000,
+    1_000_000,
+  )
+  t.after(() => lifecycle.abort())
+  await provider.list({ cwd: cwd(root) })
+  assert.ok(maximum > 1, `the walk was serial (max ${maximum})`)
+  assert.ok(maximum <= 16, `the walk exceeded WALK_CONCURRENCY (max ${maximum})`)
+})

@@ -39,3 +39,11 @@ The first target is `S-PRESET/reason-cap`: a 301-character host reason is silent
 message. A test can build the 301-character reason and assert the message names the cut; the current
 message builder (`src/index.ts`, `MAX_VARIANT_REASON_CHARS`) does not. That is a user-facing defect of
 the same class as the 4096-directory find, not a regression lock.
+
+## Follow-up
+
+Closed by `test: finish the four residual cells (reason cap, body cap, call timeout, skills
+budgets)`: the six cells named above are per-PR tests now (`S-PRESET/reason-cap`,
+`S-HOST/request-body`, `S-CLIENT/call-timeout`, `S-SKILLS/ancestor`, `cache-size`, `concurrency`),
+and the reason cut in `src/index.ts` now goes through `displayReason()`. The probe's verdict on the
+two B cells above is unchanged.

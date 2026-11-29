@@ -47,7 +47,7 @@ function errorMessage(value: unknown): string {
  * (the slowest, a `describe` that boots a profile, is well under 2 s) and far below the point where a
  * spinner becomes indistinguishable from a hang.
  */
-const CALL_TIMEOUT_MS = 30_000
+export const CALL_TIMEOUT_MS = 30_000
 
 /**
  * The text of a refusal. A host that answers `{ok:false}` without a usable
@@ -84,12 +84,12 @@ function refusalText(error: unknown, method: string): string {
  * @param params - the method payload.
  * @returns the unwrapped value, or throws an Error on transport, timeout, non-2xx, or `ok:false`.
  */
-async function call<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+export async function call<T>(method: string, params: Record<string, unknown> = {}, { timeoutMs = CALL_TIMEOUT_MS }: { timeoutMs?: number } = {}): Promise<T> {
   let response: Response
   // `AbortSignal.timeout` is the one whose timer the platform owns, so there is no timer to leak when
   // the call finishes first — a `setTimeout` + `clearTimeout` pair is where a `return` between them
   // leaves a handle up until the deadline.
-  const signal = AbortSignal.timeout(CALL_TIMEOUT_MS)
+  const signal = AbortSignal.timeout(timeoutMs)
   try {
     response = await fetch(ENDPOINT, {
       method: 'POST',
@@ -102,7 +102,7 @@ async function call<T>(method: string, params: Record<string, unknown> = {}): Pr
     // fired. The two are told apart by name, because "could not reach the host" and "the host did not
     // answer in 30 s" call for different things from the reader.
     if (signal.aborted) {
-      throw new Error(`wsl-workspace: ${method} did not answer within ${CALL_TIMEOUT_MS / 1000}s (${ENDPOINT})`)
+      throw new Error(`wsl-workspace: ${method} did not answer within ${timeoutMs / 1000}s (${ENDPOINT})`)
     }
     throw new Error(`wsl-workspace request failed: ${errorMessage(error)}`)
   }

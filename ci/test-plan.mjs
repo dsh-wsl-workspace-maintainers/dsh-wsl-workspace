@@ -42,6 +42,8 @@ const unitFiles = [
   'tests/support/driver-equivalence.test.mjs',
   'tests/support/three-arm.test.mjs',
   'tests/risk-map.test.mjs',
+  'tests/variant-message.test.ts',
+  'tests/route-body.test.ts',
   'tests/wsl-env.test.ts',
   'tests/wsl-bash-protocol.test.ts',
   'tests/wsl-bash-starve.test.ts',

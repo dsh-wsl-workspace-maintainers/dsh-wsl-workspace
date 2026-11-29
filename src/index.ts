@@ -45,6 +45,8 @@ import { probeWslBashSession, type WslBashSpawnHost } from './host/wsl-bash-sess
 import { defaultResolver, hostFamilyVersion } from './host/host-version.ts'
 import { hostLacksSubagentGate, isWslVariantId, transformPresetForWsl, unquoteScalar, variantIdFor, withoutSubagentDelegation } from './host/variants.ts'
 import { WslSkillsProvider, type WslSkillsRegistryFace } from './host/wsl-skills.ts'
+import { displayReason } from './shared/variant-message.ts'
+import { readBody, bodyErrorStatus } from './shared/route-body.ts'
 
 /** The HTTP route this plugin serves (a relative, same-origin path). */
 export const DEFAULT_ROUTE = '/wsl-workspace/api'
@@ -149,8 +151,6 @@ interface WslDirListingWire {
 /** The wire envelope every method answers with. */
 type Envelope<T> = { ok: true; value: T } | { ok: false; error: string }
 
-const MAX_BODY_BYTES = 1024 * 1024
-
 /** Valid WSL distribution names: one path-safe segment (no separators, no dot-dirs). */
 const DISTRO_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 ._-]*$/
 
@@ -203,23 +203,6 @@ function json(res: ServerResponse, status: number, body: Envelope<unknown>): voi
     'x-content-type-options': 'nosniff',
   })
   res.end(JSON.stringify(body))
-}
-
-/** Collect and parse the request body, bounded. */
-async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
-  const chunks: Buffer[] = []
-  let size = 0
-  for await (const chunk of req) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-    size += buffer.length
-    if (size > MAX_BODY_BYTES) throw new Error('request body is too large')
-    chunks.push(buffer)
-  }
-  const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('request body must be a JSON object')
-  }
-  return parsed as Record<string, unknown>
 }
 
 /** Normalize a Linux path for the wire (rejecting non-absolute input). */
@@ -318,7 +301,6 @@ export interface VariantOutcome {
  * so the dialog can say so rather than quietly under-report.
  */
 const MAX_VARIANT_FAILURES = 16
-const MAX_VARIANT_REASON_CHARS = 300
 
 /**
  * The boot counter. Incremented once per effect run and once per dispose, so a
@@ -357,7 +339,7 @@ function writeVariantOutcome(
     failed: kept.map(failure => ({
       id: failure.id,
       source: failure.source,
-      reason: Array.from(failure.reason).slice(0, MAX_VARIANT_REASON_CHARS).join(''),
+      reason: displayReason(failure.reason),
     })),
     truncated: next.failed.length - kept.length,
     generation: next.generation,
@@ -1437,7 +1419,7 @@ export function apply(ctx: Context, config: Config): void {
       try {
         body = await readBody(req)
       } catch (error) {
-        json(res, 400, { ok: false, error: messageOf(error) })
+        json(res, bodyErrorStatus(error), { ok: false, error: messageOf(error) })
         return
       }
       const method = typeof body.method === 'string' ? body.method : ''
