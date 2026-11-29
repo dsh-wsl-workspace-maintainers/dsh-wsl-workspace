@@ -142,14 +142,16 @@ Names are not the only way to find one branch written twice. Two tests whose ass
 
 | Bucket | Tests | Test lines | Tier | Measured seconds | Peak memory |
 | --- | --- | --- | --- | --- | --- |
-| `unit` | 251 | 3290 | fast (pure node) | not measured | not measured |
-| `node` | 95 | 1613 | host-boot+build | not measured | not measured |
-| `capabilities` | 69 | 833 | host-boot | not measured | not measured |
-| `client` | 27 | 632 | jsdom | not measured | not measured |
-| `win32` | 20 | 291 | windows | not measured | not measured |
+| `unit` | 251 | 3290 | fast (pure node) | 4.5 | not measured |
+| `node` | 95 | 1613 | host-boot+build | 30.5 | not measured |
+| `capabilities` | 69 | 833 | host-boot | 1.8 | not measured |
+| `client` | 27 | 632 | jsdom | 4.9 | not measured |
+| `win32` | 20 | 291 | windows | 1.0 | not measured |
 | `(unregistered)` | 6 | 248 | unregistered | not measured | not measured |
-| `world` | 7 | 221 | host-boot | not measured | not measured |
-| `install` | 3 | 92 | host-boot | not measured | not measured |
+| `world` | 7 | 221 | host-boot | 0.8 | not measured |
+| `install` | 3 | 92 | host-boot | 1.0 | not measured |
+
+Measured on this machine on 2026-11-29 with the local npm shim (the unit row's one mutation-gate timeout test is the only shim-sensitive case; the wall time still reflects the suite). `wsl` is not measured: it boots a real distribution and is the tier the map deliberately keeps for un-fakeable assumptions; its timeout in the plan is 35 minutes. The time order therefore is `node` (30.5 s) > `client` (4.9 s) > `unit` (4.5 s) > `capabilities` (1.8 s) ≥ the small host-boot rows. The map's P0 seam tests mostly land in `unit`/`capabilities`; `node` is the expensive tier to pay for a new seam test.
 
 Resource cost is ranked third and is not measured here: the suites are child processes whose peak RSS is dominated by jsdom / the booted host / the real distribution, not by the test files. The scanner itself is single-pass and O(files) memory.
 
@@ -197,6 +199,6 @@ The ordinary-value list is the second cut: a test whose name names no branch or 
 
 - Tests: 478 → 476 (3 deleted, 1 added). Test lines: 7,220 → ~7,130.
 - Apparatus: 30,301 / 14,875 = 2.04x → 30,215 / 14,906 = 2.03x (recorded). The new test and the product warning are paid for by the two deleted files; the limit is back down to 2.03.
-- Time: the deleted `skills-discovery` file was in `test:capabilities`; the new 4096 test is ~116 ms. Net change is below the noise floor of the host boot, and the new test catches a silent failure.
-- Still open: the 235 ordinary-value candidates are not deletions. The next cut is a body-level merge pass (the `client-dom` state tests are the largest time cost), or a new boundary test in another residual. The `LEGACY` ratchet in `ci/risk-model.mjs` is where a deletion must record itself.
+- Time: the deleted `skills-discovery` file was in `test:capabilities` (1.8 s tier); the new 4096 test is ~116 ms. The measured order is `node` 30.5 s > `client` 4.9 s > `unit` 4.5 s > `capabilities` 1.8 s; the new bug check sits in the cheap tier, and the next time cut should look at `node` before the 4.9 s `client` suite.
+- Still open: the 235 ordinary-value candidates are not deletions. The next cut is a body-level merge pass, or a new boundary test in another residual. The `LEGACY` ratchet in `ci/risk-model.mjs` is where a deletion must record itself.
 
