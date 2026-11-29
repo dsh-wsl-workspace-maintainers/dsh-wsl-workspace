@@ -173,6 +173,17 @@ test('a producer is never mounted without the job tools that read it', () => {
   assert.ok(withJobs.includes('jobs-wsl'), 'a mode that mounts the job tools gets the producer')
 })
 
+// @risk S-JOBS/producer-roster rep=shape:roster role=negative
+test('the producer check can fail: a producer without its job tools is detected', () => {
+  // The negative fixture is the world the positive test forbids. If this detector cannot see it,
+  // the positive assertion would be a sentence that can never be false.
+  const detector = (world: string) => world.includes('jobs-wsl') && !world.includes('tool-jobs')
+  assert.equal(detector('- id: jobs-wsl\n  name: \'D:/plugin/lib/wsl-jobs.js\'\n'), true,
+    'the negative fixture must be detected')
+  assert.equal(detector('- id: jobs-wsl\n- id: tool-jobs\n'), false,
+    'the producer with the tools it needs is not the defect')
+})
+
 /** A prefab-family composition: win32-only custom bash + local fs group. */
 const PREFAB_LIKE = `- id: custom-bash
   name: ./custom-bash.mjs

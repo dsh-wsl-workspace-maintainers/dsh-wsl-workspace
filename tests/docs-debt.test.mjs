@@ -238,8 +238,7 @@ test('the probe registry is wired to real files and plan buckets', () => {
   assert.deepEqual(checkProbes(), [])
   assert.ok(Object.keys(PROBES).length >= 12, 'the apparatus probe registry is empty or lost')
   for (const probe of Object.values(PROBES)) {
-    assert.ok(['S-HOST', 'S-INSTALL', 'S-PROCESS', 'S-PRESET', 'S-CLIENT', 'S-JOBS'].includes(probe.seam),
-      `${probe.file} names an unknown seam ${probe.seam}`)
+    assert.ok(SEAMS[probe.seam] !== undefined, `${probe.file} names an unknown seam ${probe.seam}`)
     assert.ok(typeof probe.observes === 'string' && probe.observes.length > 20, `${probe.file} has no observation`)
   }
 })

@@ -2,7 +2,7 @@
   "note": "the size red line, written by `npm run test:apparatus-size -- --record`. Apparatus (`tests/` + `scripts/`) may not exceed `limitRatio` times `src/`; a new gate is paid for by retiring existing weight.",
   "recorded": "2026-11-29",
   "srcLines": 14906,
-  "apparatusLines": 30251,
+  "apparatusLines": 30288,
   "ratio": 2.03,
   "limitRatio": 2.03,
   "heaviest": [
@@ -12,7 +12,7 @@
     },
     {
       "file": "tests/client-dom.test.mjs",
-      "lines": 927
+      "lines": 928
     },
     {
       "file": "tests/support/realm-probe.mjs",
@@ -35,12 +35,12 @@
       "lines": 568
     },
     {
-      "file": "tests/host-profile-isolation.mjs",
-      "lines": 548
+      "file": "tests/capabilities/skills.test.mjs",
+      "lines": 549
     },
     {
-      "file": "tests/capabilities/skills.test.mjs",
-      "lines": 539
+      "file": "tests/host-profile-isolation.mjs",
+      "lines": 548
     },
     {
       "file": "tests/support/command-census.mjs",

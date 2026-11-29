@@ -69,6 +69,11 @@ export const PROBES = Object.freeze({
   'artifact-identity': { file: 'scripts/verify-artifact-identity.mjs', bucket: 'artifact-identity', seam: 'S-INSTALL', observes: 'ignore-scripts and prepack builds produce byte-identical tarballs.' },
   'lib-sync': { file: 'scripts/verify-lib-sync.mjs', bucket: 'lib-sync', seam: 'S-INSTALL', observes: 'the committed lib/ bytes match HEAD.' },
   'bash-session-real': { file: 'scripts/compatibility/bash-session-real.mjs', bucket: 'wsl-src', seam: 'S-PROCESS', observes: 'a real distribution session survives a deadline, a cancel and a restart.' },
+  'path-real': { file: 'scripts/compatibility/fs-real.mjs', bucket: 'wsl-src', seam: 'S-PATH', observes: 'a real 9P share: symlink, policy fence, distro tmp.' },
+  'search-real': { file: 'scripts/compatibility/search-real.mjs', bucket: 'wsl-src', seam: 'S-SEARCH', observes: 'real GNU grep/find framing, caps and cards.' },
+  'skills-real': { file: 'scripts/compatibility/skills-real.mjs', bucket: 'wsl-src', seam: 'S-SKILLS', observes: 'real 9P skill discovery, links, BOM/CRLF.' },
+  'session-gate': { file: 'tests/support/g5-session-probe.mjs', bucket: 'session', seam: 'S-JOBS', observes: 'one real session, six tool calls including job_output.' },
+  'protocol-measured': { file: 'tests/wsl-bash-protocol.test.ts', bucket: 'unit', seam: 'S-PROTOCOL', observes: 'frame tails measured on the real line editor.' },
   'three-arm': { file: 'tests/support/three-arm-runner.mjs', bucket: 'three-arm', seam: 'S-HOST', observes: 'A/B/C sessions; manual, and C has no negative control yet.' },
 })
 
@@ -87,7 +92,7 @@ export const SEAMS = Object.freeze({
     contracts: ['R-PATH-SHAPE', 'R-PATH-POLICY', 'R-FS-LIMITS'],
     assumption: 'A Windows UNC/drive path and a Linux path name the same file, and the policy is judged after a link is resolved.',
     classes: {
-      'roundtrip': { rep: 'shape:unc', expect: 'UNC, drive and Linux spellings round-trip without changing identity.', coverage: 'test' },
+      'roundtrip': { rep: 'shape:unc', expect: 'UNC, drive and Linux spellings round-trip without changing identity.', coverage: 'test', probes: ['path-real'] },
       'refuse-malformed': { rep: 'malformed:null', expect: 'empty, relative, NUL and malformed distro inputs fail explicitly.', coverage: 'test' },
       'long': { rep: 'above:260', expect: 'a path past MAX_PATH is preserved rather than truncated.', coverage: 'test' },
       'case-fold': { rep: 'shape:case', expect: 'Windows keys unify case and separator spelling.', coverage: 'test' },
@@ -104,7 +109,7 @@ export const SEAMS = Object.freeze({
       'spill': { rep: 'above:262144', expect: 'the tail stays in memory and the whole stream is named on disk.', coverage: 'test' },
       'signal': { rep: 'signal:SIGKILL', expect: 'a killed run carries a signal and no numeric code.', coverage: 'test' },
       'cancel': { rep: 'event:abort', expect: 'caller cancellation is distinct from timeout and the next call is usable.', coverage: 'test' },
-      'lifetime': { rep: 'event:dispose', expect: 'a disposed session refuses work and takes its shell down.', coverage: 'test' },
+      'lifetime': { rep: 'event:dispose', expect: 'a disposed session refuses work and takes its shell down.', coverage: 'test', probes: ['bash-session-real'] },
       'timeout': { rep: 'at:120000', expect: 'a timed-out call is bounded and does not replay a live command.', coverage: 'probe', probe: 'bash-session-real' },
     },
   },
@@ -116,7 +121,7 @@ export const SEAMS = Object.freeze({
     classes: {
       'frame-partial': { rep: 'shape:partial', expect: 'a frame that has not fully arrived does not settle.', coverage: 'test' },
       'record-partial': { rep: 'shape:record-partial', expect: 'a completion record without its state record does not settle.', coverage: 'test' },
-      'frame-tail': { rep: 'above:20', expect: 'every tail the line editor could deliver is recognised as protocol.', coverage: 'test' },
+      'frame-tail': { rep: 'above:20', expect: 'every tail the line editor could deliver is recognised as protocol.', coverage: 'test', probes: ['protocol-measured'] },
       'frame-echo': { rep: 'shape:echo', expect: 'the shell echo is dropped; the command’s own stderr is not.', coverage: 'test' },
       'frame-nonce': { rep: 'shape:forged', expect: 'a foreign nonce never settles a call.', coverage: 'test' },
       'frame-status': { rep: 'malformed:status', expect: 'a non-numeric status is treated as no record.', coverage: 'test' },
@@ -136,7 +141,7 @@ export const SEAMS = Object.freeze({
     contracts: ['R-SEARCH-PARSE', 'R-SEARCH-LIMITS'],
     assumption: 'the in-distribution command speaks the same record language the host renderer parses, including its limits.',
     classes: {
-      'unc-target': { rep: 'shape:unc', expect: 'UNC, registered-drive and Linux targets resolve; non-world cwds are refused.', coverage: 'test' },
+      'unc-target': { rep: 'shape:unc', expect: 'UNC, registered-drive and Linux targets resolve; non-world cwds are refused.', coverage: 'test', probes: ['search-real'] },
       'argv-passthrough': { rep: 'shape:argv', expect: 'every model value after the fixed script stays one element.', coverage: 'test' },
       'parse-nul': { rep: 'encoding:nul', expect: 'NUL-framed, multi-byte records parse and only a truncated tail is dropped.', coverage: 'test' },
       'caps': { rep: 'at:250', expect: 'max-1 and max are complete; max+1 is capped, in both text and card.', coverage: 'test' },
@@ -156,7 +161,7 @@ export const SEAMS = Object.freeze({
       'cache-create': { rep: 'event:create', expect: 'creating a skill invalidates the cached catalog.', coverage: 'test' },
       'cache-serve': { rep: 'event:serve', expect: 'cached lookups return independent arrays without re-reading.', coverage: 'test' },
       'block-scalar': { rep: 'shape:block', expect: 'literal and folded block scalars keep their distinct line semantics.', coverage: 'test' },
-      'scan-root': { rep: 'shape:ancestor', expect: 'the nearest Git ancestor bounds the walk while nested projects join.', coverage: 'test' },
+      'scan-root': { rep: 'shape:ancestor', expect: 'the nearest Git ancestor bounds the walk while nested projects join.', coverage: 'test', probes: ['skills-real'] },
       'ancestor': { rep: 'at:64', expect: 'the ancestor walk is bounded at 64 levels.', coverage: 'residual', reason: 'the 64-level ancestor ceiling is not exercised by a test.' },
       'cache-size': { rep: 'at:32', expect: 'the cache evicts past 32 entries.', coverage: 'residual', reason: 'no test drives the cache past its 32-entry ceiling.' },
       'concurrency': { rep: 'at:16', expect: 'the walk keeps at most 16 concurrent probes.', coverage: 'residual', reason: 'WALK_CONCURRENCY is a scheduling budget; no test observes the concurrency.' },
@@ -170,7 +175,7 @@ export const SEAMS = Object.freeze({
     assumption: 'the producer’s pull-source and the registry’s cursor agree on what “not yet read” means.',
     classes: {
       'output-once': { rep: 'event:race', expect: 'a completion racing repeated polling delivers each chunk exactly once.', coverage: 'test' },
-      'pull-source': { rep: 'shape:pull', expect: 'the produced job feeds the registry’s pull-source, so job_output is never silently empty.', coverage: 'test' },
+      'pull-source': { rep: 'shape:pull', expect: 'the produced job feeds the registry’s pull-source, so job_output is never silently empty.', coverage: 'test', probes: ['host-materialize', 'session-gate'] },
       'concurrency': { rep: 'concurrent:n', expect: 'concurrent jobs keep processes, cursors and outcomes independent.', coverage: 'test' },
       'producer-roster': { rep: 'shape:roster', expect: 'a minimal roster that was transformed does not mount a producer for tools it lacks.', coverage: 'test' },
     },
@@ -182,7 +187,7 @@ export const SEAMS = Object.freeze({
     assumption: 'the row the transform writes is the row the host loader will accept, including duplicates and delegation groups.',
     classes: {
       'delegation-group': { rep: 'shape:nested', expect: 'nested delegation groups are removed whole without dropping ordinary config.', coverage: 'test' },
-      'persona-shape': { rep: 'shape:persona', expect: 'every appendable persona shape gains the WSL environment note.', coverage: 'test' },
+      'persona-shape': { rep: 'shape:persona', expect: 'every appendable persona shape gains the WSL environment note.', coverage: 'test', probes: ['host-declare'] },
       'persona-placeholder': { rep: 'shape:template', expect: 'a persona carrying {{cwd}} is resolved or refused instead of failing at turn 1.', coverage: 'test' },
       'variant-empty': { rep: 'empty:source', expect: 'an empty or unknown source still produces exactly one world.', coverage: 'test' },
       'bare-import': { rep: 'shape:file-row', expect: 'a file: row imports a declared package instead of failing at load.', coverage: 'probe', probe: 'host-profile-isolation', probes: ['host-materialize', 'host-declare'] },

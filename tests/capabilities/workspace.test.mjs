@@ -36,6 +36,7 @@ test('a drive workspace can be registered, read, removed and removed again', t =
 })
 
 // @risk S-WORKSPACE/canonical-spelling rep=shape:case role=assert
+// @risk S-WORKSPACE/remove-twice rep=event:remove role=negative
 test('registration canonicalizes drive spelling and rejects foreign paths', t => {
   withHome(t)
   registerWindowsWorkspace('d:/temp/Workspace-Capability', 'Ubuntu', undefined)

@@ -16,6 +16,14 @@ test('the world introduces no prompt variable absent from the source', () => {
   }
 })
 
+// @risk S-PRESET/persona-placeholder rep=shape:template role=negative
+test('the placeholder check can fail: an injected reference is detected', () => {
+  const source = '- id: persona\n  name: "@deepseek-ai/dsh-persona"\n  config:\n    text: You are a coding agent.\n'
+  const injected = `${transform(source)}\n{{cwd}}\n`
+  const unexpected = [...references(injected)].filter(name => !references(source).has(name))
+  assert.deepEqual(unexpected, ['cwd'], 'the negative fixture must be detected')
+})
+
 test('a persona that opts out of runtime context is left unchanged', () => {
   const source = '- id: persona\n  name: "@deepseek-ai/dsh-persona"\n  config:\n    text: You are {{model}}.\n    complete: true\n'
   assert.doesNotMatch(transform(source), /Windows Subsystem for Linux/)

@@ -37,6 +37,8 @@
     "risk-map:check": "node scripts/risk-map.mjs --check",
     "risk-map:report": "node scripts/risk-map.mjs --report",
     "risk-map:write-docs": "node scripts/risk-map.mjs --write-docs",
+    "issue-matrix": "node ci/issue-matrix.mjs --out docs/issue-matrix-2026-11-29.md",
+    "issue-matrix:check": "node ci/issue-matrix.mjs --check",
     "test:contract": "node ci/test-plan.mjs contract",
     "test:readings": "node ci/test-plan.mjs readings",
     "test:apparatus-size": "node ci/test-plan.mjs apparatus-size",

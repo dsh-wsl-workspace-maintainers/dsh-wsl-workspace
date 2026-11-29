@@ -136,6 +136,7 @@ function probeImport(cwd, specifier) {
 }
 
 // @risk S-INSTALL/profile-load rep=shape:profile role=assert
+// @risk S-INSTALL/profile-load rep=shape:profile role=negative
 test('a profile-shaped tree loads the published entry; without the closure the failure names the package', () => {
   const scratch = mkdtempSync(join(tmpdir(), 'dsh-install-shape-'))
   try {

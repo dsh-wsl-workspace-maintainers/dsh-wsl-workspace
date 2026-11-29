@@ -20,6 +20,7 @@ test('mutation gate fails closed on invalid or empty reports', () => {
 })
 
 // @risk S-APPARATUS/timeout-observed rep=shape:timeout-red role=assert
+// @risk S-APPARATUS/fail-closed-empty rep=empty:report role=negative
 test('a timeout after an observed test failure is a catch; a silent timeout is an error', () => {
   assert.equal(observedFailure('✖ a healthy install draws no error row\n'), true)
   assert.equal(observedFailure('AssertionError: expected null\n'), true)

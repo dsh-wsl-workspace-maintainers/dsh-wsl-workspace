@@ -52,7 +52,7 @@ function gateRuns (gate) {
   return 'unregistered'
 }
 
-function probeRuns (probe) {
+export function probeRuns (probe) {
   if (probe === undefined) return 'unregistered'
   if (probe.runs !== undefined) return probe.runs
   if (probe.bucket === null || probe.bucket === undefined) return 'manual'
@@ -60,7 +60,7 @@ function probeRuns (probe) {
   return bucket === undefined ? 'unregistered' : gateRuns(bucket.gate)
 }
 
-function runsFor (entry, asserts, probes) {
+export function runsFor (entry, asserts, probes) {
   const runs = new Set()
   for (const check of asserts) {
     for (const id of FILE_BUCKETS.get(check.file) ?? []) runs.add(gateRuns(TEST_PLAN.buckets[id].gate))

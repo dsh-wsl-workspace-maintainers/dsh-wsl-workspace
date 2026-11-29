@@ -259,6 +259,7 @@ test('the hooks bridge cancel, done and readOutput to the registry', async () =>
 })
 
 // @risk S-PROCESS/exit-nonzero rep=at:1 role=assert
+// @risk S-PROCESS/exit-nonzero rep=at:1 role=negative
 test('a finished job reports its exit code, and a live one is not an outcome', () => {
   assert.deepEqual(outcomeOf({ status: 'completed', exitCode: 0, signal: null }), { status: 'completed', detail: 'exit code: 0' })
   assert.deepEqual(outcomeOf({ status: 'completed', exitCode: 3, signal: null }), { status: 'completed', detail: 'exit code: 3' })

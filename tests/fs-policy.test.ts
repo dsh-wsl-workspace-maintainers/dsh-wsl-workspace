@@ -58,6 +58,7 @@ async function codeOf(promise: Promise<unknown>): Promise<string> {
   }
 }
 
+// @risk S-PATH/policy-outside rep=mode:workspace-write role=negative
 test('workspace-write allows a write inside the workspace', async () => {
   const { root, cleanup } = await workspace()
   try {

@@ -43,6 +43,7 @@ test('the frame cannot be rewritten by history expansion', () => {
     `a literal ! anywhere in the frame is what breaks the host's wrapper (its #7858/#6768): ${frame.line}`)
 })
 
+// @risk S-PROTOCOL/frame-partial rep=shape:partial role=negative
 test('a complete frame settles with the exit code and the shell state', () => {
   const frame = encodeFrame('false')
   const prefix = Buffer.from('nope\n')

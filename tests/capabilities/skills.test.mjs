@@ -298,6 +298,16 @@ test('literal and folded block scalars preserve their distinct line semantics', 
   assert.equal(candidate?.whenToUse, 'Folded line one and line two')
 })
 
+// @risk S-SKILLS/block-scalar rep=shape:block role=negative
+test('a block scalar ends at the first non-indented line', async t => {
+  const tree = new MemoryTree()
+  tree.skill(WORKSPACE, 'end.md',
+    '---\nname: end\ndescription: |-\n  first\nname2: not-body\n---\nBody\n')
+  const harness = install(t, tree)
+  const [candidate] = await harness.provider.list({ cwd: cwd(WORKSPACE) })
+  assert.equal(candidate?.description, 'first', 'the next key must not be swallowed into the block')
+})
+
 test('unparsable frontmatter is skipped without hiding a valid peer', async t => {
   const tree = new MemoryTree()
   const invalid = {

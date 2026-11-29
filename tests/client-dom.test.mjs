@@ -437,6 +437,7 @@ const presetFailure = {
   state: 'partial', produced: 5, sources: 6, generation: 2, at: 1, truncated: 0,
   failed: [{ id: 'wsl-code', source: 'modes/code/agent-preset.yaml', reason: "Cannot find module 'js-yaml'" }],
 }
+// @risk S-CLIENT/empty-error rep=empty:text role=negative
 test('a preset failure names the variant and the host\'s own reason', { timeout: 10_000 }, async () => {
   // #52: the rendered row must carry the host's variant, reason and count, not a generic sentence.
   await withClient(healthy({ variantStatus: presetFailure, presets: 'none' }), async client => {

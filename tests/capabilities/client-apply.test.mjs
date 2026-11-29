@@ -27,6 +27,7 @@ test('connection.api.agentPresets binds with the legacy payload and notes the pr
   assert.deepEqual(client.notes, [{ sessionId: 'session-1', presetId: 'wsl-standard' }])
 })
 
+// @risk S-HOST/service-namespace rep=shape:namespace role=negative
 test('a runtime without either preset service degrades without binding', async t => {
   const client = mountClient(t, { channel: 'absent' })
   await flush()

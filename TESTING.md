@@ -106,6 +106,10 @@ npm run risk-map:write-docs    # regenerate the three sections of docs/CHECK-CAT
 
 A class whose `coverage` is `test` needs a live `role=assert`; `probe` means an existing apparatus probe observes it (the class names the probe in `ci/risk-model.mjs`); `manual` names its maintainer command; `residual` states the honest gap and appears in the catalogue's gap table. The class table also carries a **`Runs`** column derived from the bucket gate: `per-PR`, `per-PR (ledger)` for `test:seams`, `scheduled` for `compat`, `weekly` for the drift radar, `manual`, `historical` or `none`. The `PROBES` registry in `ci/risk-model.mjs` links the profile boots, host probe, contract, compatibility window, drift radar, consumer ledgers and the realm/confine/rc2 probes; `npm run risk-map:check` refuses a probe whose file or bucket step is missing. The `LEGACY` counts in the model are a ratchet: annotate a check, lower the count in the same change. `tests/risk-map.test.mjs` has the positive controls (duplicate, ordinary representative, stray pragma, dynamic-name parser, skipped assert).
 
+## The issue matrix (seam × A/B/C/D)
+
+`npm run issue-matrix` writes [docs/issue-matrix-2026-11-29.md](docs/issue-matrix-2026-11-29.md): the 23 user-reported defects from `tests/replay/defects.mjs`, each placed on a seam and one of four inspection failures — **A** the fake was kinder than the host, **B** the assertion could not fail, **C** no apparatus on that surface, **D** only a real machine reproduces it. A cell is covered only when it has a per-PR check (or a declared apparatus probe) and, for B, a `role=negative`/control that proves the assertion can fail. `npm run issue-matrix:check` fails on an issue cell with no per-PR evidence, a B issue with no control, or an unobserved applicable cell; `N/A` cells carry their reason. The matrix is the plan for the next test, not a second test suite: it says which cell to attack, not that every input in the cell is covered.
+
 ## Three-arm Host / plugin / boundary attribution
 
 ```powershell

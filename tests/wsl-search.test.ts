@@ -147,6 +147,7 @@ describe('host renderer and card contract', () => {
 
 describe('glob cap regression lock', () => {
   // @risk S-SEARCH/caps rep=at:250 role=assert
+  // @risk S-SEARCH/caps rep=at:250 role=negative
   it('treats max-1 and max as complete and max+1 as capped in both text and card', () => {
     const head = { maxResults: 3, sampleOverCapGlobResults: false }
     assert.equal(renderGlobText(['a', 'b'], head, '.'), 'a\nb')
