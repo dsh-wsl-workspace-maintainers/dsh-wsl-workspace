@@ -71,7 +71,7 @@ export const EXTRA_GATES = [
 ]
 
 /** Gates that answer from the built bundle: a `src/` edit is invisible to them until `lib/` is rebuilt. */
-export const LIB_READING = new Set(['client', 'node', 'seams', 'session', 'wsl'])
+export const LIB_READING = new Set(['capabilities', 'client', 'node', 'seams', 'session', 'wsl'])
 
 /** @returns the gate descriptor for an id. */
 export function gateById(id) {

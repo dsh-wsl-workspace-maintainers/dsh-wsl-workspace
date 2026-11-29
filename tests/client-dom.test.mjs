@@ -7,10 +7,15 @@
  * delayed responses, busy cancellation, help/Retry, distribution switching and host menu mirrors.
  * jsdom/react are devDependencies; the bundle still takes React from the host's loader.
  */
-import test from 'node:test'
+import nodeTest from 'node:test'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
+
+const test = Object.assign((name, optionsOrFn, fn) => {
+  if (typeof optionsOrFn === 'function') return nodeTest(name, { timeout: 10_000 }, optionsOrFn)
+  return nodeTest(name, { timeout: 10_000, ...optionsOrFn }, fn)
+}, nodeTest)
 
 // Resolution is CJS on purpose: it keeps this file runnable from a checkout whose `node_modules`
 // has not been reified (the maintainer machine), because `NODE_PATH` is honoured by `require` and
