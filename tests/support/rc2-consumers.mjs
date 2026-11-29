@@ -159,7 +159,7 @@ const BASE_ROWS = [...PROFILE_ROWS, ...worldRows()]
  * @param insideWorld - `[id, package]` pairs mounted inside the generated isolate rather than beside it.
  */
 async function arm (label, extraRows, measure, insideWorld = []) {
-  // `W92_ONLY=<label>` runs one arm. Fourteen boots cost about twenty-eight minutes and an arm that needs a diagnosis
+  // `W92_ONLY=<label>` runs one arm. Fifteen boots cost about thirty minutes and an arm that needs a diagnosis
   // should not have to pay for the four that already answered.
   if (process.env.W92_ONLY !== undefined && process.env.W92_ONLY !== label) {
     armsFiltered += 1
@@ -816,6 +816,42 @@ await arm('pwsh-sandbox', [
   } catch (error) {
     add('pwsh-sandbox-confine', confined.length > 0,
       `execute threw after ${confined.length} confine call(s): ${String(error?.message ?? error).slice(0, 220)}`)
+  }
+})
+
+// ── arm 15: the pwsh tool, called for real (one pair) ──
+// W92_PWSH_TOOL — `shell` x `dsh-tool-pwsh`: the tool's own `apply` registers `pwsh`, whose execute
+// reaches the shell seam through the property form (`ctx.shell.execute`). The arm provides the
+// `shellEnv` fixture the profile does not mount, mounts the sandbox pwsh executor as `ctx.shell`,
+// counts `shell.execute` calls, and calls the tool; the resolved policy is danger-full-access, so
+// this reading is about the tool consuming the shell seam, not about confinement.
+await arm('pwsh-tool', [
+  ...row('working-directory', '@deepseek-ai/dsh-working-directory'),
+  ...row('pwsh-sandbox', '@deepseek-ai/dsh-pwsh-sandbox'),
+  '      config:',
+  `        cwd: '${UNC_CWD.replaceAll('\\', '\\\\')}'`,
+  `        pwshPath: 'pwsh'`,
+], async (ctx) => {
+  ctx.provide('shellEnv', { collect: () => ({}) })
+  const shell = ctx.get('shell', false)
+  const shellCalls = []
+  if (shell?.execute !== undefined) {
+    const real = shell.execute.bind(shell)
+    shell.execute = async (...args) => { shellCalls.push(args[0]); return real(...args) }
+  }
+  const toolModule = await import(canonicalUrl(hostFile('@deepseek-ai/dsh-tool-pwsh')))
+  toolModule.apply(ctx, { enableRunInBackground: false, promoteOnTimeout: false })
+  const tool = ctx.get('tools', false)?.get?.('pwsh')
+  if (tool === undefined) { add('pwsh-tool-shell', false, 'pwsh was not registered after apply()'); return }
+  try {
+    const value = await within(tool.execute({ description: 'w92 probe', command: 'Write-Output W92_PWSH_TOOL' },
+      { signal: AbortSignal.timeout(30_000), agent }), 40_000, 'pwsh.execute')
+    add('pwsh-tool-shell', shellCalls.length > 0, shellCalls.length > 0
+      ? `the tool called ctx.shell.execute once: ${JSON.stringify(shellCalls[0]).slice(0, 180)} · result=${JSON.stringify(value).slice(0, 160)}`
+      : 'the tool produced a result without calling the shell seam')
+  } catch (error) {
+    add('pwsh-tool-shell', shellCalls.length > 0,
+      `execute threw after ${shellCalls.length} shell call(s): ${String(error?.message ?? error).slice(0, 220)}`)
   }
 })
 
