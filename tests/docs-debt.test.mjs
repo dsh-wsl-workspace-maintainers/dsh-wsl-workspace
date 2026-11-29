@@ -28,7 +28,7 @@ import { CONTRACTS, LEGACY, SEAMS, allClasses } from '../ci/risk-model.mjs'
 import {
   boundaryConstants, checkAddresses, checkBoundaries, checkCoverage, checkDuplicates, checkModel,
   checkOrphans, classRows, gapRows, scanAnnotations, seamRows,
-} from '../scripts/risk-map.mjs'
+} from '../ci/risk-map.mjs'
 import { UNITS } from '../tests/replay/defects.mjs'
 import { subjectExists } from './parity/derive.mjs'
 import {

@@ -86,9 +86,9 @@
       }
     },
     "0.7.13": {
-      "takenAt": "2026-11-29 0941",
-      "head": "a427e45",
-      "tableSha": "cad2cebf4bc8",
+      "takenAt": "2026-11-29 1129",
+      "head": "71bebe5",
+      "tableSha": "c96cf49570a1",
       "replay": {
         "caught": 20,
         "total": 20,

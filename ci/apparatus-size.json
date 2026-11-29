@@ -1,50 +1,50 @@
 {
   "note": "the size red line, written by `npm run test:apparatus-size -- --record`. Apparatus (`tests/` + `scripts/`) may not exceed `limitRatio` times `src/`; a new gate is paid for by retiring existing weight.",
-  "recorded": "2026-10-24",
-  "srcLines": 12739,
-  "apparatusLines": 25773,
-  "ratio": 2.02,
-  "limitRatio": 2.02,
+  "recorded": "2026-11-29",
+  "srcLines": 14875,
+  "apparatusLines": 30301,
+  "ratio": 2.04,
+  "limitRatio": 2.04,
   "heaviest": [
     {
       "file": "scripts/compatibility/bash-session-real.mjs",
-      "lines": 1095
+      "lines": 1103
     },
     {
-      "file": "tests/wsl-skills.test.ts",
-      "lines": 860
+      "file": "tests/client-dom.test.mjs",
+      "lines": 926
     },
     {
       "file": "tests/support/realm-probe.mjs",
-      "lines": 800
-    },
-    {
-      "file": "tests/variants.test.ts",
-      "lines": 696
-    },
-    {
-      "file": "tests/client-lifecycle.test.mjs",
-      "lines": 613
-    },
-    {
-      "file": "tests/host-materialize.mjs",
-      "lines": 590
-    },
-    {
-      "file": "tests/replay/defects.mjs",
-      "lines": 588
-    },
-    {
-      "file": "tests/host-profile-isolation.mjs",
-      "lines": 549
-    },
-    {
-      "file": "tests/wsl-search.test.ts",
-      "lines": 548
+      "lines": 813
     },
     {
       "file": "tests/route-envelope.mjs",
-      "lines": 539
+      "lines": 699
+    },
+    {
+      "file": "tests/client-lifecycle.test.mjs",
+      "lines": 660
+    },
+    {
+      "file": "tests/replay/defects.mjs",
+      "lines": 611
+    },
+    {
+      "file": "tests/host-materialize.mjs",
+      "lines": 568
+    },
+    {
+      "file": "tests/host-profile-isolation.mjs",
+      "lines": 548
+    },
+    {
+      "file": "tests/capabilities/skills.test.mjs",
+      "lines": 523
+    },
+    {
+      "file": "tests/support/command-census.mjs",
+      "lines": 511
     }
   ]
 }

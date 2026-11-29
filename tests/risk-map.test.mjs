@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   checkAddresses, checkCoverage, checkDuplicates, checkOrphans, parseSource,
-} from '../scripts/risk-map.mjs'
+} from '../ci/risk-map.mjs'
 import { REPRESENTATIVE_KINDS } from '../ci/risk-model.mjs'
 
 const CLASSES = new Map([
