@@ -49,7 +49,7 @@ const MAINTAINER_ONLY = {
   'test:realm-probe': 'driven by `test:seams`, which is the CI home; the single-command form exists to re-measure one arm.',
   'test:confine-probe': 'driven by `test:seams`.',
   'test:rc2-consumers': 'driven by `test:seams`.',
-  'test:three-arm': 'manual A/B/C runner; defaults to the neutral host/plugin boundary and keeps forge-branches as an explicit regression. Uses the default InProcessDriver and does not require backroom.',
+  'test:three-arm': 'manual A/B/C runner with the neutral host/plugin boundary as its only CLI scenario. Uses the default InProcessDriver and does not require backroom.',
 }
 const RUNS_INSIDE_A_BUCKET = {
   'typecheck': '`runtime-tests` runs `node scripts/typecheck-gate.mjs`, which is the same check against a recorded budget; the raw count is the local reading.',

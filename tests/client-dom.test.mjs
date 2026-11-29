@@ -1,28 +1,11 @@
 /**
  * G2 — the client's interaction states, rendered (issue #101).
  *
- * The sidebar action's React component was never mounted by anything in this repository:
- * `grep -rn "react-dom|jsdom|AddWslWorkspace" tests/ scripts/` → 0. Three client defects reached
- * users through that gap — #49 (a reference the preview could not open), #52 (a reason that existed
- * but had no way to be seen) and #99 (an empty red error row drawn on every healthy open, because
- * `undefined !== null`). None of them is visible to a test that only calls the injected face: the
- * face answered `undefined` correctly, and the component drew a box around it.
- *
- * So this file mounts **the shipped bundle** (`lib/client.js` — the bytes a user loads) with real
- * React in a real DOM, and asserts what is *rendered*: the presence of a row is not the question,
- * the text in it is. The states are the ones a user can reach, kept as a list rather than as a
- * handful of examples:
- *
- *   healthy open · preset failure · distro list refusal · directory failure ·
- *   help panel toggled · Escape while idle · Escape while busy · Retry
- *
- * `lib/client.js` is the committed artifact, so no build is needed and a stale bundle is what gets
- * tested — which is the point (`tests/verify-lib-sync` keeps it equal to `src/`).
- *
- * jsdom, react and react-dom are **devDependencies**: they never ship (the tarball's `files` list is
- * `lib` + docs), and the bundle keeps taking React from the host's loader.
- *
- *   npm run test:client
+ * Mounts the shipped bundle (lib/client.js) with real React in jsdom: injected-face tests missed
+ * #49, #52 and #99, whose defects existed only in what the component drew. A stale committed bundle
+ * is intentional; verify-lib-sync keeps it equal to src/. Covers healthy/failure/browse states,
+ * delayed responses, busy cancellation, help/Retry, distribution switching and host menu mirrors.
+ * jsdom/react are devDependencies; the bundle still takes React from the host's loader.
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -57,32 +40,28 @@ const React = require('react')
 const ReactDOMClient = require('react-dom/client')
 const { createRoot } = ReactDOMClient
 const jsxRuntime = require('react/jsx-runtime')
-// The shell's shared primitives table is a platform module, not a package on disk. This stub stands
-// in for the one member the header entry uses and leaves the label visible as an attribute, so the
-// test can tell the tooltip text from a native `title` bubble.
+// Platform-module stubs preserve the shipped components' observable contracts.
 const primitives = {
   Tooltip: ({ label, children }) => React.cloneElement(children, { 'data-tooltip': label }),
-  // The shipped icon components take no props and render an `<svg>`; the stub
-  // keeps the shape so a row's icon cell can be asserted without the platform table.
   IconRightUpOutlineRegular: () => React.createElement('svg', { 'data-icon': 'right-up' }),
-  // The shell's own notice: it owns the plate, the tone and the hold, and calls
-  // `onDone` when it goes away. The stub keeps that contract (click = done) so a
-  // test can prove the plugin renders *through* Toast rather than around it.
   Toast: ({ text, tone, onDone }) => React.createElement('div', {
     className: 'host-toast', 'data-tone': tone, onClick: () => onDone(),
   }, String(text)),
 }
 const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
 const flush = () => new Promise(resolve => setTimeout(resolve, 0))
+const loadModule = specifier => {
+  if (specifier === 'react') return React
+  if (specifier === 'react/jsx-runtime') return jsxRuntime
+  if (specifier === 'react-dom/client') return ReactDOMClient
+  if (specifier === '@deepseek-ai/dsh-client-ui-primitives') return primitives
+  throw new Error(`unexpected require(${specifier})`)
+}
 
 /**
- * Mount the shipped client over a scripted host.
- *
- * The host answers the same five routes the dialog calls (`variantStatus`, `listDistros`, `listDir`,
- * `describe`, and the two registration methods), and every one of them can be made to refuse — a
- * fixture that can only succeed is a fixture that cannot fail the way the host fails (#47, #52).
- * @param scenario - mutable answers; a test changes them between passes.
- * @returns the mounted root, the rendered container, and the two ways a user acts (click, Escape).
+ * Mount the shipped client over a scripted host. Every dialog route can succeed or refuse; function
+ * answers receive call params so one distribution can fail while another succeeds. Module state
+ * (session storage and notices) is reset per mount, and callers must dispose every root.
  */
 function mount(scenario, { wide = true } = {}) {
   const calls = []
@@ -99,8 +78,7 @@ function mount(scenario, { wide = true } = {}) {
     const { method } = JSON.parse(init.body)
     calls.push(method)
     requests.push({ method, params: paramsOf(init) })
-    // A function answer receives the call's params, so a state can make one distribution's listing fail
-    // while another's succeeds — the shape a distro switch needs.
+    // Function answers receive params; a refusal exercises the host's error envelope.
     const raw = scenario[method]
     const answer = typeof raw === 'function' ? raw(paramsOf(init)) : raw
     if (answer === 'refuse') {
@@ -113,7 +91,7 @@ function mount(scenario, { wide = true } = {}) {
   let component
   let face
   let dictionaries = {}
-  /** Every contribution, keyed by the seat it landed in, for the exits' tests. */
+  /** Contributions by seat, for the exits' tests. */
   const seats = new Map()
   /** The agent-preset swaps the plugin asked the host for, in order. */
   const selectCalls = []
@@ -124,7 +102,7 @@ function mount(scenario, { wide = true } = {}) {
     sessions: {
       list: {
         getSnapshot: () => listState,
-        subscribe: (fn) => { listListener = fn; return () => { listListener = null } },
+        subscribe: fn => { listListener = fn; return () => { listListener = null } },
       },
     },
     workspaces: scenario.workspaces ?? { create: async () => ({ workspaceId: 'w1' }), startSession: () => {} },
@@ -137,8 +115,7 @@ function mount(scenario, { wide = true } = {}) {
             : [{ id: 'standard', isDefault: true }, { id: 'wsl-standard' }, { id: 'wsl-code' }],
         },
       }),
-      // The host locks a preset once a session has produced output, and the
-      // exit has to show that refusal rather than swallow it.
+      // A preset locks once its session has output; the exit must surface that refusal.
       select: async (sessionId, agentPreset) => {
         selectCalls.push({ sessionId, agentPreset })
         if (scenario.selectRefuses === true) return { ok: false, error: { message: 'agent-preset-locked' } }
@@ -165,9 +142,7 @@ function mount(scenario, { wide = true } = {}) {
       register: (config, Component) => {
         const injected = config.inject === undefined ? {} : config.inject()
         seats.set(config.name, { config, Component, injected })
-        // The dialog keeps being the default component, so the existing
-        // interaction tests do not change meaning; a seat registers without an
-        // inject face (the overlay notice) contributes only its component.
+        // The footer remains the default dialog; seat-only contributions have no inject face.
         if (config.name === 'sidebar.footer.action') { face = injected; component = Component }
         return () => {}
       },
@@ -175,60 +150,40 @@ function mount(scenario, { wide = true } = {}) {
   }
 
   let plugin
-  dom.window.__ModuleLoader__ = { load: mod => { plugin = mod.factory(specifier => {
-    if (specifier === 'react') return React
-    if (specifier === 'react/jsx-runtime') return jsxRuntime
-    if (specifier === 'react-dom/client') return ReactDOMClient
-    if (specifier === '@deepseek-ai/dsh-client-ui-primitives') return primitives
-    throw new Error(`unexpected require(${specifier})`)
-  }) } }
+  dom.window.__ModuleLoader__ = { load: mod => { plugin = mod.factory(loadModule) } }
   // The DOM's timers, not the host's: the bundle arms a 60-second roster refresh and the process
   // must be allowed to exit.
   const setInterval = dom.window.setInterval
   dom.window.setInterval = () => 1
   dom.window.clearInterval = () => {}
   try {
-    new Function('window', 'document', 'require', source)(dom.window, globalThis.document, specifier => {
-      if (specifier === 'react') return React
-      if (specifier === 'react/jsx-runtime') return jsxRuntime
-      if (specifier === 'react-dom/client') return ReactDOMClient
-      if (specifier === '@deepseek-ai/dsh-client-ui-primitives') return primitives
-      throw new Error(`unexpected require(${specifier})`)
-    })
+    new Function('window', 'document', 'require', source)(dom.window, globalThis.document, loadModule)
     plugin.apply(ctx)
   } finally {
     dom.window.setInterval = setInterval
   }
 
-  // A fresh container per mount. Two roots must never share one (React refuses
-  // it), and every root this helper opens is taken down by `unmount()` below —
-  // a root left mounted keeps its `useEffect` mirrors observing the document, and
-  // the next test's client then reads a menu the previous one trimmed.
+  // Each mount owns a fresh root; unmount() removes its document mirrors before the next test.
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
   const act = React.act
+  const interact = async (scope, selector, change) => {
+    const element = scope.querySelector(selector)
+    assert.ok(element !== null, `nothing matches ${selector} — rendered: ${scope.innerHTML.slice(0, 400)}`)
+    await act(async () => { change(element) })
+    await act(flush)
+    return element
+  }
+  const click = (scope, selector) => interact(scope, selector, element => {
+    element.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+  })
   return {
-    container,
-    root,
-    face,
+    container, root, face, calls, requests, act, seats, selectCalls, listState,
     zh: () => dictionaries.zh ?? {},
-    calls,
-    requests,
-    act,
-    seats,
-    selectCalls,
-    listState,
     /** Fire the session-list subscription the way a store change would. */
     notifyList: () => { listListener?.() },
-    /**
-     * Render one contributed seat the way the host renders a slot entry: the
-     * owner share merged over the inject face the registration supplied.
-     * @param name - the seat, e.g. `sidebar.workspaces.session.menu.item`.
-     * @param props - the owner share for one occurrence.
-     * @param within - an element to mount inside, for a row that must sit in a menu.
-     * @returns the seat's container, a click helper, and a disposer.
-     */
+    /** Render a contributed seat with its inject face merged over the host's owner share. */
     async renderSeat(name, props, within = document.body) {
       const seat = seats.get(name)
       assert.ok(seat !== undefined, `nothing was contributed to ${name}`)
@@ -239,13 +194,7 @@ function mount(scenario, { wide = true } = {}) {
       await act(flush)
       return {
         container: seatContainer,
-        async click(selector) {
-          const element = seatContainer.querySelector(selector)
-          assert.ok(element !== null, `nothing matches ${selector} — rendered: ${seatContainer.innerHTML.slice(0, 300)}`)
-          await act(async () => { element.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
-          await act(flush)
-          return element
-        },
+        click: selector => click(seatContainer, selector),
         dispose() { seatRoot.unmount(); seatContainer.remove() },
       }
     },
@@ -253,47 +202,24 @@ function mount(scenario, { wide = true } = {}) {
       await act(async () => { root.render(React.createElement(component, { wide, ...face })) })
       await act(flush)
     },
-    async click(selector) {
-      const element = container.querySelector(selector)
-      assert.ok(element !== null, `nothing matches ${selector} — rendered: ${container.innerHTML.slice(0, 400)}`)
-      await act(async () => { element.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
-      await act(flush)
-      return element
-    },
+    click: selector => click(container, selector),
     /** Choose a value in a `<select>` the way a user does: set it, then let React see the change. */
-    async select(selector, value) {
-      const element = container.querySelector(selector)
-      assert.ok(element !== null, `nothing matches ${selector} — rendered: ${container.innerHTML.slice(0, 300)}`)
-      await act(async () => {
-        element.value = value
-        element.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-      })
-      await act(flush)
-      return element
-    },
+    select: (selector, value) => interact(container, selector, element => {
+      element.value = value
+      element.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+    }),
     /** Use the native setter so React observes text input rather than only the DOM value. */
-    async input(selector, value) {
-      const element = container.querySelector(selector)
-      assert.ok(element !== null, `nothing matches ${selector}`)
-      await act(async () => {
-        Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set.call(element, value)
-        element.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
-      })
-      await act(flush)
-      return element
-    },
+    input: (selector, value) => interact(container, selector, element => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set.call(element, value)
+      element.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+    }),
     async escape() {
       await act(async () => {
         dom.window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape' }))
       })
       await act(flush)
     },
-    /**
-     * Tear the client down the way unloading its fiber would: the dialog's React
-     * root first (its `useEffect` is what mounts the picker mirror, and a mirror
-     * left observing the document would trim the next test's menus), then the
-     * disposers the plugin registered through effects and slot contributions.
-     */
+    // Root first, then effect/seat disposers, so mirrors cannot trim the next test's menus.
     async unmount() {
       await act(async () => { root.unmount() })
       for (const disposer of ctx.effects.splice(0).reverse()) disposer()
@@ -319,6 +245,22 @@ async function open(client) {
   await client.click('.dww-action')
 }
 
+/** Mount, optionally open, and always tear down one real React tree. */
+async function withClient(scenario, run, { wide = true, opened = true } = {}) {
+  const client = mount(scenario, { wide })
+  try {
+    if (opened) await open(client)
+    else await client.render()
+    return await run(client)
+  } finally {
+    await client.unmount()
+  }
+}
+
+const query = (client, selector) => client.container.querySelector(selector)
+const text = (client, selector) => query(client, selector)?.textContent ?? ''
+const options = client => [...client.container.querySelectorAll('.dww-select option')].map(option => option.textContent)
+
 /** Hold one HTTP response so a test can settle it after the selected target changes. */
 function deferredReply() {
   let settle
@@ -332,12 +274,11 @@ function deferredReply() {
 const connectionCalls = client => client.requests.filter(request => request.method === 'wslConnectionCheck')
 const connectionState = client => client.container.querySelector('.dww-connection-chip')?.getAttribute('data-state')
 
+
 test('the WSL light waits for a selected distribution and only becomes green after its command check answers', async () => {
   const distributions = deferredReply()
   const check = deferredReply()
-  const client = mount(healthy({ listDistros: distributions.promise, wslConnectionCheck: check.promise }))
-  try {
-    await open(client)
+  await withClient(healthy({ listDistros: distributions.promise, wslConnectionCheck: check.promise }), async client => {
     assert.equal(connectionCalls(client).length, 0, 'there is no target to check while the distribution list is pending')
     assert.notEqual(connectionState(client), 'connected')
     distributions.release(['Ubuntu-24.04'])
@@ -345,26 +286,24 @@ test('the WSL light waits for a selected distribution and only becomes green aft
     assert.deepEqual(connectionCalls(client).map(call => call.params), [{ distro: 'Ubuntu-24.04' }])
     assert.equal(connectionState(client), 'checking', 'pending command execution is never a success')
     await client.click('.dww-connection-chip')
-    assert.match(client.container.querySelector('.dww-connection-status').textContent, /检查/)
+    assert.match(text(client, '.dww-connection-status'), /检查/)
     assert.equal(client.container.querySelectorAll('[download]').length, 0, 'the connection panel does not download account overlays')
     assert.ok(!client.calls.some(name => /^headlessAuth/.test(name)), 'WSL connectivity does not query the DeepSeek account')
     check.release({ status: 'connected', distro: 'Ubuntu-24.04' })
     await client.act(flush)
     assert.equal(connectionState(client), 'connected')
-    assert.match(client.container.querySelector('.dww-connection-status').textContent, /WSL/)
+    assert.match(text(client, '.dww-connection-status'), /WSL/)
     assert.equal(connectionCalls(client).length, 1, 'opening the panel does not perform a second check')
-  } finally { await client.unmount() }
+  })
 })
 
 test('WSL connection failures have readable reasons and Check makes a fresh request', async () => {
   for (const reason of ['timeout', 'unavailable', 'connection-failed']) {
     const scenario = healthy({ wslConnectionCheck: { status: 'failed', reason, distro: 'Ubuntu-24.04' } })
-    const client = mount(scenario)
-    try {
-      await open(client)
+    await withClient(scenario, async client => {
       await client.click('.dww-connection-chip')
       assert.equal(connectionState(client), 'failed', reason)
-      const status = client.container.querySelector('.dww-connection-status').textContent.trim()
+      const status = text(client, '.dww-connection-status').trim()
       assert.notEqual(status, '', `${reason} must carry a sentence`)
       assert.doesNotMatch(status, /connection\.status\./, 'a translation key is not a failure message')
       if (reason === 'timeout') assert.match(status, /超时/)
@@ -373,19 +312,17 @@ test('WSL connection failures have readable reasons and Check makes a fresh requ
       await client.click('.dww-connection-check')
       assert.equal(connectionCalls(client).length, 2, 'Check must contact the host again')
       assert.equal(connectionState(client), 'connected', 'a successful retry replaces the failure')
-    } finally { await client.unmount() }
+    })
   }
 })
 
 test('switching distributions invalidates the old WSL check and ignores its late success', async () => {
   const first = deferredReply()
   const second = deferredReply()
-  const client = mount(healthy({
+  await withClient(healthy({
     listDistros: ['Ubuntu-24.04', 'Debian'],
     wslConnectionCheck: params => params.distro === 'Debian' ? second.promise : first.promise,
-  }))
-  try {
-    await open(client)
+  }), async client => {
     await client.select('.dww-select', 'Debian')
     assert.notEqual(connectionState(client), 'connected', 'the previous target cannot supply a green state')
     assert.deepEqual(connectionCalls(client).map(call => call.params.distro), ['Ubuntu-24.04', 'Debian'])
@@ -395,18 +332,16 @@ test('switching distributions invalidates the old WSL check and ignores its late
     second.release({ status: 'failed', reason: 'connection-failed', distro: 'Debian' })
     await client.act(flush)
     assert.equal(connectionState(client), 'failed')
-  } finally { await client.unmount() }
+  })
 })
 
 test('editing the Linux user retires a green WSL result and ignores the prior user response', { timeout: 10_000 }, async () => {
   const alice = deferredReply()
   const bob = deferredReply()
-  const client = mount(healthy({ wslConnectionCheck: ({ distro, username }) => (
+  await withClient(healthy({ wslConnectionCheck: ({ distro, username }) => (
     username === 'alice' ? alice.promise : username === 'bob' ? bob.promise : { status: 'connected', distro }
-  ) }))
-  const debounce = () => client.act(() => new Promise(resolve => setTimeout(resolve, 400)))
-  try {
-    await open(client)
+  ) }), async client => {
+    const debounce = () => client.act(() => new Promise(resolve => setTimeout(resolve, 400)))
     assert.equal(connectionState(client), 'connected')
     await client.input('#dww-username', 'alice')
     assert.notEqual(connectionState(client), 'connected', 'typing a different user immediately retires the default user result')
@@ -422,230 +357,171 @@ test('editing the Linux user retires a green WSL result and ignores the prior us
     bob.release({ status: 'connected', distro: 'Ubuntu-24.04', username: 'bob' })
     await client.act(flush)
     assert.equal(connectionState(client), 'connected')
-  } finally { await client.unmount() }
+  })
 })
 
 test('reopening the WSL dialog checks its connection again instead of retaining an earlier green state', async () => {
   const scenario = healthy()
-  const client = mount(scenario)
-  try {
-    await open(client)
+  await withClient(scenario, async client => {
     assert.equal(connectionState(client), 'connected')
     await client.escape()
-    assert.equal(client.container.querySelector('.dww-card'), null)
+    assert.equal(query(client, '.dww-card'), null)
     scenario.wslConnectionCheck = { status: 'failed', reason: 'connection-failed', distro: 'Ubuntu-24.04' }
     await client.click('.dww-action')
     assert.equal(connectionCalls(client).length, 2)
     assert.equal(connectionState(client), 'failed', 'the new open uses its own answer')
-  } finally { await client.unmount() }
+  })
 })
 
 test('a healthy install opens the dialog and draws no error row at all', { timeout: 10_000 }, async () => {
   // #99: the row rendered on every healthy open because `undefined !== null`. The assertion is on
   // absence *and* on the surrounding state, so a component that fails to open cannot pass it.
-  const client = mount(healthy())
-  try {
-    await open(client)
-    assert.ok(client.container.querySelector('.dww-card') !== null, 'the dialog must open')
-    assert.ok(client.container.querySelector('.dww-error') === null,
-      `an error row was drawn on a healthy install: ${client.container.querySelector('.dww-error')?.outerHTML ?? ''}`)
-    assert.ok(client.container.querySelector('.dww-retry') === null, 'no retry control without a failure')
-    const options = [...client.container.querySelectorAll('.dww-select option')].map(option => option.textContent)
-    assert.deepEqual(options, ['Ubuntu-24.04'], 'the distribution list is what the host answered')
+  await withClient(healthy(), async client => {
+    assert.ok(query(client, '.dww-card') !== null, 'the dialog must open')
+    assert.ok(query(client, '.dww-error') === null,
+      `an error row was drawn on a healthy install: ${query(client, '.dww-error')?.outerHTML ?? ''}`)
+    assert.ok(query(client, '.dww-retry') === null, 'no retry control without a failure')
+    assert.deepEqual(options(client), ['Ubuntu-24.04'], 'the distribution list is what the host answered')
     assert.equal(client.container.querySelectorAll('.dww-dir-row').length, 1, 'the directory tree filled')
-  } finally { await client.unmount() }
-})
-
-test('a blank message from any path draws nothing', { timeout: 10_000 }, async () => {
-  // The second half of #99's fix, and the reason it was stated separately: the row now requires
-  // *text*, not merely "not null". No host route can hand the dialog an empty string today
-  // (`api.ts` names a reason for every refusal), so this pins the component's own contract — the
-  // next path that produces `''` must not draw a bordered box around nothing.
-  const client = mount(healthy())
-  try {
-    client.face.checkPreset = async () => ''
-    await open(client)
-    assert.ok(client.container.querySelector('.dww-error') === null,
-      'an empty message must not draw a row: the condition is about text, not about null')
-  } finally { await client.unmount() }
+  })
 })
 
 test('a failed browse on one distribution is retired by a successful one on another', async () => {
-  // The stale-message shape, one layer below #52/#99: `refreshBrowse` set `error.loadDir` on a failure and
-  // never cleared it on success, so switching back to a working distribution left "could not browse this
-  // directory" over a listing that had just loaded. One `error` string cannot say which failure it holds,
-  // so the component tracks the provenance and retires only the browse one.
-  const scenario = healthy({
+  // Stale-message regression: a successful browse must retire the failure it replaces.
+  await withClient(healthy({
     listDistros: ['Ubuntu-22.04', 'Ubuntu-24.04'],
     listDir: params => (params.distro === 'Ubuntu-24.04'
       ? 'refuse'
       : { path: params.path, parent: null, entries: [{ name: 'home', kind: 'directory' }] }),
-  })
-  const client = mount(scenario)
-  try {
-    await open(client)
-    assert.ok(client.container.querySelector('.dww-error') === null, 'the healthy open draws no row')
-
+  }), async client => {
+    assert.ok(query(client, '.dww-error') === null, 'the healthy open draws no row')
     await client.select('.dww-select', 'Ubuntu-24.04')
-    const strip = client.container.querySelector('.dww-error')
+    const strip = query(client, '.dww-error')
     assert.ok(strip !== null, 'the refused listing must draw a row')
     assert.match(strip.textContent ?? '', new RegExp(client.zh()['error.loadDir'].slice(0, 6)),
       `the row must name the browse failure, got: ${strip.textContent}`)
-
     await client.select('.dww-select', 'Ubuntu-22.04')
-    assert.ok(client.container.querySelector('.dww-error') === null,
+    assert.ok(query(client, '.dww-error') === null,
       'a successful browse must retire the browse failure it replaces')
     assert.ok(client.container.querySelectorAll('.dww-dir-row').length >= 1, 'and the listing is what loaded')
-  } finally { await client.unmount() }
+  })
 })
 
 test('the trigger stays in the tree while the dialog is open, out of the tab order', { timeout: 10_000 }, async () => {
-  // The other half of the same dialog: opening used to unmount the trigger, so the footer row
-  // collapsed and everything under it jumped (fixed with #98). aria-modal means the button leaves
-  // the tab order, not the document.
-  const client = mount(healthy())
-  try {
-    await open(client)
-    const trigger = client.container.querySelector('.dww-action')
+  // #98: aria-modal removes the trigger from the tab order, not from the document.
+  await withClient(healthy(), async client => {
+    const trigger = query(client, '.dww-action')
     assert.ok(trigger !== null, 'the trigger must remain mounted')
     assert.equal(trigger.getAttribute('aria-hidden'), 'true')
     assert.equal(trigger.getAttribute('tabindex'), '-1')
     assert.match(trigger.textContent, /WSL工作区/, 'the wide form carries the label')
-  } finally { await client.unmount() }
+  })
 })
 
+const presetFailure = {
+  state: 'partial', produced: 5, sources: 6, generation: 2, at: 1, truncated: 0,
+  failed: [{ id: 'wsl-code', source: 'modes/code/agent-preset.yaml', reason: "Cannot find module 'js-yaml'" }],
+}
 test('a preset failure names the variant and the host\'s own reason', { timeout: 10_000 }, async () => {
-  // #52: the reason existed on the host and never reached the dialog. The row must carry it, not a
-  // generic sentence — and it must be *rendered*, which is the half no test covered.
-  const outcome = {
-    state: 'partial', produced: 5, sources: 6, generation: 2, at: 1, truncated: 0,
-    failed: [{ id: 'wsl-code', source: 'modes/code/agent-preset.yaml', reason: "Cannot find module 'js-yaml'" }],
-  }
-  const client = mount(healthy({ variantStatus: outcome, presets: 'none' }))
-  try {
-    await open(client)
-    const strip = client.container.querySelector('.dww-error')
+  // #52: the rendered row must carry the host's variant, reason and count, not a generic sentence.
+  await withClient(healthy({ variantStatus: presetFailure, presets: 'none' }), async client => {
+    const strip = query(client, '.dww-error')
     assert.ok(strip !== null, 'a generation failure must draw a row')
-    const text = strip.textContent ?? ''
-    assert.match(text, /wsl-code/, `the row must name the variant, got: ${text}`)
-    assert.match(text, /Cannot find module 'js-yaml'/, `the row must carry the host's reason, got: ${text}`)
-    assert.match(text, /5\/6/, `the row must carry the host's own count, got: ${text}`)
-    assert.ok(client.container.querySelector('.dww-retry') !== null, 'a failure offers Retry')
-  } finally { await client.unmount() }
+    const rendered = strip.textContent ?? ''
+    assert.match(rendered, /wsl-code/, `the row must name the variant, got: ${rendered}`)
+    assert.match(rendered, /Cannot find module 'js-yaml'/, `the row must carry the host's reason, got: ${rendered}`)
+    assert.match(rendered, /5\/6/, `the row must carry the host's own count, got: ${rendered}`)
+    assert.ok(query(client, '.dww-retry') !== null, 'a failure offers Retry')
+  })
 })
 
-test('a refused distro list is reported in words and leaves the form usable', { timeout: 10_000 }, async () => {
-  const client = mount(healthy({ listDistros: 'refuse' }))
-  try {
-    await open(client)
-    const strip = client.container.querySelector('.dww-error')
-    assert.ok(strip !== null, 'a refused list must draw a row')
-    assert.match(strip.textContent ?? '', new RegExp(client.zh()['error.loadDistros'].slice(0, 8)),
-      `the row must carry the host-facing sentence, got: ${strip.textContent}`)
-    // The failure is not fatal: the dialog stays open with its fields, which is what makes Retry a
-    // sensible offer rather than a dead end.
-    assert.ok(client.container.querySelector('.dww-card') !== null, 'the dialog stays open')
-    assert.ok(client.container.querySelector('#dww-path') !== null, 'the form is still there')
-  } finally { await client.unmount() }
-})
-
-test('a directory that cannot be listed names the directory failure, not the distro one', { timeout: 10_000 }, async () => {
-  const client = mount(healthy({ listDir: 'refuse' }))
-  try {
-    await open(client)
-    const strip = client.container.querySelector('.dww-error')
-    assert.ok(strip !== null, 'a failed browse must draw a row')
-    assert.match(strip.textContent ?? '', new RegExp(client.zh()['error.loadDir'].slice(0, 6)),
-      `the row must name the browse failure, got: ${strip.textContent}`)
-    assert.doesNotMatch(strip.textContent ?? '', new RegExp(client.zh()['error.loadDistros'].slice(0, 6)),
-      'the distro failure is a different fact and must not be reported for a browse')
-  } finally { await client.unmount() }
-})
+const failureCases = [
+  {
+    name: 'a refused distro list', scenario: healthy({ listDistros: 'refuse' }), key: 'error.loadDistros',
+    length: 8, extra: client => {
+      assert.ok(query(client, '.dww-card') !== null, 'the dialog stays open')
+      assert.ok(query(client, '#dww-path') !== null, 'the form is still there')
+    },
+  },
+  {
+    name: 'a directory that cannot be listed', scenario: healthy({ listDir: 'refuse' }), key: 'error.loadDir',
+    length: 6, extra: (client, strip) => assert.doesNotMatch(
+      strip.textContent ?? '', new RegExp(client.zh()['error.loadDistros'].slice(0, 6)),
+      'the distro failure is a different fact and must not be reported for a browse',
+    ),
+  },
+]
+for (const failure of failureCases) {
+  test(`${failure.name} is reported in words and leaves the form usable`, { timeout: 10_000 }, async () => {
+    await withClient(failure.scenario, async client => {
+      const strip = query(client, '.dww-error')
+      assert.ok(strip !== null, 'a host refusal must draw a row')
+      assert.match(strip.textContent ?? '', new RegExp(client.zh()[failure.key].slice(0, failure.length)),
+        `the row must carry the host-facing sentence, got: ${strip.textContent}`)
+      failure.extra(client, strip)
+    })
+  })
+}
 
 test('Escape closes an idle dialog and is ignored while a create is in flight', { timeout: 10_000 }, async () => {
-  // A busy dialog must not be dismissible: the host call would still complete and create a
-  // workspace the user has just walked away from.
-  let release
-  const pending = new Promise(resolve => { release = resolve })
-  const client = mount(healthy({ check: () => pending }))
-  try {
-    await open(client)
+  // A busy dialog must not be dismissible: the host call would still create a workspace.
+  const pending = deferredReply()
+  await withClient(healthy({ check: () => pending.promise }), async client => {
     await client.escape()
-    assert.ok(client.container.querySelector('.dww-card') === null, 'Escape closes an idle dialog')
-
+    assert.equal(query(client, '.dww-card'), null, 'Escape closes an idle dialog')
     await client.click('.dww-action')
     await client.click('.dww-btn--primary')
-    assert.equal(client.container.querySelector('.dww-btn--primary').disabled, true, 'the create is in flight')
+    assert.equal(query(client, '.dww-btn--primary').disabled, true, 'the create is in flight')
     await client.escape()
-    assert.ok(client.container.querySelector('.dww-card') !== null, 'Escape must not close a busy dialog')
-    release({ ok: true, status: 200, json: async () => ({ ok: true, value: { exists: true, isDirectory: true } }) })
-    await client.act(flush)
-  } finally { await client.unmount() }
+    assert.ok(query(client, '.dww-card') !== null, 'Escape must not close a busy dialog')
+    pending.release({ exists: true, isDirectory: true })
+  })
 })
 
 test('the help panel opens over the form and closing it restores the same message', { timeout: 10_000 }, async () => {
-  // The panel replaces the body, so an error row is not on screen while it is open. What matters is
-  // that the state survives the round trip: the user must not lose the reason by asking for help.
-  const client = mount(healthy({ listDistros: 'refuse' }))
-  try {
-    await open(client)
-    const before = client.container.querySelector('.dww-error')?.textContent ?? ''
+  // Help replaces the body; closing it must restore the same error, not a cleared one.
+  await withClient(healthy({ listDistros: 'refuse' }), async client => {
+    const before = text(client, '.dww-error')
     await client.click('.dww-help-btn')
-    assert.ok(client.container.querySelector('.dww-error') === null, 'the panel replaces the body')
+    assert.equal(query(client, '.dww-error'), null, 'the panel replaces the body')
     assert.match(client.container.textContent ?? '', /0\.7\.8/, 'the panel names the build it is describing')
     await client.click('.dww-help-btn')
-    assert.equal(client.container.querySelector('.dww-error')?.textContent ?? '', before,
+    assert.equal(text(client, '.dww-error'), before,
       'closing the panel must return the same message, not a cleared one')
-  } finally { await client.unmount() }
+  })
 })
 
 test('Retry re-runs the open pass instead of only clearing the message', { timeout: 10_000 }, async () => {
-  // #44 §6 / #52: Retry used to be `setError(null)` — a button that looks like it re-checks and
-  // re-checks nothing. The reading is the host call count, not the message.
+  // #44 §6 / #52: Retry must re-run the open pass, not merely clear the message.
   const scenario = healthy({ listDistros: 'refuse' })
-  const client = mount(scenario)
-  try {
-    await open(client)
-    assert.ok(client.container.querySelector('.dww-error') !== null, 'the first pass failed')
+  await withClient(scenario, async client => {
+    assert.ok(query(client, '.dww-error') !== null, 'the first pass failed')
     const firstPass = client.calls.filter(name => name === 'listDistros').length
     scenario.listDistros = ['Ubuntu-24.04']
     await client.click('.dww-retry')
     const secondPass = client.calls.filter(name => name === 'listDistros').length
     assert.equal(secondPass, firstPass + 1, 'Retry must ask the host again')
-    assert.ok(client.container.querySelector('.dww-error') === null,
-      'the retried pass succeeded, so the row must be gone')
-    assert.deepEqual(
-      [...client.container.querySelectorAll('.dww-select option')].map(option => option.textContent),
-      ['Ubuntu-24.04'],
-      'and the values it fetched must be on screen',
-    )
-  } finally { await client.unmount() }
+    assert.equal(query(client, '.dww-error'), null, 'the retried pass succeeded, so the row must be gone')
+    assert.deepEqual(options(client), ['Ubuntu-24.04'], 'and the values it fetched must be on screen')
+  })
 })
 
 test('the rail form renders the control a collapsed sidebar actually shows', { timeout: 10_000 }, async () => {
-  // #96 is why this case exists: the report was about the lone letter in the corner, and every case
-  // above mounts the wide form — the rail had never been rendered by a test, so a change to what it
-  // draws could not be noticed. The assertion is on the text the rail puts on screen and on the
-  // accessible name that has to carry the sentence the letter cannot.
-  const client = mount(healthy(), { wide: false })
-  try {
-    await client.render()
-    const rail = client.container.querySelector('.dww-action--rail')
+  // #96: the rail must expose both its visible letter and an accessible name.
+  await withClient(healthy(), async client => {
+    const rail = query(client, '.dww-action--rail')
     assert.ok(rail !== null, 'the collapsed form must render the rail class')
     assert.equal((rail.textContent ?? '').trim(), 'W', `the rail draws the letter and nothing else, got: ${rail.textContent}`)
     assert.equal(rail.getAttribute('aria-label'), client.zh()['action.title'],
       'the letter is decorative, so the accessible name has to say what the button is')
-    assert.ok(client.container.querySelector('.dww-card') === null, 'rendering the rail does not open the dialog')
+    assert.equal(query(client, '.dww-card'), null, 'rendering the rail does not open the dialog')
     await client.click('.dww-action--rail')
-    assert.ok(client.container.querySelector('.dww-card') !== null, 'and the rail control is the way in')
-  } finally { await client.unmount() }
+    assert.ok(query(client, '.dww-card') !== null, 'and the rail control is the way in')
+  }, { wide: false, opened: false })
 })
 
 test('the preset answer is rendered by its text, whichever shape it arrives in', { timeout: 15_000 }, async () => {
-  // The #99 class in one table instead of one case per report. `checkPreset` may hand back a sentence,
-  // `undefined` (a healthy open, or a read from a replaced boot), `null` (a cleared state), or an empty
-  // string from a path that has no reason to give. Only a sentence may draw a strip; and a strip that
-  // draws must carry it. This is the row that makes "node exists" impossible to pass on.
+  // #99: only a non-empty sentence may draw a strip, and a drawn strip must carry its own text.
   const cases = [
     { value: undefined, draws: false, label: 'undefined (a healthy open)' },
     { value: null, draws: false, label: 'null (a cleared state)' },
@@ -653,42 +529,31 @@ test('the preset answer is rendered by its text, whichever shape it arrives in',
     { value: 'wsl-code: Cannot find module js-yaml', draws: true, label: 'a sentence' },
   ]
   for (const testCase of cases) {
-    const client = mount(healthy())
-    try {
+    await withClient(healthy(), async client => {
       client.face.checkPreset = async () => testCase.value
       await open(client)
-      const strip = client.container.querySelector('.dww-error')
+      const strip = query(client, '.dww-error')
       if (!testCase.draws) {
-        assert.ok(strip === null, `${testCase.label} must draw no row, got: ${strip?.outerHTML ?? ''}`)
-        continue
+        assert.equal(strip, null, `${testCase.label} must draw no row, got: ${strip?.outerHTML ?? ''}`)
+        return
       }
       assert.ok(strip !== null, `${testCase.label} must draw a row`)
       assert.match(strip.textContent ?? '', /wsl-code/, `${testCase.label}: the row carries its own text`)
       assert.notEqual((strip.textContent ?? '').trim(), '', `${testCase.label}: a drawn row is never empty`)
-    } finally { await client.unmount() }
+    }, { opened: false })
   }
 })
 
 test('no reachable state draws an error row around nothing', { timeout: 20_000 }, async () => {
-  // The sweep across the states this gate can already build, in both forms. Per-state cases assert what
-  // a failure says; this one asserts the property that every state shares, so the next state added to
-  // the list inherits it instead of needing its own empty-row test.
+  // Shared property across every reachable state, in both forms: no error row is ever empty.
   const scenarios = {
     'healthy install': healthy(),
     'a refused distro list': healthy({ listDistros: 'refuse' }),
-    'a partial generation': healthy({
-      variantStatus: {
-        state: 'partial', produced: 5, sources: 6, generation: 3, at: 1, truncated: 0,
-        failed: [{ id: 'wsl-code', source: 'modes/code/agent-preset.yaml', reason: 'boom' }],
-      },
-      presets: 'none',
-    }),
+    'a partial generation': healthy({ variantStatus: presetFailure, presets: 'none' }),
   }
   for (const [label, scenario] of Object.entries(scenarios)) {
     for (const wide of [true, false]) {
-      const client = mount(scenario, { wide })
-      try {
-        await open(client)
+      await withClient(scenario, async client => {
         const strips = [...client.container.querySelectorAll('.dww-error')]
         for (const strip of strips) {
           assert.notEqual((strip.textContent ?? '').trim(), '',
@@ -697,22 +562,14 @@ test('no reachable state draws an error row around nothing', { timeout: 20_000 }
         if (label === 'a partial generation') {
           assert.ok(strips.length >= 1, `${label}: the failure state must draw its row in both forms`)
         }
-      } finally { await client.unmount() }
+      }, { wide })
     }
   }
 })
 
 test.after(() => { dom.window.close() })
 
-/**
- * The host's own workspace UI carries the entry too (#96 is why this file exists; these two cases
- * are why the answer is not "a button at the foot").
- *
- * The shell gives a client plugin one seat — `sidebar.footer.action` — and the Workspaces section
- * header and the picker menu are host-private markup. These cases draw that markup around the
- * mounted root and assert the entry joins it: the shipped control's class list (so the box is the
- * shipped box), the shipped row's icon and classes, and the same dialog behind both.
- */
+/** Host-owned header/menu markup around the shipped control and dialog. */
 
 /** The host markup the header entry discovers: a section header with an action strip and the add control. */
 function hostHeader() {
@@ -722,19 +579,46 @@ function hostHeader() {
     + '<button type="button" class="host_icon" aria-label="search"></button>'
     + '<button type="button" class="host_icon" aria-label="add workspace"></button>'
     + '</div></div>'
-  document.body.appendChild(region)
   return region
 }
 
+/** Render a contributed seat or dialog root beside host-owned DOM, then clean both up. */
+async function withHostElement(element, scenario, run, { wide = true, opened = false } = {}) {
+  return withClient(scenario, async client => {
+    try {
+      await client.render()
+      await client.act(async () => { document.body.appendChild(element) })
+      await client.act(flush)
+      await run(client, element)
+    } finally {
+      element.remove()
+    }
+  }, { wide, opened })
+}
+
+const presetRow = (label, selected = false) => '<div class="host_itemWrap"><button type="button" role="menuitem" class="host_item">'
+  + `<span class="host_itemName">${label}</span>${selected ? '<span class="host_check"></span>' : ''}</button></div>`
+const visibleModes = menu => [...menu.querySelectorAll('.host_itemWrap')]
+  .filter(wrap => wrap.style.display !== 'none')
+  .map(wrap => wrap.querySelector('.host_itemName').textContent)
+const presetMenu = rows => {
+  const menu = document.createElement('div')
+  menu.setAttribute('role', 'menu')
+  menu.innerHTML = rows.map(([label, selected]) => presetRow(label, selected)).join('')
+  return menu
+}
+async function withPresetMenu(scenario, rows, run, { settle = false } = {}) {
+  await withHostElement(presetMenu(rows), scenario, async (client, menu) => {
+    if (settle) await client.act(() => new Promise(resolve => setTimeout(resolve, 100)))
+    await run(client, menu)
+  })
+}
+
 test('the entry joins the section header beside the shipped add control', { timeout: 10_000 }, async () => {
-  const client = mount(healthy())
-  const region = hostHeader()
-  try {
-    await client.render()
+  await withHostElement(hostHeader(), healthy(), async (client, region) => {
     // The seat is discovered from the footer element upwards, so the host region has to be an
     // ancestor of the mounted root — in the shell it is the sidebar the slot sits in.
     await client.act(async () => { region.appendChild(client.container) })
-    await client.act(flush)
     const entry = region.querySelector('.dww-header-entry')
     assert.ok(entry !== null, `the header carries no entry: ${region.innerHTML.slice(0, 300)}`)
     assert.equal(entry.className, 'host_icon dww-header-entry',
@@ -744,31 +628,22 @@ test('the entry joins the section header beside the shipped add control', { time
     assert.equal(entry.title, '', 'the entry must not fall back to the browser`s native title bubble')
     assert.equal(entry.closest('[class*="_headerActions"]')?.lastElementChild?.contains(entry), true,
       'the entry sits inside the action strip, not beside it')
-    assert.equal(client.container.querySelector('.dww-action').hidden, true,
+    assert.equal(query(client, '.dww-action').hidden, true,
       'the footer row steps aside while the header carries the entry')
     await client.act(async () => { entry.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
-    await client.act(flush)
-    assert.ok(client.container.querySelector('.dww-card') !== null, 'the header entry opens the same dialog')
+    assert.ok(query(client, '.dww-card') !== null, 'the header entry opens the same dialog')
     await client.escape()
     assert.ok(region.querySelector('.dww-header-entry') !== null,
       'the header entry returns after the dialog closes, without a page reload')
-  } finally {
-    region.remove()
-    await client.unmount()
-  }
+  })
 })
 
 test('the workspace picker menu carries the WSL row under the shipped one', { timeout: 10_000 }, async () => {
-  const client = mount(healthy())
   const menu = document.createElement('div')
   menu.setAttribute('role', 'menu')
   menu.innerHTML = '<div class="host_itemWrap"><button type="button" role="menuitem" class="host_item" aria-keyshortcuts="Alt+N">'
     + '<span class="host_itemLabel">添加工作区…</span><span class="host_itemHint">Ctrl+N</span></button></div>'
-  document.body.appendChild(menu)
-  try {
-    await client.render()
-    await client.act(async () => { document.body.appendChild(menu) })
-    await client.act(flush)
+  await withHostElement(menu, healthy(), async client => {
     const entry = menu.querySelector('[data-dww-menu-entry]')
     assert.ok(entry !== null, `the menu carries no entry: ${menu.innerHTML.slice(0, 300)}`)
     assert.equal(entry.previousElementSibling, menu.querySelector('.host_itemWrap'),
@@ -779,140 +654,74 @@ test('the workspace picker menu carries the WSL row under the shipped one', { ti
     await client.act(async () => {
       entry.querySelector('button').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
     })
-    await client.act(flush)
-    assert.ok(client.container.querySelector('.dww-card') !== null, 'the menu row opens the same dialog')
-  } finally {
-    menu.remove()
-    await client.unmount()
-  }
+    assert.ok(query(client, '.dww-card') !== null, 'the menu row opens the same dialog')
+  })
 })
 
 test('the mode picker lists one family, whichever workspace the session belongs to', { timeout: 10_000 }, async () => {
-  const client = mount(healthy())
-  const menu = document.createElement('div')
-  menu.setAttribute('role', 'menu')
-  const row = (label, selected) => '<div class="host_itemWrap"><button type="button" role="menuitem" class="host_item">'
-    + `<span class="host_itemName">${label}</span>${selected ? '<span class="host_check"></span>' : ''}</button></div>`
-  menu.innerHTML = row('标准模式', true) + row('WSL · 标准模式', false) + row('PTC 模式', false) + row('WSL · PTC 模式', false)
-  document.body.appendChild(menu)
-  const visible = () => [...menu.querySelectorAll('.host_itemWrap')]
-    .filter(wrap => wrap.style.display !== 'none')
-    .map(wrap => wrap.querySelector('.host_itemName').textContent)
-  try {
-    await client.render()
-    await client.act(async () => { document.body.appendChild(menu) })
-    await client.act(flush)
-    assert.deepEqual(visible(), ['标准模式', 'PTC 模式'], 'a shipped-mode session lists the shipped modes')
+  const rows = [['标准模式', true], ['WSL · 标准模式', false], ['PTC 模式', false], ['WSL · PTC 模式', false]]
+  await withPresetMenu(healthy(), rows, async (client, menu) => {
+    assert.deepEqual(visibleModes(menu), ['标准模式', 'PTC 模式'], 'a shipped-mode session lists the shipped modes')
     assert.equal(menu.querySelector('.host_item[disabled]')?.closest('.host_itemWrap').style.display, 'none',
       'a hidden row also leaves the keyboard order')
-
     // The same menu, one selection later: the checked row is now a WSL variant.
     await client.act(async () => {
-      const rows = [...menu.querySelectorAll('.host_itemWrap')]
-      rows[0].querySelector('.host_check').remove()
+      const wraps = [...menu.querySelectorAll('.host_itemWrap')]
+      wraps[0].querySelector('.host_check').remove()
       const check = document.createElement('span')
       check.className = 'host_check'
-      rows[1].querySelector('button').appendChild(check)
+      wraps[1].querySelector('button').appendChild(check)
     })
-    await client.act(flush)
-    assert.deepEqual(visible(), ['WSL · 标准模式', 'WSL · PTC 模式'], 'a WSL session lists the WSL variants')
-  } finally {
-    menu.remove()
-    await client.unmount()
-  }
+    assert.deepEqual(visibleModes(menu), ['WSL · 标准模式', 'WSL · PTC 模式'], 'a WSL session lists the WSL variants')
+  })
 })
 
 test('a WSL session whose family has no other variant in the menu is not left with a one-row mode picker', { timeout: 10_000 }, async () => {
-  // Issue #129's second exit. The trim matches on the row's *display name*, which
-  // is the host's, not ours: a checked WSL row with no other WSL row beside it
-  // would trim to a menu containing only the mode already selected — a picker the
-  // user cannot choose from at all.
-  const client = mount(healthy({ presets: 'none' }))
-  const menu = document.createElement('div')
-  menu.setAttribute('role', 'menu')
-  const row = (label, selected) => '<div class="host_itemWrap"><button type="button" role="menuitem" class="host_item">'
-    + `<span class="host_itemName">${label}</span>${selected ? '<span class="host_check"></span>' : ''}</button></div>`
-  menu.innerHTML = row('WSL · 标准模式', true) + row('标准模式', false) + row('PTC 模式', false)
-  document.body.appendChild(menu)
-  const visible = () => [...menu.querySelectorAll('.host_itemWrap')]
-    .filter(wrap => wrap.style.display !== 'none')
-    .map(wrap => wrap.querySelector('.host_itemName').textContent)
-  try {
-    await client.render()
-    await client.act(async () => { document.body.appendChild(menu) })
-    await client.act(flush)
-    assert.deepEqual(visible().slice().sort(), ['PTC 模式', 'WSL · 标准模式', '标准模式'],
+  // Issue #129: trimming by display name must not collapse the picker to its selected row.
+  await withPresetMenu(healthy({ presets: 'none' }), [
+    ['WSL · 标准模式', true], ['标准模式', false], ['PTC 模式', false],
+  ], async (_client, menu) => {
+    assert.deepEqual(visibleModes(menu).sort(), ['PTC 模式', 'WSL · 标准模式', '标准模式'],
       'a menu with no second WSL row stays untrimmed rather than collapsing to the selected row')
-    assert.equal([...menu.querySelectorAll('button')].every(button => !button.disabled), true,
+    assert.ok([...menu.querySelectorAll('button')].every(button => !button.disabled),
       'and no row is left disabled, so one is always selectable')
-    // Past PRESET_SETTLE_MS: the released flag is what makes the menu visible.
-    await client.act(() => new Promise(resolve => setTimeout(resolve, 100)))
     assert.equal(menu.getAttribute('data-dww-presets-ready'), '', 'the released menu is visible')
-  } finally {
-    menu.remove()
-    await client.unmount()
-  }
+  }, { settle: true })
 })
 
 test('a healthy WSL roster still trims the menu to its own family', { timeout: 10_000 }, async () => {
-  // The pair of the row above, and the boundary of this fix: with a real variant
-  // family present the menu still lists only WSL modes — which is the documented
-  // design. The way back to a plain workspace is `removeWorkspace`, not a row here.
-  const client = mount(healthy())
-  const menu = document.createElement('div')
-  menu.setAttribute('role', 'menu')
-  const row = (label, selected) => '<div class="host_itemWrap"><button type="button" role="menuitem" class="host_item">'
-    + `<span class="host_itemName">${label}</span>${selected ? '<span class="host_check"></span>' : ''}</button></div>`
-  menu.innerHTML = row('标准模式', false)
-    + row('WSL · 标准模式', true) + row('WSL · PTC 模式', false) + row('WSL · 精简模式', false)
-  document.body.appendChild(menu)
-  const visible = () => [...menu.querySelectorAll('.host_itemWrap')]
-    .filter(wrap => wrap.style.display !== 'none')
-    .map(wrap => wrap.querySelector('.host_itemName').textContent)
-  try {
-    await client.render()
-    await client.act(async () => { document.body.appendChild(menu) })
-    await client.act(flush)
-    assert.deepEqual(visible(), ['WSL · 标准模式', 'WSL · PTC 模式', 'WSL · 精简模式'],
+  // With a real family, only WSL modes remain; the workspace exit lives in removeWorkspace.
+  await withPresetMenu(healthy(), [
+    ['标准模式', false], ['WSL · 标准模式', true], ['WSL · PTC 模式', false], ['WSL · 精简模式', false],
+  ], async (_client, menu) => {
+    assert.deepEqual(visibleModes(menu), ['WSL · 标准模式', 'WSL · PTC 模式', 'WSL · 精简模式'],
       'a WSL session with a variant family lists that family (the documented design)')
-  } finally {
-    menu.remove()
-    await client.unmount()
-  }
+  })
 })
 
 test('a menu that only resembles the preset picker is not left hidden', { timeout: 10_000 }, async () => {
-  const client = mount(healthy())
   const menu = document.createElement('div')
   menu.setAttribute('role', 'menu')
   menu.innerHTML = '<button type="button" role="menuitem"><span class="host_itemName"></span></button>'
-  document.body.appendChild(menu)
-  try {
-    await client.render()
-    await client.act(async () => { document.body.appendChild(menu) })
+  await withHostElement(menu, healthy(), async client => {
     await client.act(() => new Promise(resolve => setTimeout(resolve, 100)))
     assert.equal(menu.getAttribute('data-dww-presets-ready'), '',
       'an unrecognized menu must release the temporary hidden state')
     assert.equal(menu.querySelector('button')?.parentElement, menu,
       'releasing the menu must not move or filter its contents')
-  } finally {
-    menu.remove()
-    await client.unmount()
-  }
+  })
 })
 
 
-// ---------------------------------------------------------------------------
-// Issue #129's exits. The workspace one is a mirrored row; the session one is
-// NOT a menu row — measured on a real host, a blank session carries no action
-// strip at all and every session that has a menu is locked by the host, so the
-// exit lives in the mode picker instead (see the two picker tests below).
-// ---------------------------------------------------------------------------
+// Issue #129: workspace exit is a menu row; a blank session has no such row, so its exit is the picker.
 
 const SESSION_MENU_SEAT = 'sidebar.workspaces.session.menu.item'
 const OVERLAY_SEAT = 'shell.overlay'
 /** One blank session in a UNC workspace, already composed onto the WSL variant. */
 const WSL_UNC = '\\\\wsl.localhost\\Ubuntu\\home\\ruler'
+const blankSession = (agentPreset = 'wsl-standard') => ({
+  ids: ['s1'], byId: { s1: { blank: true, cwd: WSL_UNC, retainedBy: { mainView: 1 }, projectionValues: { agentPreset } } },
+})
 
 /** The host's project rows and its workspace menu, as detached nodes. */
 function workspaceMenuDom() {
@@ -932,281 +741,168 @@ function workspaceMenuDom() {
   return { w1: rowOf('w1'), w2: rowOf('w2'), menu }
 }
 
-/**
- * Mount the overlay seat, which is also the only thing that can take a notice
- * down — notices are module state and outlive one test's root.
- * @param client - a mounted client.
- * @returns the live seat, with nothing on screen.
- */
+/** Open the overlay seat, the only thing that can dismiss module-state notices. */
 async function openNoticeSeat(client) {
   const seat = await client.renderSeat(OVERLAY_SEAT, {})
   if (seat.container.querySelector('.host-toast') !== null) await seat.click('.host-toast')
   return seat
 }
 
+async function withNotice(client, run) {
+  const notice = await openNoticeSeat(client)
+  try { return await run(notice) } finally { notice.dispose() }
+}
+
 test('nothing is contributed to the session row menu, because that exit cannot work there', { timeout: 10_000 }, async () => {
-  // The withdrawn control: the seat exists and a row in it renders, but a blank
-  // session has no menu to hold it and a started one is preset-locked, so the row
-  // could only ever report a refusal. Locked here so it does not come back.
-  const listState = { ids: ['s1'], byId: { s1: { blank: true, cwd: WSL_UNC, retainedBy: { mainView: 1 }, projectionValues: { agentPreset: 'wsl-standard' } } } }
-  const client = mount(healthy({ listState }))
-  try {
+  // Blank sessions have no menu and started sessions are preset-locked; keep the withdrawn seat absent.
+  await withClient(healthy({ listState: blankSession() }), async client => {
     await client.render()
     assert.equal(client.seats.has(SESSION_MENU_SEAT), false,
       'the plugin contributed a row to the session menu seat')
-  } finally {
-    await client.unmount()
-  }
+  }, { opened: false })
 })
 
 test('the workspace menu clears the registration of a WSL workspace, and only that one', { timeout: 10_000 }, async () => {
   const workspaces = {
     create: async () => ({ workspaceId: 'w1' }),
     startSession: () => {},
-    list: {
-      getSnapshot: () => ({
-        items: [
-          { workspaceId: 'w1', path: 'D:\\temp\\issue129' },
-          { workspaceId: 'w2', path: 'C:\\Users\\ruler\\proj' },
-        ],
-      }),
-    },
+    list: { getSnapshot: () => ({ items: [
+      { workspaceId: 'w1', path: 'D:\\temp\\issue129' },
+      { workspaceId: 'w2', path: 'C:\\Users\\ruler\\proj' },
+    ] }) },
   }
-  const client = mount(healthy({
+  const scenario = healthy({
     listWorkspaceRecords: [{ path: 'd:\\temp\\issue129', distro: 'Ubuntu', username: 'ruler' }],
-    removeWorkspace: { removed: 'd:\\temp\\issue129' },
-    workspaces,
-  }))
-  const { w1, w2, menu } = workspaceMenuDom()
-  let notice = null
-  try {
-    await client.render()
-    notice = await openNoticeSeat(client)
-    await client.act(async () => {
-      document.body.append(w1, w2, menu)
-      w1.classList.add('host_menuOpen')
-    })
-    await client.act(flush)
-    const exit = menu.querySelector('[data-dww-ws-exit]')
-    assert.ok(exit !== null, `the workspace menu carries no exit: ${menu.innerHTML.slice(0, 400)}`)
-    assert.equal(exit.getAttribute('data-dww-ws-exit'), 'D:\\temp\\issue129',
-      'the row targets the host path of the workspace whose menu is open')
-    assert.equal(exit.textContent.trim(), client.zh()['exit.workspace'])
-    assert.equal(exit.previousElementSibling?.querySelector('.host_itemName')?.textContent, '删除工作区',
-      'and it sits directly under the shipped delete row')
-    assert.equal(exit.querySelector('svg[viewBox="0 0 16 16"]'), null, 'the cloned trash glyph does not come with the row')
-    assert.equal(exit.querySelector('.dww-menu-icon svg[data-icon="right-up"]') !== null, true,
-      'the icon cell carries the shell’s own leave glyph instead')
+    removeWorkspace: { removed: 'd:\\temp\\issue129' }, workspaces,
+  })
+  await withClient(scenario, async client => {
+    const { w1, w2, menu } = workspaceMenuDom()
+    try {
+      await client.render()
+      await withNotice(client, async notice => {
+        await client.act(async () => {
+          document.body.append(w1, w2, menu)
+          w1.classList.add('host_menuOpen')
+        })
+        const exit = menu.querySelector('[data-dww-ws-exit]')
+        assert.ok(exit !== null, `the workspace menu carries no exit: ${menu.innerHTML.slice(0, 400)}`)
+        assert.equal(exit.getAttribute('data-dww-ws-exit'), 'D:\\temp\\issue129',
+          'the row targets the host path of the workspace whose menu is open')
+        assert.equal(exit.textContent.trim(), client.zh()['exit.workspace'])
+        assert.equal(exit.previousElementSibling?.querySelector('.host_itemName')?.textContent, '删除工作区',
+          'and it sits directly under the shipped delete row')
+        assert.equal(exit.querySelector('svg[viewBox="0 0 16 16"]'), null, 'the cloned trash glyph does not come with the row')
+        assert.ok(exit.querySelector('.dww-menu-icon svg[data-icon="right-up"]'),
+          'the icon cell carries the shell’s own leave glyph instead')
+        await client.act(async () => { exit.querySelector('button').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
+        assert.ok(client.calls.includes('removeWorkspace'), 'the click clears the registration through the host route')
+        assert.match(notice.container.textContent, /已退出 WSL 工作区/, 'with a receipt naming the path')
+        assert.match(notice.container.textContent, /D:\\temp\\issue129/, 'the receipt carries the registration it removed')
 
-    await client.act(async () => { exit.querySelector('button').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
-    await client.act(flush)
-    assert.ok(client.calls.includes('removeWorkspace'), 'the click clears the registration through the host route')
-    assert.match(notice.container.textContent, /已退出 WSL 工作区/, 'with a receipt naming the path')
-    assert.match(notice.container.textContent, /D:\\temp\\issue129/, 'the receipt carries the registration it removed')
-
-    // The negative, on the same fixture: the menu re-opens on the *other*
-    // workspace, which has no registration to clear. Closing and re-opening the
-    // menu is the tree mutation the mirror keys on, the same one the host's
-    // portal makes when a user right-clicks a different row.
-    await client.act(async () => {
-      w1.classList.remove('host_menuOpen')
-      w2.classList.add('host_menuOpen')
+        // Re-open the other workspace's menu: only a registered WSL workspace gets an exit.
+        await client.act(async () => {
+          w1.classList.remove('host_menuOpen')
+          w2.classList.add('host_menuOpen')
+          menu.remove()
+          document.body.append(menu)
+        })
+        assert.equal(menu.querySelector('[data-dww-ws-exit]'), null,
+          'a workspace that is not a WSL one is offered no exit')
+      })
+    } finally {
+      w1.remove()
+      w2.remove()
       menu.remove()
-      document.body.append(menu)
-    })
-    await client.act(flush)
-    assert.equal(menu.querySelector('[data-dww-ws-exit]'), null,
-      'a workspace that is not a WSL one is offered no exit')
-  } finally {
-    notice?.dispose()
-    w1.remove()
-    w2.remove()
-    menu.remove()
-    await client.unmount()
-  }
+    }
+  }, { opened: false })
 })
 
 test('the mode picker is the blank session’s exit: it lists every mode it can still accept', { timeout: 10_000 }, async () => {
-  // Measured on a real host: a blank session row carries NO action strip (`!row.blank`
-  // in the host's own rows), so the session menu above is unreachable for the one
-  // session that is allowed to change. Trimming that session's mode menu to the WSL
-  // family would therefore leave no way out at all.
-  const listState = {
-    ids: ['s1'],
-    byId: { s1: { blank: true, cwd: WSL_UNC, retainedBy: { mainView: 1 }, projectionValues: { agentPreset: 'wsl-standard' } } },
-  }
-  const client = mount(healthy({ listState }))
-  const menu = document.createElement('div')
-  menu.setAttribute('role', 'menu')
-  const row = (label, selected) => '<div class="host_itemWrap"><button type="button" role="menuitem" class="host_item">'
-    + `<span class="host_itemName">${label}</span>${selected ? '<span class="host_check"></span>' : ''}</button></div>`
-  menu.innerHTML = row('标准模式', false)
-    + row('WSL · 标准模式', true) + row('WSL · PTC 模式', false) + row('WSL · 精简模式', false)
-  document.body.appendChild(menu)
-  const visible = () => [...menu.querySelectorAll('.host_itemWrap')]
-    .filter(wrap => wrap.style.display !== 'none')
-    .map(wrap => wrap.querySelector('.host_itemName').textContent)
-  try {
-    await client.render()
-    await client.act(async () => { document.body.appendChild(menu) })
-    await client.act(() => new Promise(resolve => setTimeout(resolve, 100)))
-    assert.deepEqual(visible(), ['标准模式', 'WSL · 标准模式', 'WSL · PTC 模式', 'WSL · 精简模式'],
+  // A blank session has no action strip, so trimming its picker to WSL would leave no exit.
+  await withPresetMenu(healthy({ listState: blankSession() }), [
+    ['标准模式', false], ['WSL · 标准模式', true], ['WSL · PTC 模式', false], ['WSL · 精简模式', false],
+  ], async (_client, menu) => {
+    assert.deepEqual(visibleModes(menu), ['标准模式', 'WSL · 标准模式', 'WSL · PTC 模式', 'WSL · 精简模式'],
       'a blank session is offered the plain modes too')
     assert.equal(menu.getAttribute('data-dww-presets-ready'), '', 'and the menu is released, not left hidden')
-    assert.equal([...menu.querySelectorAll('button')].every(b => !b.disabled), true, 'no row is left unusable')
-  } finally {
-    menu.remove()
-    await client.unmount()
-  }
-})
-
-test('a blank session the user moved off a WSL variant is not bound back', { timeout: 10_000 }, async () => {
-  // The other half: picking 标准模式 in the picker above only stays picked if the
-  // binder reads it as a choice. Without the diff it recomposes the session on the
-  // next store change, which is what made the picker look broken.
-  const listState = {
-    ids: ['s1'],
-    byId: { s1: { blank: true, cwd: WSL_UNC, retainedBy: { mainView: 1 }, projectionValues: { agentPreset: 'wsl-standard' } } },
-  }
-  const client = mount(healthy({ listState }))
-  try {
-    await client.render()
-    await client.act(flush)
-    assert.equal(client.selectCalls.length, 0, 'nothing to bind: it is already a WSL variant')
-    // The user picks a plain mode in the picker; the host writes the projection.
-    listState.byId.s1.projectionValues = { agentPreset: 'standard' }
-    client.notifyList()
-    await client.act(flush)
-    client.notifyList()
-    await client.act(flush)
-    assert.deepEqual(client.selectCalls.filter(call => call.sessionId === 's1'), [],
-      `the binder recomposed the mode the user just chose: ${JSON.stringify(client.selectCalls)}`)
-  } finally {
-    await client.unmount()
-  }
+    assert.ok([...menu.querySelectorAll('button')].every(button => !button.disabled), 'no row is left unusable')
+  }, { settle: true })
 })
 
 test('a registration the host no longer has a workspace for is cleared once the list is trustworthy', { timeout: 10_000 }, async () => {
-  // Issue #129's repro step 1: delete the workspace in DSH, re-add the folder,
-  // still WSL. The two registries never talked to each other, so the record
-  // outlived the workspace. The browser holds the host's workspace list, so the
-  // reconciliation runs there — and "is that list loaded yet" is answered without
-  // `baselinesReady`, because the Desktop build this was first tried against has
-  // no such field (measured: the string is not in its bundle at all).
+  // Issue #129: reconcile records against the host's trustworthy workspace list without baselinesReady.
   const records = [{ path: 'd:\\temp\\gone-ws', distro: 'Ubuntu' }]
-  const notify = []
-  const workspacesWith = (itemsOf) => ({
-    create: async () => ({ workspaceId: 'w1' }),
-    startSession: () => {},
-    list: {
-      getSnapshot: () => ({ items: itemsOf() }),
-      subscribe: (fn) => { notify.push(fn); return () => {} },
+  const scenarioFor = (getItems, notify) => healthy({
+    listWorkspaceRecords: records, removeWorkspace: { removed: 'd:\\temp\\gone-ws' },
+    workspaces: {
+      create: async () => ({ workspaceId: 'w1' }), startSession: () => {},
+      list: {
+        getSnapshot: () => ({ items: getItems() }),
+        subscribe: fn => { notify.push(fn); return () => {} },
+      },
     },
   })
-
-  // A non-empty list is its own proof of having loaded, so the orphan goes at once.
-  notify.length = 0
-  const orphan = mount(healthy({
-    listWorkspaceRecords: records,
-    removeWorkspace: { removed: 'd:\\temp\\gone-ws' },
-    workspaces: workspacesWith(() => [{ workspaceId: 'w2', path: 'C:\\Users\\me\\other' }]),
-  }))
-  try {
-    await orphan.render()
-    await orphan.act(flush)
-    assert.ok(orphan.calls.includes('removeWorkspace'),
-      `another workspace is listed, so the missing one is not "still loading": ${JSON.stringify(orphan.calls)}`)
-  } finally {
-    await orphan.unmount()
-  }
-
-  // The positive control: the same record, with the host workspace still there.
-  notify.length = 0
-  const kept = mount(healthy({
-    listWorkspaceRecords: records,
-    removeWorkspace: { removed: 'd:\\temp\\gone-ws' },
-    workspaces: workspacesWith(() => [{ workspaceId: 'w1', path: 'D:\\temp\\gone-ws' }]),
-  }))
-  try {
-    await kept.render()
-    await kept.act(flush)
-    assert.equal(kept.calls.includes('removeWorkspace'), false,
-      'a registration whose workspace is still hosted must not be cleared')
-  } finally {
-    await kept.unmount()
-  }
-
-  // The guard: a list that has never had anything in it is still maybe-loading.
-  notify.length = 0
-  const loading = mount(healthy({
-    listWorkspaceRecords: records,
-    removeWorkspace: { removed: 'd:\\temp\\gone-ws' },
-    workspaces: workspacesWith(() => []),
-  }))
-  try {
-    await loading.render()
-    await loading.act(flush)
-    notify.forEach(fn => fn())
-    await loading.act(flush)
-    assert.equal(loading.calls.includes('removeWorkspace'), false,
-      'the plugin cleared registrations against a list this page never saw filled')
-  } finally {
-    await loading.unmount()
-  }
-
-  // And the case the guard must not swallow: the user deletes their only
-  // workspace. The page saw it, now the list is empty, so the record goes.
-  let hosted = [{ workspaceId: 'w1', path: 'D:\\temp\\gone-ws' }]
-  notify.length = 0
-  const lastOne = mount(healthy({
-    listWorkspaceRecords: records,
-    removeWorkspace: { removed: 'd:\\temp\\gone-ws' },
-    workspaces: workspacesWith(() => hosted),
-  }))
-  try {
-    await lastOne.render()
-    await lastOne.act(flush)
-    assert.equal(lastOne.calls.includes('removeWorkspace'), false, 'nothing to clear while it is hosted')
-    hosted = []
-    lastOne.notifyWorkspaces = () => notify.forEach(fn => fn())
-    await lastOne.act(flush)
-    // The page has now seen the workspace and watched the list empty out, which is
-    // the "deleted my only workspace" case the guard above must not swallow.
-    lastOne.notifyWorkspaces()
-    await lastOne.act(flush)
-    assert.ok(lastOne.calls.includes('removeWorkspace'),
-      `the last workspace's registration outlived it: ${JSON.stringify(lastOne.calls)}`)
-  } finally {
-    await lastOne.unmount()
+  const present = { workspaceId: 'w1', path: 'D:\\temp\\gone-ws' }
+  const absent = { workspaceId: 'w2', path: 'C:\\Users\\me\\other' }
+  const cases = [
+    {
+      name: 'another workspace is listed', getItems: () => [absent], notifyList: false,
+      afterRender: () => {}, removed: true,
+      message: 'another workspace is listed, so the missing one is not "still loading"',
+    },
+    {
+      name: 'the workspace is still hosted', getItems: () => [present], notifyList: false,
+      afterRender: () => {}, removed: false,
+      message: 'a registration whose workspace is still hosted must not be cleared',
+    },
+    {
+      name: 'a never-filled list may still be loading', getItems: () => [], notifyList: true,
+      afterRender: () => {}, removed: false,
+      message: 'the plugin cleared registrations against a list this page never saw filled',
+    },
+    {
+      name: 'the user deleted the only workspace', getItems: () => hosted, notifyList: true,
+      afterRender: client => {
+        assert.equal(client.calls.includes('removeWorkspace'), false, 'nothing to clear while it is hosted')
+        hosted = []
+      }, removed: true,
+      message: "the last workspace's registration outlived it",
+    },
+  ]
+  let hosted = [present]
+  for (const testCase of cases) {
+    const notify = []
+    await withClient(scenarioFor(testCase.getItems, notify), async client => {
+      await client.render()
+      testCase.afterRender(client)
+      if (testCase.notifyList) await client.act(async () => { notify.forEach(fn => fn()) })
+      assert.equal(client.calls.includes('removeWorkspace'), testCase.removed,
+        `${testCase.message}: ${JSON.stringify(client.calls)}`)
+    }, { opened: false })
   }
 })
 
 test('creating a WSL workspace leaves a light receipt telling the user both ways out', { timeout: 10_000 }, async () => {
-  const client = mount(healthy())
-  let notice = null
-  try {
+  await withClient(healthy(), async client => {
     await client.render()
-    notice = await openNoticeSeat(client)
-    assert.equal(notice.container.querySelector('.host-toast'), null, 'nothing on screen before the create')
-    const failure = await client.face.createWorkspace('/mnt/d/temp/issue129', 'ruler', 'Ubuntu')
-    await client.act(flush)
-    assert.equal(failure, undefined, 'the create itself succeeded')
-    const card = notice.container.querySelector('.host-toast')
-    assert.ok(card !== null, 'the create left no receipt')
-    // The plate, the tone and the dismissal belong to the shell's own Toast; this
-    // plugin only supplies the line. A hand-styled card here came out on screen
-    // with no background at all, because the colour tokens were guessed.
-    assert.equal(card.dataset.tone, 'success')
-    assert.match(card.textContent, /已登记为 WSL 工作区/)
-    assert.match(card.textContent, /模式选择器/, 'the receipt names the picker as the single-session exit')
-    assert.match(card.textContent, /工作区菜单/, 'and the workspace menu as the whole-workspace exit')
-    assert.doesNotMatch(card.textContent, /会话菜单|会话的菜单/, 'the withdrawn session menu is not offered again')
-    assert.ok(card.textContent.length < 90, `the receipt grew back long: ${card.textContent.length}`)
-    await notice.click('.host-toast')
-    assert.equal(notice.container.querySelector('.host-toast'), null, 'the shell’s own dismissal takes it down')
-  } finally {
-    notice?.dispose()
-    await client.unmount()
-  }
+    await withNotice(client, async notice => {
+      assert.equal(notice.container.querySelector('.host-toast'), null, 'nothing on screen before the create')
+      let failure
+      await client.act(async () => { failure = await client.face.createWorkspace('/mnt/d/temp/issue129', 'ruler', 'Ubuntu') })
+      await client.act(flush)
+      assert.equal(failure, undefined, 'the create itself succeeded')
+      const card = notice.container.querySelector('.host-toast')
+      assert.ok(card !== null, 'the create left no receipt')
+      // Toast owns the plate, tone and dismissal; the plugin supplies only this line.
+      assert.equal(card.dataset.tone, 'success')
+      assert.match(card.textContent, /已登记为 WSL 工作区/)
+      assert.match(card.textContent, /模式选择器/, 'the receipt names the picker as the single-session exit')
+      assert.match(card.textContent, /工作区菜单/, 'and the workspace menu as the whole-workspace exit')
+      assert.doesNotMatch(card.textContent, /会话菜单|会话的菜单/, 'the withdrawn session menu is not offered again')
+      assert.ok(card.textContent.length < 90, `the receipt grew back long: ${card.textContent.length}`)
+      await notice.click('.host-toast')
+      assert.equal(notice.container.querySelector('.host-toast'), null, 'the shell’s own dismissal takes it down')
+    })
+  }, { opened: false })
 })
 

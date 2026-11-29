@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { buildWslArgv, linuxTarget, resolveTarget } from '../../src/host/wsl-search.ts'
 import { registerWindowsWorkspace } from '../../src/shared/wsl-credentials.ts'
 
-function withHome (t) {
+test('search resolves UNC, registered drive and Linux targets, and refuses non-world cwds', t => {
   const home = mkdtempSync(join(tmpdir(), 'dsh-search-capability-'))
   const previous = process.env.DSH_HOME
   process.env.DSH_HOME = home
@@ -15,37 +15,28 @@ function withHome (t) {
     else process.env.DSH_HOME = previous
     rmSync(home, { recursive: true, force: true })
   })
-}
-
-test('a registered drive workspace resolves to its stored distribution and user', t => {
-  withHome(t)
-  const path = 'd:\\temp\\search-capability'
-  registerWindowsWorkspace(path, 'Ubuntu', 'ruler')
-  assert.deepEqual(resolveTarget(path, undefined), {
-    distro: 'Ubuntu',
-    linuxCwd: '/mnt/d/temp/search-capability',
-    username: 'ruler',
+  const drive = 'd:\\temp\\search-capability'
+  registerWindowsWorkspace(drive, 'Ubuntu', 'ruler')
+  assert.deepEqual(resolveTarget(drive, undefined), {
+    distro: 'Ubuntu', linuxCwd: '/mnt/d/temp/search-capability', username: 'ruler',
   })
-  assert.equal(resolveTarget(path, 'Debian')?.distro, 'Debian')
-})
-
-test('empty, relative and foreign workspaces have no WSL search target', t => {
-  withHome(t)
+  assert.equal(resolveTarget(drive, 'Debian')?.distro, 'Debian')
+  assert.deepEqual(resolveTarget('\\\\wsl.localhost\\Ubuntu\\home\\ruler', undefined), {
+    distro: 'Ubuntu', linuxCwd: '/home/ruler',
+  })
+  assert.deepEqual(resolveTarget('/home/ruler', 'Debian'), { distro: 'Debian', linuxCwd: '/home/ruler' })
   for (const cwd of [undefined, '', 'relative/path', '\\\\server\\share\\folder']) {
     assert.equal(resolveTarget(cwd, undefined), undefined)
   }
+  assert.equal(linuxTarget('D:\\Temp\\search-capability'), '/mnt/d/Temp/search-capability')
+  assert.equal(linuxTarget('\\\\wsl.localhost\\Ubuntu\\home\\ruler'), '/home/ruler')
+  assert.equal(linuxTarget('relative/path'), 'relative/path')
+  assert.equal(linuxTarget(undefined), '')
 })
 
-test('search targets and argv keep model values out of the shell source', t => {
-  withHome(t)
-  registerWindowsWorkspace('d:\\temp\\search-capability', 'Ubuntu', undefined)
-  const target = resolveTarget('d:\\temp\\search-capability', undefined)
-  assert.ok(target)
-  const argv = buildWslArgv(target, 'fixed-script', ['value with spaces', "$(whoami)", '--flag'])
-  assert.equal(argv[0], '-d')
-  assert.equal(argv[1], 'Ubuntu')
-  const scriptAt = argv.indexOf('fixed-script')
-  assert.equal(argv[scriptAt + 2], 'value with spaces')
-  assert.equal(argv.at(-1), '--flag')
-  assert.equal(linuxTarget('D:\\Temp\\search-capability'), '/mnt/d/Temp/search-capability')
+test('search argv keeps every model value after the fixed script as one element', () => {
+  const values = ['value with spaces', '$(whoami)', '--flag', '']
+  assert.deepEqual(buildWslArgv({ distro: 'Ubuntu', linuxCwd: '/ws' }, 'fixed-script', values), [
+    '-d', 'Ubuntu', '--cd', '/ws', '-e', 'bash', '-c', 'fixed-script', 'dsh', ...values,
+  ])
 })

@@ -141,7 +141,6 @@ export async function runThreeArms ({ scenario, driverFactory, argv = process.ar
       ...(result.error !== undefined ? { error: result.error } : {}),
       ...(typeof result.stderr === 'string' ? { stderr: result.stderr } : {}),
       ...(typeof result.stderrBase64 === 'string' ? { stderrBase64: result.stderrBase64 } : {}),
-      ...(result.branches !== undefined ? { branches: result.branches } : {}),
     })
     rows.push(row)
     onArm?.(row)
@@ -184,7 +183,7 @@ export function parseRunnerArgs (argv) {
       throw new TypeError(`unknown runner argument: ${value}`)
     }
   }
-  if (!['neutral-boundary', 'forge-branches'].includes(scenario)) throw new TypeError(`unknown scenario: ${scenario}`)
+  if (scenario !== 'neutral-boundary') throw new TypeError(`unknown scenario: ${scenario}`)
   if (!['in-process', 'backroom'].includes(driver)) throw new TypeError(`unknown driver: ${driver}`)
   return { scenario, driver }
 }
@@ -199,15 +198,14 @@ async function main () {
     process.exitCode = 2
     return
   }
-  const [{ InProcessDriver }, { BackroomDriver }, { createTelemetry }, { forgeBranchesScenario }, { neutralBoundaryScenario }] = await Promise.all([
+  const [{ InProcessDriver }, { BackroomDriver }, { createTelemetry }, { neutralBoundaryScenario }] = await Promise.all([
     import('./drivers/in-process.mjs'),
     import('./drivers/backroom.mjs'),
     import('./telemetry.mjs'),
-    import('./scenarios/forge-branches.mjs'),
     import('./scenarios/neutral-boundary.mjs'),
   ])
   const report = await runThreeArms({
-    scenario: options.scenario === 'forge-branches' ? forgeBranchesScenario() : neutralBoundaryScenario(),
+    scenario: neutralBoundaryScenario(),
     argv,
     driverFactory: ({ arm, argv: driverArgv, prepared }) => {
       const telemetry = createTelemetry({ arm, argv: driverArgv })

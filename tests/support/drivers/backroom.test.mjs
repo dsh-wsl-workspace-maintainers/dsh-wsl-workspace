@@ -79,26 +79,26 @@ test('BackroomDriver maps cancellation and timeout to the bridge signalMs wire f
   assert.equal(Object.hasOwn(requests[0].params, 'timeoutMs'), false)
 })
 
-test('BackroomDriver promotes bridge telemetry into the shared recorder', async () => {
+test('BackroomDriver promotes neutral workingDirectory telemetry into the shared recorder', async () => {
   const driver = new BackroomDriver({
     baseUrl: 'http://127.0.0.1:9999',
     key: 'test-key',
     fetch: async () => response({
       ok: true,
-      value: { results: [] },
+      value: 'D:/Temp',
       telemetry: {
-        sessionId: 's1', cwd: 'D:/Temp', provider: 'ForgePanelController', realm: 'root',
-        argv: ['forgePanel.branches', 's1'], exitCode: 0, sideEffects: [{ service: 'forgePanel', method: 'branches' }],
+        sessionId: 's1', cwd: 'D:/Temp', provider: 'host', realm: 'root',
+        argv: ['workingDirectory.get'], exitCode: 0, sideEffects: [{ service: 'workingDirectory', method: 'get' }],
         modelRequests: [],
       },
     }),
   })
-  await driver.callService({ sessionId: 's1', service: 'forgePanel', method: 'branches', args: [] })
+  await driver.callService({ sessionId: 's1', service: 'workingDirectory', method: 'get', args: [] })
   const record = driver.telemetry.snapshot().at(-1)
-  assert.equal(record.provider, 'ForgePanelController')
+  assert.equal(record.provider, 'host')
   assert.equal(record.realm, 'root')
-  assert.deepEqual(record.argv, ['forgePanel.branches', 's1'])
-  assert.deepEqual(record.sideEffects, [{ service: 'forgePanel', method: 'branches' }])
+  assert.deepEqual(record.argv, ['workingDirectory.get'])
+  assert.deepEqual(record.sideEffects, [{ service: 'workingDirectory', method: 'get' }])
   assert.deepEqual(record.modelRequests, [])
 })
 

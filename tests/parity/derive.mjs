@@ -1,18 +1,6 @@
 /**
- * The derivation kernel: reads facts out of the sources so a gate never has to state them twice.
- *
- * Why this exists rather than a table someone maintains. Every user-visible number this plugin
- * prints in its help panel is also a constant in `src/host`, and before this file the two were
- * kept in step by hand. They were in step when it was written and nothing kept them there: change
- * `MAX_VISITED_DIRECTORIES` and the panel keeps saying 4096, with every gate still green. That is
- * the shape `TESTING.md` calls out at its end — a budget is not coverage — because a number that
- * appears twice is a number that can disagree with itself.
- *
- * The rule that keeps this honest: **a derivation that cannot find its subject throws.** It never
- * returns `undefined` and it is never skipped, because a gate whose derivation quietly found
- * nothing reports the same green as a gate whose subject is genuinely absent. The wording is the
- * one `check-host-prompt-parity.mjs` uses for the same hazard — not comparing is not the same as
- * having found no drift.
+ * Source-derived facts shared by parity and tool-contract gates, so values are not maintained twice.
+ * A derivation that cannot find its subject throws: not comparing must never read as agreement.
  */
 
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
@@ -22,15 +10,7 @@ import { join } from 'node:path'
 /** The repository root, from this file's own location (`tests/parity/`). */
 export const repoRoot = join(import.meta.dirname, '..', '..')
 
-/** Read a repository-relative file as UTF-8. Throws if it is not there. */
-/**
- * Whether a derivation's subject exists on **this** baseline.
- *
- * A gate that reads a file another branch has not introduced yet cannot evaluate its claim, and the
- * two easy answers are both wrong: reporting failure accuses the code of a defect it does not have, and
- * reporting success is the false green this repository keeps removing. So the question is asked
- * explicitly and the answer is printed — "not applicable here" is a third state, beside red and green.
- */
+/** Subject presence is reported separately from red/green on baselines where a file is absent. */
 export function subjectExists(relative) {
   return existsSync(join(repoRoot, relative))
 }
@@ -45,26 +25,13 @@ export function read(relative) {
 }
 
 /**
- * A module-scope `const` from a source file, as a number or string.
- *
- * Deliberately a text read rather than an import. The constants this gate needs are not exported
- * (`src/host/wsl-skills.ts` keeps its seven as plain `const`), and exporting them to be read would
- * put a product-source change inside a test-only change. Reading the source text is what
- * `check-host-prompt-parity.mjs`, `test:rank` and `verify-lib-sync` already do in this repository.
- *
- * The cost of that choice is a tolerance for formatting: a constant written as a multi-line
- * expression is not matched. That is why a miss throws with the name and the file in it, instead of
- * resolving to nothing.
- *
- * @param {string} file repository-relative path, e.g. `src/host/wsl-skills.ts`
- * @param {string} name the constant's identifier
+ * Read a module-scope number/string constant without importing product modules. Unsupported or
+ * missing source shapes throw rather than silently skipping the claim.
+ * @param {string} file repository-relative path
+ * @param {string} name constant identifier
  */
 export function hostConst(file, name) {
-  // Blanked first, so a `/* const NAME = … */` left above the real declaration cannot be the answer.
-  // A line comment is already safe (the `const` would not start the line); a **block** comment is
-  // not, and it is the case that turns a changed constant into a green gate: the real value moves to
-  // 8192, the old 4096 survives in a comment above it, and a regex that does not know about comments
-  // keeps deriving 4096 and keeps agreeing with a panel that was never updated.
+  // Strip comments first so an old value in a block comment cannot mask the real declaration.
   const source = stripStringsAndComments(read(file))
   const pattern = new RegExp(`(?:^|\\n)(?:export )?const ${name}\\s*=\\s*([^\\n]+?)\\s*;?\\s*(?://[^\\n]*)?$`, 'm')
   const match = pattern.exec(source)
@@ -86,14 +53,7 @@ export function hostConst(file, name) {
     + 'constant would make the gate below vacuously true.')
 }
 
-/**
- * Evaluate an integer constant expression, or return `undefined` when the text is not one.
- *
- * A hand-written parser rather than `new Function`: the input is repository source, but turning
- * source text into executed code is exactly the habit this gate is supposed to be sceptical of,
- * and the grammar here is four operators over non-negative integers. `/` floors, matching the
- * integer arithmetic these constants are written in.
- */
+/** Parse non-negative integer arithmetic without executing source; `/` floors. */
 function evalIntegerLiteral(text) {
   const src = text.replaceAll('_', '')
   if (!/^[\d\s+\-*/()]+$/.test(src)) return undefined
@@ -144,13 +104,7 @@ function evalIntegerLiteral(text) {
   return Number.isInteger(value) && value >= 0 ? value : undefined
 }
 
-/**
- * The tool names this plugin registers.
- *
- * `export const TOOL_NAME` is a deliberate contract — it is the name the host's own tools use, so
- * only one may be mounted (`src/host/wsl-bash-tool.ts:35-36`) — plus the two search tools, which
- * register a literal `name:` field instead.
- */
+/** Registered tool names: exported `TOOL_NAME` constants plus grep/glob literal registrations. */
 export function registeredToolNames() {
   const names = new Set()
   for (const file of readdirSync(join(repoRoot, 'src', 'host'))) {
@@ -163,14 +117,8 @@ export function registeredToolNames() {
 }
 
 /**
- * Which shell the plugin mounts as the default `bash`, read from the contract in `src/index.ts`.
- *
- * The ternary is the fact: `DSH_WSL_PTY_SHELL === '1' ? 'pty' : 'session'` means the PTY tier is
- * opt-in. Two sentences in the help panel once described PTY as what provides `bash` — one of them
- * was corrected, and the point of deriving this is that the next rewrite does not have to remember.
- *
- * @returns {'session'|'pty'|undefined} `undefined` when the contract is not in the shape this
- *   gate knows how to read, which the caller must treat as a failure rather than as agreement.
+ * Default `bash` shell from `src/index.ts`; `undefined` means the caller must fail, not agree.
+ * @returns {'session'|'pty'|undefined}
  */
 export function sessionShellDefault() {
   const source = read(join('src', 'index.ts'))
@@ -198,19 +146,10 @@ export function panelLines(dict) {
 }
 
 /**
- * The body of an object literal in a source file, found by brace matching.
- *
- * A regex over indentation is not enough and this was measured, not assumed: `parameters: \{[\s\S]*?\n {6}\}`
- * against `src/host/wsl-bash-tool.ts` matched a **nested** object 245 characters long, while the
- * key being looked for sat 26 000 characters further on — so the check reported "the schema does not
- * declare it" about a schema that does, and a declared red was reported as already paid. That is
- * the failure mode this file exists to prevent, in the one place where it is hardest to notice.
- *
- * Braces inside strings and comments are skipped first, because a description here is prose and
- * prose contains braces.
- *
+ * Brace-match an object body so a nested schema fragment cannot stand in for the whole. Strings and
+ * comments are stripped first because descriptions can contain braces.
  * @param {string} file repository-relative path
- * @param {RegExp} key a pattern ending at the object's `{` (e.g. `/parameters:\s*\{/`)
+ * @param {RegExp} key pattern ending at the object's `{`
  * @returns {string} the object body, braces included
  */
 export function objectBody(file, key) {
@@ -233,19 +172,8 @@ export function objectBody(file, key) {
 }
 
 /**
- * Replace the contents of string literals and comments with spaces, keeping every offset and every
- * brace that is real code. Keeping the length means an index found in the stripped text is the same
- * index in the original.
- */
-/**
- * Blank out every string literal and comment, **preserving offsets** — the reason this exists rather
- * than a strip-everything pass: `objectBody` brace-matches by index afterwards.
- *
- * Exported because the host-contract derivations need the same discipline. Measured on this
- * repository: an un-stripped scan of `src/**.ts` for `ctx.<name>` reports eight hits that are
- * documentation — `src/fs.ts:2`, `src/host/wsl-jobs.ts:5`, `src/host/wsl-search.ts:5` and
- * `src/host/wsl-bash-tool.ts:88` are all prose or a shell example, not code. A property test built on
- * the raw text would assert against the comment.
+ * Blank string literals and comments while preserving offsets for `objectBody` brace matching.
+ * The host-contract gate shares this scanner so prose cannot be mistaken for code.
  */
 export function stripStringsAndComments(source) {
   const out = [...source]
@@ -295,27 +223,9 @@ export function packageVersion() {
   return parsed.version
 }
 
-// ── host-contract derivations ────────────────────────────────────────────────────────────────
-//
-// These read the plugin's **sources**, not the built artifact, per the same rule
-// `check-host-prompt-parity.mjs:66` states: a gate that can be fed a rebuilt bundle is not a gate.
-// But unlike the number derivations above, they cannot use regexes, and the reason is measured
-// rather than theoretical.
-//
-// `stripStringsAndComments` is a hand-rolled scanner, and this repository breaks it.
-// `src/shell.ts:279` is:
-//
-//     ? `cd '${linuxCwd.replace(/'/g, `'\\''`)}' && ${spec.command}`
-//
-// A regex literal containing a quote, inside a template literal, inside another quoted string. The
-// scanner reads that `'` as the start of a string, and the damage cascades: on the current file it
-// turns 544 lines into 188 and **deletes `this.ctx.subprocess` at line 441** — the exact line whose
-// reachability is the point. A derivation built on it would have reported one bare context read in
-// the whole tree instead of two, and the missing one is the load-bearing one.
-//
-// So these use the TypeScript parser, which is already a devDependency (`typecheck-gate.mjs`
-// requires it, and `check-unit-closure.mjs` only rejects `@deepseek-ai/*` imports, which a
-// compiler is not).
+// Host-contract derivations read sources, not built artifacts. They use TypeScript rather than the
+// lightweight string scanner: nested template/regex quoting in `src/shell.ts` can hide real context
+// reads from it. The parser is already a devDependency and loads lazily for these callers only.
 
 let tsModule = null
 
