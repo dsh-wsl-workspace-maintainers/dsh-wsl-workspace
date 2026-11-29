@@ -633,6 +633,53 @@ export const UNITS = [
       note: 'the walk still stops at the budget, but the partial catalog is no longer named',
     }],
   },
+  {
+    id: 'delegation-row-window',
+    issue: 143,
+    escape: 'A',
+    klass: 'host-drift',
+    canonical: false,
+    risk: 'S-PRESET/delegation-window',
+    symptom: 'WSL sessions on a host that carries the upstream duplicate-registration fix lose `subagent` and `list_subagent_models`: the generator keeps stripping the copied delegation row',
+    trigger: 'a host family at or after 0.2.2-alpha.2, the release that removed the defect',
+    // Class property: the row's fate is decided by a release window, and the window is only as good
+    // as its boundary. This plant moves the boundary one release late.
+    plants: [{
+      file: 'src/host/variants.ts',
+      find: '  return compareReleases(version, SUBAGENT_GATE_RELEASE) < 0',
+      replace: '  return compareReleases(version, SUBAGENT_GATE_RELEASE) <= 0',
+      gates: ['unit'],
+      note: 'the release that removed the defect is counted as still lacking it',
+    }],
+  },
+  {
+    id: 'fail-closed-gate-detection',
+    issue: 144,
+    escape: 'A',
+    klass: 'host-drift',
+    canonical: false,
+    risk: 'S-HOST/version-window',
+    symptom: 'the same missing-delegation-tools symptom on Desktop: the archive probe could not read the packaged host, so the fail-closed predicate kept stripping the row on a host that has the gate',
+    trigger: 'an Electron host whose app.asar cannot be parsed, or a resolved profile copy that belongs to another release',
+    // Class property: the packaged host is authoritative, and an unreadable archive is a named
+    // failure rather than a cue to guess from a profile-local copy.
+    plants: [{
+      file: 'src/host/host-version.ts',
+      find: span(
+        '      if (!existsSync(archive)) continue',
+        '      // The first existing candidate is authoritative; a malformed archive must not be',
+        '      // overridden by a profile copy or a lower-priority candidate.',
+        '      return versionFromArchive(archive)',
+      ),
+      replace: span(
+        '      if (!existsSync(archive)) continue',
+        '      const version = versionFromArchive(archive)',
+        '      if (version !== undefined) return version',
+      ),
+      gates: ['unit'],
+      note: 'a malformed archive falls through to a profile copy instead of failing closed',
+    }],
+  },
 ]
 
 /** The canonical denominator: the 20 experience-class defects issue #101 counted. */

@@ -187,6 +187,7 @@ export const SEAMS = Object.freeze({
     assumption: 'the row the transform writes is the row the host loader will accept, including duplicates and delegation groups.',
     classes: {
       'delegation-group': { rep: 'shape:nested', expect: 'nested delegation groups are removed whole without dropping ordinary config.', coverage: 'test' },
+      'delegation-window': { rep: 'shape:release', expect: 'the copied delegation row is stripped only before the host release that removed the duplicate-registration defect; an unreadable host keeps stripping.', coverage: 'test' },
       'persona-shape': { rep: 'shape:persona', expect: 'every appendable persona shape gains the WSL environment note.', coverage: 'test', probes: ['host-declare'] },
       'persona-placeholder': { rep: 'shape:template', expect: 'a persona carrying {{cwd}} is resolved or refused instead of failing at turn 1.', coverage: 'test' },
       'variant-empty': { rep: 'empty:source', expect: 'an empty or unknown source still produces exactly one world.', coverage: 'test' },

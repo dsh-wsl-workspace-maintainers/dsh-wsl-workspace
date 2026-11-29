@@ -358,6 +358,7 @@ test('ordinary plugin config arrays inside a loader group are not treated as mou
   assert.ok(out.includes('- id: some-group'), 'an ordinary config array was mistaken for a loader child row')
 })
 
+// @risk S-PRESET/delegation-window rep=shape:release role=assert
 test('hostLacksSubagentGate is keyed to the release that removed the defect, and fails closed', () => {
   // Releases that still carry the ungated `agent/created` install path (measured: 0.2.1-rc.5 has
   // all four removed identifiers; see SUBAGENT_GATE_RELEASE).

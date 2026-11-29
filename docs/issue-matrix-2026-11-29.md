@@ -1,10 +1,10 @@
 # 2-D inspection matrix — seam × failure mode
 
-Generated from `tests/replay/defects.mjs` (24 units: 23 reported, 1 found), `ci/risk-model.mjs` (seams/classes/probes) and the `@risk` checks. A row is a seam; a column is one of the four ways an inspection can miss a seam bug. `--check` fails when an issue sits in a cell with no per-PR evidence, or when a B issue has no negative/control check. `not observed` is a cell the corpus does not report and no evidence currently covers; it is a blind cell, not a pass.
+Generated from `tests/replay/defects.mjs` (26 units: 25 reported, 1 found), `ci/risk-model.mjs` (seams/classes/probes) and the `@risk` checks. A row is a seam; a column is one of the four ways an inspection can miss a seam bug. `--check` fails when an issue sits in a cell with no per-PR evidence, or when a B issue has no negative/control check. `not observed` is a cell the corpus does not report and no evidence currently covers; it is a blind cell, not a pass.
 
 | mode | meaning | issues |
 | --- | --- | --- |
-| `A` | fake kinder than host (fidelity) | 8 |
+| `A` | fake kinder than host (fidelity) | 10 |
 | `B` | assertion cannot fail (kill power) | 3 |
 | `C` | no apparatus on that surface (surface coverage) | 10 |
 | `D` | real machine only (environment fidelity) | 3 |
@@ -39,11 +39,11 @@ Cells: **48** — issue-covered **12**, covered with no issue **30**, N/A **6**,
 | `S-JOBS` | `B` assertion cannot fail (kill power) | #5 jobs-producer-without-tools | tests/capabilities/jobs.test.mjs :: overflow output preserves loss and spill metadata without duplicate replay; tests/variants.test.ts :: the producer check can fail: a producer without its job tools is detected | **covered** |
 | `S-JOBS` | `C` no apparatus on that surface (surface coverage) | — | 4 class(es) per-PR | **covered (no issue)** |
 | `S-JOBS` | `D` real machine only (environment fidelity) | — | session-gate (per-PR) | **covered (no issue)** |
-| `S-PRESET` | `A` fake kinder than host (fidelity) | #22 persona-target-fields, #89 undeclared-bare-import | host-declare (per-PR), host-profile-isolation (per-PR), host-materialize (per-PR), host-declare (per-PR) | **covered** |
+| `S-PRESET` | `A` fake kinder than host (fidelity) | #22 persona-target-fields, #89 undeclared-bare-import, #143 delegation-row-window | host-declare (per-PR), host-profile-isolation (per-PR), host-materialize (per-PR), host-declare (per-PR) | **covered** |
 | `S-PRESET` | `B` assertion cannot fail (kill power) | #87 persona-placeholder | tests/capabilities/preset-persona.test.mjs :: the placeholder check can fail: an injected reference is detected | **covered** |
-| `S-PRESET` | `C` no apparatus on that surface (surface coverage) | — | 7 class(es) per-PR | **covered (no issue)** |
+| `S-PRESET` | `C` no apparatus on that surface (surface coverage) | — | 8 class(es) per-PR | **covered (no issue)** |
 | `S-PRESET` | `D` real machine only (environment fidelity) | — | host-declare (per-PR), host-profile-isolation (per-PR), host-declare (per-PR) | **covered (no issue)** |
-| `S-HOST` | `A` fake kinder than host (fidelity) | #20 presets-namespace, #35 execfile-result-shape, #105 duplicate-tool-name | host-materialize (per-PR), host-declare (per-PR), host-probe (per-PR) | **covered** |
+| `S-HOST` | `A` fake kinder than host (fidelity) | #20 presets-namespace, #35 execfile-result-shape, #105 duplicate-tool-name, #144 fail-closed-gate-detection | host-materialize (per-PR), host-declare (per-PR), host-probe (per-PR) | **covered** |
 | `S-HOST` | `B` assertion cannot fail (kill power) | — | tests/capabilities/client-apply.test.mjs :: a runtime without either preset service degrades without binding | **covered (no issue)** |
 | `S-HOST` | `C` no apparatus on that surface (surface coverage) | #54 image-row-unmounted, #78 run-code-guard-shape | 10 class(es) per-PR; consumer ledger: docs/CONSUMER-COVERAGE.md (ceiling pinned by test:node) | **covered** |
 | `S-HOST` | `D` real machine only (environment fidelity) | #36 wsl-exe-path-fallback, #40 fallback-interpreter-demotes, #50 shell-seam-and-tier | host-declare (per-PR), host-probe (per-PR), compat-window (scheduled), drift-radar (weekly) | **covered** |
@@ -92,9 +92,11 @@ Cells: **48** — issue-covered **12**, covered with no issue **30**, N/A **6**,
 | #96 | `rail-letter-blank` | `S-CLIENT/rail` | `C` | per-PR | 6 class(es) per-PR | **covered** |
 | #105 | `duplicate-tool-name` | `S-HOST/duplicate-tool` | `A` | per-PR | host-materialize (per-PR), host-declare (per-PR), host-probe (per-PR) | **covered** |
 | FOUND | `silent-catalog-truncation` | `S-SKILLS/visited` | `C` | per-PR | 12 class(es) per-PR | **covered** |
+| #143 | `delegation-row-window` | `S-PRESET/delegation-window` | `A` | per-PR | host-declare (per-PR), host-profile-isolation (per-PR), host-materialize (per-PR), host-declare (per-PR) | **covered** |
+| #144 | `fail-closed-gate-detection` | `S-HOST/version-window` | `A` | per-PR; scheduled; weekly | host-materialize (per-PR), host-declare (per-PR), host-probe (per-PR) | **covered** |
 
 ## Gaps
 
 No gap: every issue sits in a cell with per-PR evidence (or a B control).
 
-What a covered cell still does not claim: it is one representative of the cell, not every input in it. `not observed` means the 24-unit corpus has no unit there *and* no evidence currently covers it; it is the list to fill, not a safe blank. `N/A` is a declared non-applicability with the reason in the evidence cell.
+What a covered cell still does not claim: it is one representative of the cell, not every input in it. `not observed` means the 26-unit corpus has no unit there *and* no evidence currently covers it; it is the list to fill, not a safe blank. `N/A` is a declared non-applicability with the reason in the evidence cell.
