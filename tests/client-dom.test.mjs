@@ -230,6 +230,10 @@ function mount(scenario, { wide = true } = {}) {
       await act(async () => { root.unmount() })
       for (const disposer of ctx.effects.splice(0).reverse()) disposer()
     },
+    forceDispose() {
+      container.remove()
+      for (const disposer of ctx.effects.splice(0).reverse()) disposer()
+    },
   }
 }
 
@@ -254,12 +258,17 @@ async function open(client) {
 /** Mount, optionally open, and always tear down one real React tree. */
 async function withClient(scenario, run, { wide = true, opened = true } = {}) {
   const client = mount(scenario, { wide })
+  let failed = false
   try {
     if (opened) await open(client)
     else await client.render()
     return await run(client)
+  } catch (error) {
+    failed = true
+    throw error
   } finally {
-    await client.unmount()
+    if (failed) client.forceDispose()
+    else await client.unmount()
   }
 }
 
@@ -540,7 +549,7 @@ test('the preset answer is rendered by its text, whichever shape it arrives in',
       await open(client)
       const strip = query(client, '.dww-error')
       if (!testCase.draws) {
-        assert.equal(strip, null, `${testCase.label} must draw no row, got: ${strip?.outerHTML ?? ''}`)
+        assert.ok(strip === null, `${testCase.label} must draw no row`)
         return
       }
       assert.ok(strip !== null, `${testCase.label} must draw a row`)
