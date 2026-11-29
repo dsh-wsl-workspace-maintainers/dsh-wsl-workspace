@@ -680,6 +680,38 @@ export const UNITS = [
       note: 'a malformed archive falls through to a profile copy instead of failing closed',
     }],
   },
+  {
+    id: 'attachment-host-path-identity',
+    // Found by the 2026-11-30 consumer pass: the host image bridge asks the mounted fs to map a host
+    // attachment path into the execution world, and this plugin's fs inherited `LocalFileSystem`'s
+    // identity answer, so the model was handed a Windows path that `read_image` cannot open inside
+    // the distribution. No user report carries this; it is labelled FOUND.
+    issue: null,
+    escape: 'A',
+    klass: 'input-shape',
+    canonical: false,
+    risk: 'S-PATH/host-path-map',
+    symptom: 'an image attachment in a WSL session is handed to the model as a Windows path, so the read-image tool cannot open it inside the distribution',
+    trigger: 'a host-side attachment copy (a drive path) crossing the fs seam into the execution world',
+    // Class property: an execution world translates host paths, it does not echo them.
+    plants: [{
+      file: 'src/fs.ts',
+      find: span(
+        '  override processPathFromHostPath (hostPath: string): string | undefined {',
+        '    const unc = parseWslUnc(hostPath)',
+        '    if (unc !== null) return unc.linuxPath',
+        '    return windowsToMntPath(hostPath) ?? undefined',
+        '  }',
+      ),
+      replace: span(
+        '  override processPathFromHostPath (hostPath: string): string | undefined {',
+        '    return hostPath',
+        '  }',
+      ),
+      gates: ['win32'],
+      note: 'the world echoes the host path back — exactly the identity answer the class test pins (fs-policy runs in the win32 bucket)',
+    }],
+  },
 ]
 
 /** The canonical denominator: the 20 experience-class defects issue #101 counted. */

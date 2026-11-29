@@ -159,7 +159,7 @@ const BASE_ROWS = [...PROFILE_ROWS, ...worldRows()]
  * @param insideWorld - `[id, package]` pairs mounted inside the generated isolate rather than beside it.
  */
 async function arm (label, extraRows, measure, insideWorld = []) {
-  // `W92_ONLY=<label>` runs one arm. Sixteen boots cost about thirty-two minutes and an arm that needs a diagnosis
+  // `W92_ONLY=<label>` runs one arm. Seventeen boots cost about thirty-four minutes and an arm that needs a diagnosis
   // should not have to pay for the four that already answered.
   if (process.env.W92_ONLY !== undefined && process.env.W92_ONLY !== label) {
     armsFiltered += 1
@@ -884,6 +884,43 @@ await arm('persistent-bash', [
       `the persistent bash tool spawned through terminals and ran the command: ${JSON.stringify(value).slice(0, 200)}`)
   } catch (error) {
     add('persistent-bash', false, `bash threw: ${String(error?.message ?? error).slice(0, 260)}`)
+  }
+})
+
+// ── arm 17: the attachment→execution-world bridges, called for real (two pairs) ──
+// W92_ATTACHMENT_LLM / W92_ATTACHMENT_SPILL — `fs` x `dsh-llm` and `fs` x `dsh-spill-policy`: both
+// ask the mounted fs to map a HOST attachment path into the execution world
+// (`processPathFromHostPath`). The arm passes the WORLD's fs (fs-wsl) and a fake attachments service
+// that hands back a Windows drive path, so the answer is the world's own mapping, not the host's.
+await arm('attachment-bridges', [], async (ctx, loader) => {
+  const worldFs = entryOf(loader, 'fs-wsl')?.ctx?.get?.('fs', false)
+  add('realm:attachment-fs', worldFs !== undefined && worldFs.constructor?.name === 'WslFileSystem',
+    `the bridge is given the world's fs: ${worldFs?.constructor?.name ?? '(fs-wsl not reachable)'}`)
+  const hostPath = 'C:\\Temp\\w92-image.png'
+  const ref = { attachmentId: 'w92-image', mediaType: 'image/png', width: 2, height: 1 }
+  const attachments = { fileHostPath: () => hostPath, imageHostPath: () => hostPath }
+  const fsCtx = { get: name => (name === 'fs' ? worldFs : name === 'attachments' ? attachments : undefined) }
+  const { default: LlmRuntime } = await import(canonicalUrl(hostFile('@deepseek-ai/dsh-llm')))
+  try {
+    const mapped = LlmRuntime.prototype.fileReadPath.call({ ctx: fsCtx }, ref)
+    add('attachment-llm', true, `LlmRuntime.fileReadPath(${JSON.stringify(hostPath)}) through the world fs = ${JSON.stringify(mapped)}`)
+  } catch (error) {
+    add('attachment-llm', false, `fileReadPath threw: ${String(error?.message ?? error).slice(0, 220)}`)
+  }
+  const hooks = new Map()
+  const spill = await import(canonicalUrl(hostFile('@deepseek-ai/dsh-spill-policy')))
+  spill.apply({ on: (name, fn) => hooks.set(name, fn), get: fsCtx.get, logger: { warn: () => {} } }, { maxInlineTokens: 1_000_000 })
+  const listener = hooks.get('tools/post-execute')
+  if (listener === undefined) { add('attachment-spill', false, 'spill-policy registered no tools/post-execute listener'); return }
+  try {
+    const exec = { agent: { session: { header: { id: 'session-w92' } } }, name: 'present', callId: 'w92-call' }
+    const result = { content: [{ type: 'image', attachment: ref }] }
+    const decision = await within(listener(exec, result, async () => ({ kind: 'accept', content: result.content })),
+      20_000, 'spill listener')
+    add('attachment-spill', decision?.kind === 'accept',
+      `the spill listener priced an image block through the world fs: ${JSON.stringify(decision).slice(0, 180)}`)
+  } catch (error) {
+    add('attachment-spill', false, `spill listener threw: ${String(error?.message ?? error).slice(0, 240)}`)
   }
 })
 

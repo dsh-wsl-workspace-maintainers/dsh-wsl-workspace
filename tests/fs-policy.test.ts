@@ -58,6 +58,21 @@ async function codeOf(promise: Promise<unknown>): Promise<string> {
   }
 }
 
+// @risk S-PATH/host-path-map rep=shape:host-path role=assert
+test('a host attachment path maps to the Linux path the world can read, not to itself', () => {
+  const fs = new WslFileSystem(new Context(), { cwd: process.cwd(), diffBasisMaxBytes: 1024 * 1024 })
+  // Drive paths are what the host image bridge hands over. Identity (`LocalFileSystem`'s answer)
+  // is a Windows path a process inside the distribution cannot open, so the world answers /mnt.
+  assert.equal(fs.processPathFromHostPath('C:\\Temp\\dsh-attachments\\a1\\copy.png'),
+    '/mnt/c/Temp/dsh-attachments/a1/copy.png')
+  assert.equal(fs.processPathFromHostPath('D:/work/图片.png'), '/mnt/d/work/图片.png')
+  // WSL UNC spellings become their Linux path; anything else is outside this execution world.
+  assert.equal(fs.processPathFromHostPath('\\\\wsl.localhost\\Ubuntu\\home\\ruler\\x.png'), '/home/ruler/x.png')
+  assert.equal(fs.processPathFromHostPath('\\\\wsl$\\Ubuntu\\home\\ruler\\x.png'), '/home/ruler/x.png')
+  assert.equal(fs.processPathFromHostPath('\\\\server\\share\\x.png'), undefined)
+  assert.equal(fs.processPathFromHostPath('relative/x.png'), undefined)
+})
+
 // @risk S-PATH/policy-outside rep=mode:workspace-write role=negative
 test('workspace-write allows a write inside the workspace', async () => {
   const { root, cleanup } = await workspace()

@@ -396,6 +396,24 @@ export class WslFileSystem extends LocalFileSystem {
     throw new FsError(`wsl-fs: target "${target.displayPath}" is outside the WSL execution world`, 'FS_IO_ERROR')
   }
 
+  /**
+   * Map a host-side path (an attachment's normalized copy, for instance) onto the Linux path this
+   * world can read.
+   *
+   * `LocalFileSystem` answers identity here (`resolve(hostPath)`), which is a Windows path a process
+   * inside the distribution cannot open — the host image bridge then hands the model a path that
+   * `read_image` cannot use. The execution world must translate instead: a drive path becomes
+   * `/mnt/<drive>/…`, a WSL UNC path becomes its Linux path, and anything else is not readable from
+   * inside this world.
+   * @param hostPath - the host path handed over by a host-side consumer.
+   * @returns the Linux path, or undefined when the path is outside this execution world.
+   */
+  override processPathFromHostPath (hostPath: string): string | undefined {
+    const unc = parseWslUnc(hostPath)
+    if (unc !== null) return unc.linuxPath
+    return windowsToMntPath(hostPath) ?? undefined
+  }
+
   override fileUrl(target: FsTarget): string {
     const linux = this.processPath(target)
     const encoded = linux.split('/').map(encodeURIComponent).join('/')

@@ -5,8 +5,8 @@
     "since": "2026-11-29",
     "why": "test-system rework in progress: no ceiling until it completes (owner decision 2026-11-29); re-record a numeric limit when it does"
   },
-  "srcLines": 14958,
-  "apparatusLines": 31099,
+  "srcLines": 14976,
+  "apparatusLines": 31183,
   "ratio": 2.08,
   "limitRatio": 2.08,
   "heaviest": [
@@ -20,19 +20,19 @@
     },
     {
       "file": "tests/support/rc2-consumers.mjs",
-      "lines": 891
+      "lines": 928
     },
     {
       "file": "tests/support/realm-probe.mjs",
       "lines": 813
     },
     {
-      "file": "tests/route-envelope.mjs",
-      "lines": 699
+      "file": "tests/replay/defects.mjs",
+      "lines": 727
     },
     {
-      "file": "tests/replay/defects.mjs",
-      "lines": 695
+      "file": "tests/route-envelope.mjs",
+      "lines": 699
     },
     {
       "file": "tests/client-lifecycle.test.mjs",

@@ -1,23 +1,23 @@
 # 2-D inspection matrix — seam × failure mode
 
-Generated from `tests/replay/defects.mjs` (26 units: 25 reported, 1 found), `ci/risk-model.mjs` (seams/classes/probes) and the `@risk` checks. A row is a seam; a column is one of the four ways an inspection can miss a seam bug. `--check` fails when an issue sits in a cell with no per-PR evidence, or when a B issue has no negative/control check. `not observed` is a cell the corpus does not report and no evidence currently covers; it is a blind cell, not a pass.
+Generated from `tests/replay/defects.mjs` (27 units: 25 reported, 2 found), `ci/risk-model.mjs` (seams/classes/probes) and the `@risk` checks. A row is a seam; a column is one of the four ways an inspection can miss a seam bug. `--check` fails when an issue sits in a cell with no per-PR evidence, or when a B issue has no negative/control check. `not observed` is a cell the corpus does not report and no evidence currently covers; it is a blind cell, not a pass.
 
 | mode | meaning | issues |
 | --- | --- | --- |
-| `A` | fake kinder than host (fidelity) | 10 |
+| `A` | fake kinder than host (fidelity) | 11 |
 | `B` | assertion cannot fail (kill power) | 3 |
 | `C` | no apparatus on that surface (surface coverage) | 10 |
 | `D` | real machine only (environment fidelity) | 3 |
 
-Cells: **48** — issue-covered **12**, covered with no issue **30**, N/A **6**, gap **0**, not observed **0**.
+Cells: **48** — issue-covered **13**, covered with no issue **29**, N/A **6**, gap **0**, not observed **0**.
 
 ## Matrix
 
 | Seam | Mode | Issues | Current evidence | Status |
 | --- | --- | --- | --- | --- |
-| `S-PATH` | `A` fake kinder than host (fidelity) | — | path-real (per-PR) | **covered (no issue)** |
+| `S-PATH` | `A` fake kinder than host (fidelity) | FOUND attachment-host-path-identity | path-real (per-PR) | **covered** |
 | `S-PATH` | `B` assertion cannot fail (kill power) | — | tests/fs-policy.test.ts :: workspace-write allows a write inside the workspace | **covered (no issue)** |
-| `S-PATH` | `C` no apparatus on that surface (surface coverage) | — | 5 class(es) per-PR | **covered (no issue)** |
+| `S-PATH` | `C` no apparatus on that surface (surface coverage) | — | 6 class(es) per-PR | **covered (no issue)** |
 | `S-PATH` | `D` real machine only (environment fidelity) | — | path-real (per-PR) | **covered (no issue)** |
 | `S-PROCESS` | `A` fake kinder than host (fidelity) | — | bash-session-real (per-PR), bash-session-real (per-PR) | **covered (no issue)** |
 | `S-PROCESS` | `B` assertion cannot fail (kill power) | — | tests/wsl-jobs.test.ts :: a finished job reports its exit code, and a live one is not an outcome | **covered (no issue)** |
@@ -94,9 +94,10 @@ Cells: **48** — issue-covered **12**, covered with no issue **30**, N/A **6**,
 | FOUND | `silent-catalog-truncation` | `S-SKILLS/visited` | `C` | per-PR | 12 class(es) per-PR | **covered** |
 | #143 | `delegation-row-window` | `S-PRESET/delegation-window` | `A` | per-PR | host-declare (per-PR), host-profile-isolation (per-PR), host-materialize (per-PR), host-declare (per-PR) | **covered** |
 | #144 | `fail-closed-gate-detection` | `S-HOST/version-window` | `A` | per-PR; scheduled; weekly | host-materialize (per-PR), host-declare (per-PR), host-probe (per-PR) | **covered** |
+| FOUND | `attachment-host-path-identity` | `S-PATH/host-path-map` | `A` | per-PR | path-real (per-PR) | **covered** |
 
 ## Gaps
 
 No gap: every issue sits in a cell with per-PR evidence (or a B control).
 
-What a covered cell still does not claim: it is one representative of the cell, not every input in it. `not observed` means the 26-unit corpus has no unit there *and* no evidence currently covers it; it is the list to fill, not a safe blank. `N/A` is a declared non-applicability with the reason in the evidence cell.
+What a covered cell still does not claim: it is one representative of the cell, not every input in it. `not observed` means the 27-unit corpus has no unit there *and* no evidence currently covers it; it is the list to fill, not a safe blank. `N/A` is a declared non-applicability with the reason in the evidence cell.
