@@ -14,19 +14,19 @@
  * Run from the plugin directory: `node tests/host-declare.mjs`
  */
 
-import { mkdirSync, mkdtempSync, existsSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { resolveRelayNode } from '../src/shared/relay-node.ts'
+import { createTempDir, writeLegacyPreset } from './support/fixture-recipes.mjs'
 
 const require = createRequire(import.meta.url)
 
 /** The persistent-shell tier this run declares; `--pty` asks for the host's PTY stack. */
 const SESSION_TIER = !process.argv.includes('--pty')
 if (!SESSION_TIER) process.env.DSH_WSL_PTY_SHELL = '1'
-const home = mkdtempSync(join(tmpdir(), 'dsh-wsl-declare-'))
+const home = createTempDir('dsh-wsl-declare-')
 process.env.DSH_HOME = home
 
 const { apply } = require('../lib/index.js')
@@ -176,10 +176,8 @@ const fakeCtx = {
 // Legacy leftovers of the retired directory mechanism: both must go, because
 // nothing scans that root on this release and a stale `wsl-standard/` beside
 // the registered `wsl-standard` declaration would only mislead.
-mkdirSync(join(home, '.agent-presets', 'wsl-standard'), { recursive: true })
-writeFileSync(join(home, '.agent-presets', 'wsl-standard', 'agent.cordis.yml'), '# stale\n', 'utf8')
-mkdirSync(join(home, '.agent-presets', 'wsl'), { recursive: true })
-writeFileSync(join(home, '.agent-presets', 'wsl', 'agent.cordis.yml'), '# legacy\n', 'utf8')
+writeLegacyPreset(home, 'wsl-standard', '# stale\n')
+writeLegacyPreset(home, 'wsl')
 
 apply(fakeCtx, { route: '/wsl-workspace/api' })
 

@@ -27,10 +27,15 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { decodeWslOutput } from '../src/shared/wsl.ts'
+import {
+  REGISTRY_DISTRO,
+  WSL_NUL_DELIMITED_TEXT,
+  WSL_NUL_TEXT,
+  registryFakeCalls,
+} from './support/wsl-output-fixtures.ts'
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const isWin = process.platform === 'win32'
-const nul = String.fromCharCode(0)
 
 /** A scratch root whose own name contains a space — the shape CI runners never have. */
 
@@ -221,32 +226,18 @@ test('B: no call site discards the reason a child process gave', () => {
 test('C: a UTF-16LE registry answer still resolves the default distribution', () => {
   const work = mkdtempSync(join(tmpdir(), 'dsh-tde-registry-'))
   try {
-    const guid = '{ce0fc2a6-29d7-467c-996a-eab37c96b876}'
-    const distro = 'Ubuntu-24.04'
-    const key = 'HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss'
-    const first = `\r\n${key}\r\n    DefaultDistribution    REG_SZ    ${guid}\r\n\r\n`
-    const second = `\r\n${key}\\${guid}\r\n    DistributionName    REG_SZ    ${distro}\r\n\r\n`
+    const distro = REGISTRY_DISTRO
     // Two fixtures, one content: what this build really answers (plain ASCII through the pipe),
     // and the answer a different build or locale produces (UTF-16LE). The pair is what makes the
     // red below a transport finding rather than a broken-fixture finding.
     const utf8Path = join(work, 'script-ascii.json')
     const utf16Path = join(work, 'script-utf16.json')
     writeFileSync(utf8Path, JSON.stringify({
-      calls: [
-        { match: { file: 'reg.exe', argsContains: ['/v', 'DefaultDistribution'] }, code: 0,
-          stdout: { text: first } },
-        { match: { file: 'reg.exe', argsContains: ['/v', 'DistributionName'] }, code: 0,
-          stdout: { text: second } },
-      ],
+      calls: registryFakeCalls('text'),
       default: 'error',
     }), 'utf8')
     writeFileSync(utf16Path, JSON.stringify({
-      calls: [
-        { match: { file: 'reg.exe', argsContains: ['/v', 'DefaultDistribution'] }, code: 0,
-          stdout: { utf16le: first } },
-        { match: { file: 'reg.exe', argsContains: ['/v', 'DistributionName'] }, code: 0,
-          stdout: { utf16le: second } },
-      ],
+      calls: registryFakeCalls('utf16le'),
       default: 'error',
     }), 'utf8')
 
@@ -305,7 +296,7 @@ console.log('PROBE:' + JSON.stringify({ distro: (await defaultDistro()) ?? null 
 // NUL-delimited never goes through a heuristic at all.
 // ─────────────────────────────────────────────────────────────────────────────
 test('D: a NUL inside a UTF-8 stream does not flip the decode to UTF-16LE', () => {
-  const message = `Error${nul}: invalid path`
+  const message = WSL_NUL_TEXT
   const utf8 = Buffer.from(message, 'utf8')
   // Fixture premise, asserted: these bytes are valid UTF-8 that merely contains a NUL.
   assert.equal(utf8.includes(0), true, 'the fixture contains a NUL byte')
@@ -318,7 +309,7 @@ test('D: a NUL inside a UTF-8 stream does not flip the decode to UTF-16LE', () =
       + 'because the whole policy is `buffer.includes(0)`')
 
   // The same shape at the size a real answer arrives: a NUL-delimited listing.
-  const listingText = `/home/me/a${nul}/home/me/b${nul}`
+  const listingText = WSL_NUL_DELIMITED_TEXT
   const listing = Buffer.from(listingText, 'utf8')
   assert.equal(decodeWslOutput(listing), listingText,
     'a find -print0 / grep -Z style listing must survive the heuristic')

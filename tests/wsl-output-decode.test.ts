@@ -19,19 +19,20 @@ import { dirname, join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { decodeWslOutput, textOf, wslExecutableCandidates } from '../src/shared/wsl.ts'
+import { WSL_ODD_BUFFER, WSL_UTF16_TEXT, WSL_UTF8_TEXT } from './support/wsl-output-fixtures.ts'
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
 test('a UTF-16LE capture is decoded by its NUL bytes, not read as UTF-8', () => {
-  const buffer = Buffer.from('Ubuntu\nDebian\n', 'utf16le')
+  const buffer = Buffer.from(WSL_UTF16_TEXT, 'utf16le')
   assert.ok(buffer.includes(0), 'the fixture really is UTF-16LE')
-  assert.equal(decodeWslOutput(buffer), 'Ubuntu\nDebian\n')
+  assert.equal(decodeWslOutput(buffer), WSL_UTF16_TEXT)
 })
 
 test('a UTF-8 capture without NUL bytes is returned verbatim', () => {
-  const buffer = Buffer.from('Ubuntu\nUbuntu-24.04\n', 'utf8')
+  const buffer = Buffer.from(WSL_UTF8_TEXT, 'utf8')
   assert.equal(buffer.includes(0), false)
-  assert.equal(decodeWslOutput(buffer), 'Ubuntu\nUbuntu-24.04\n')
+  assert.equal(decodeWslOutput(buffer), WSL_UTF8_TEXT)
 })
 
 test('an empty capture decodes to an empty string and never throws', () => {
@@ -41,7 +42,7 @@ test('an empty capture decodes to an empty string and never throws', () => {
 test('an odd-length buffer does not throw', () => {
   // Truncation is Node's documented behaviour; the gate cares that decoding never becomes
   // an exception on the discovery path, where a throw would read as "WSL is not installed".
-  assert.doesNotThrow(() => decodeWslOutput(Buffer.from([0x55, 0, 0x00])))
+  assert.doesNotThrow(() => decodeWslOutput(WSL_ODD_BUFFER))
 })
 
 test('a string that is not a buffer is reported, not silently treated as empty output', () => {

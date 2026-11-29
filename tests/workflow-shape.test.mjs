@@ -36,6 +36,7 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
  */
 const MAINTAINER_ONLY = {
   'test:replay': 'plants defects into the working tree and reverts them; a tree with a planted defect is what a CI job must never be. Its recorded output is what CI checks (`test:readings`).',
+  'test:mutation': 'runs the same mutation engine as replay and gates on the declared high-risk and overall thresholds; maintainer-only because it mutates the tree.',
   'test:shapes': 'the offline half is `test:world`; the real arm spawns `wsl.exe` per shape.',
   'test:node:fresh': 'a local convenience: build, then the node bucket, for when `lib/` may be stale.',
   'test:compat': 'boots a real installed host per release; `compat.yml` runs the same script weekly, not this command.',
@@ -48,6 +49,7 @@ const MAINTAINER_ONLY = {
   'test:realm-probe': 'driven by `test:seams`, which is the CI home; the single-command form exists to re-measure one arm.',
   'test:confine-probe': 'driven by `test:seams`.',
   'test:rc2-consumers': 'driven by `test:seams`.',
+  'test:three-arm': 'manual A/B/C runner; defaults to the neutral host/plugin boundary and keeps forge-branches as an explicit regression. Uses the default InProcessDriver and does not require backroom.',
 }
 const RUNS_INSIDE_A_BUCKET = {
   'typecheck': '`runtime-tests` runs `node scripts/typecheck-gate.mjs`, which is the same check against a recorded budget; the raw count is the local reading.',

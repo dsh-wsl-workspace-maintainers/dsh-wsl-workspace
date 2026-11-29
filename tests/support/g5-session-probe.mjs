@@ -31,6 +31,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { repoRoot, hostModule, hostRoots, inactiveDetail } from './host-closure.mjs'
 import { finish } from './report.mjs'
+import { shippedPresetBody } from './profile-factory.mjs'
 
 const DISTRO = process.env.WSL_COMPAT_DISTRO ?? 'Ubuntu'
 const SCRATCH = mkdtempSync(join(tmpdir(), 'dsh-g5-session-'))
@@ -88,17 +89,8 @@ async function main() {
   // ── the world this product would mount ────────────────────────────────────────────────────────────
   const { transformPresetForWsl } = await import(pathToFileURL(join(repoRoot, 'src', 'host', 'variants.ts')).href)
   const presetFile = join(repoRoot, 'ci', 'deps', 'node_modules', '@deepseek-ai', 'dsh-web-app', 'presets', 'standard.patch.yml')
-  const lines = readFileSync(presetFile, 'utf8').split('\n')
-  const indentOf = line => line.match(new RegExp('^[ ]*'))[0].length
-  const at = lines.findIndex(line => new RegExp('^[ ]+plugins:[ ]*$').test(line))
-  const base = indentOf(lines[at])
-  const body = []
-  for (const line of lines.slice(at + 1)) {
-    if (line.trim() !== '' && indentOf(line) <= base - 2) break
-    body.push(line.slice(Math.min(base + 2, line.length)))
-  }
   const variant = transformPresetForWsl(
-    body.join('\n'),
+    shippedPresetBody(presetFile),
     lib('shell.js'),
     lib('fs.js'),
     {

@@ -7,11 +7,11 @@
  * Run from the plugin directory: `node tests/host-materialize.mjs`
  */
 
-import { mkdirSync, mkdtempSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
+import { createTempDir, writeLegacyPreset, writePresetSources } from './support/fixture-recipes.mjs'
 
 const require = createRequire(import.meta.url)
 
@@ -20,7 +20,7 @@ const require = createRequire(import.meta.url)
 // is loaded because the mount decision reads it at boot, not at assertion time.
 const SESSION_TIER = !process.argv.includes('--pty')
 if (!SESSION_TIER) process.env.DSH_WSL_PTY_SHELL = '1'
-const home = mkdtempSync(join(tmpdir(), 'dsh-wsl-home-'))
+const home = createTempDir('dsh-wsl-home-')
 process.env.DSH_HOME = home
 
 const { apply } = require('../lib/index.js')
@@ -195,35 +195,15 @@ const COPIED_VARIANT_SRC = `# user preset copied from a generated WSL variant
 `
 
 const sources = {
-  standard: { path: join(home, 'src-standard', 'agent.cordis.yml'), text: STANDARD_SRC },
-  ptc: { path: join(home, 'src-ptc', 'agent.cordis.yml'), text: STANDARD_SRC },
-  minimal: { path: join(home, 'src-minimal', 'agent.cordis.yml'), text: MINIMAL_SRC },
-  'third-party-local': { path: join(home, 'src-third-party', 'agent.cordis.yml'), text: PREFAB_SRC },
-  'standard-new': { path: join(home, 'src-standard-new', 'agent.cordis.yml'), text: SUFFIX_PREFIX_SRC },
-  'standard-new-complete': { path: join(home, 'src-standard-new-complete', 'agent.cordis.yml'), text: SUFFIX_COMPLETE_SRC },
-  'copied-variant': { path: join(home, 'src-copied-variant', 'agent.cordis.yml'), text: COPIED_VARIANT_SRC },
+  standard: { path: join(home, 'src-standard', 'agent.cordis.yml'), text: STANDARD_SRC, preset: 'name: 标准模式\norder: 1\n' },
+  ptc: { path: join(home, 'src-ptc', 'agent.cordis.yml'), text: STANDARD_SRC, preset: 'name: PTC 模式\norder: 2\n' },
+  minimal: { path: join(home, 'src-minimal', 'agent.cordis.yml'), text: MINIMAL_SRC, preset: 'name: 极简模式\norder: 3\n' },
+  'third-party-local': { dir: 'src-third-party', path: join(home, 'src-third-party', 'agent.cordis.yml'), text: PREFAB_SRC, preset: 'name: Third Party Local\norder: 8\n', assets: { 'plugin-data/trajectory.bin': 'opaque preset data\n' } },
+  'standard-new': { path: join(home, 'src-standard-new', 'agent.cordis.yml'), text: SUFFIX_PREFIX_SRC, preset: 'name: New Shape\norder: 9\n' },
+  'standard-new-complete': { path: join(home, 'src-standard-new-complete', 'agent.cordis.yml'), text: SUFFIX_COMPLETE_SRC, preset: 'name: New Shape Complete\norder: 10\n' },
+  'copied-variant': { path: join(home, 'src-copied-variant', 'agent.cordis.yml'), text: COPIED_VARIANT_SRC, preset: "name: 'Data mode（数据模式）'\norder: 8\n" },
 }
-// Source display metadata with declared roster order (the shipped layout).
-mkdirSync(join(home, 'src-standard'), { recursive: true })
-mkdirSync(join(home, 'src-ptc'), { recursive: true })
-mkdirSync(join(home, 'src-minimal'), { recursive: true })
-mkdirSync(join(home, 'src-third-party'), { recursive: true })
-writeFileSync(join(home, 'src-standard', 'preset.yml'), 'name: 标准模式\norder: 1\n', 'utf8')
-writeFileSync(join(home, 'src-ptc', 'preset.yml'), 'name: PTC 模式\norder: 2\n', 'utf8')
-writeFileSync(join(home, 'src-minimal', 'preset.yml'), 'name: 极简模式\norder: 3\n', 'utf8')
-writeFileSync(join(home, 'src-third-party', 'preset.yml'), 'name: Third Party Local\norder: 8\n', 'utf8')
-mkdirSync(join(home, 'src-standard-new'), { recursive: true })
-mkdirSync(join(home, 'src-standard-new-complete'), { recursive: true })
-writeFileSync(join(home, 'src-standard-new', 'preset.yml'), 'name: New Shape\norder: 9\n', 'utf8')
-writeFileSync(join(home, 'src-standard-new-complete', 'preset.yml'), 'name: New Shape Complete\norder: 10\n', 'utf8')
-// A quoted display name: the generator copies the scalar out of this file, so it
-// must unquote it rather than hand the quotes to the picker twice over.
-mkdirSync(join(home, 'src-copied-variant'), { recursive: true })
-writeFileSync(join(home, 'src-copied-variant', 'preset.yml'), "name: 'Data mode（数据模式）'\norder: 8\n", 'utf8')
-// A source preset is an opaque, self-contained unit. Assets must travel
-// without the WSL plugin knowing their names, extensions, or consumers.
-mkdirSync(join(home, 'src-third-party', 'plugin-data'), { recursive: true })
-writeFileSync(join(home, 'src-third-party', 'plugin-data', 'trajectory.bin'), 'opaque preset data\n', 'utf8')
+writePresetSources(home, sources)
 const registrations = []
 // #78's second half. The predicate that refuses `run_code` on a 9P root has its own unit test; the
 // mount at `src/index.ts:1058` had none, so a boot that stopped registering the guard kept every gate
@@ -248,8 +228,7 @@ const fakeCtx = {
 
 // The legacy standalone `wsl` preset dir from an earlier plugin version must
 // be removed: the execution world now folds into the mode variants.
-mkdirSync(join(home, '.agent-presets', 'wsl'), { recursive: true })
-writeFileSync(join(home, '.agent-presets', 'wsl', 'agent.cordis.yml'), '# legacy\n', 'utf8')
+writeLegacyPreset(home, 'wsl')
 
 apply(fakeCtx, { route: '/wsl-workspace/api' })
 
@@ -506,8 +485,7 @@ const copiedParsed = yaml.load(copiedMeta)
 assert(copiedParsed.name === 'WSL · Data mode（数据模式）', 'a quoted source display name loses its quotes')
 
 // Stale variant cleanup: a wsl-ghost dir whose source vanished must go.
-mkdirSync(join(home, '.agent-presets', 'wsl-ghost'), { recursive: true })
-writeFileSync(join(home, '.agent-presets', 'wsl-ghost', 'agent.cordis.yml'), '- id: x\n', 'utf8')
+writeLegacyPreset(home, 'wsl-ghost', '- id: x\n')
 // Rerun apply to exercise cleanup.
 rmSync(join(home, 'src-third-party', 'plugin-data', 'trajectory.bin'))
 apply(fakeCtx, { route: '/wsl-workspace/api' })

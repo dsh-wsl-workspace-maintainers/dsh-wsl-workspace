@@ -2,6 +2,98 @@
 
 Single inventory of every test, gate and manual pass in this repository, its run command, its environment prerequisites, and where it lives in the automation. CI wiring: `.github/workflows/ci.yml` (per PR/push), `.github/workflows/compat.yml` (rolling window, weekly/dispatch) and `.github/workflows/drift.yml` (upstream drift radar, weekly/dispatch). Local and CI run the same commands: the `npm run test:*` buckets below.
 
+## Machine-readable test plan
+
+[`ci/test-plan.mjs`](../ci/test-plan.mjs) is the single machine-readable list of bucket argv, OS, WSL matrix, plane, timeout, owner and gate metadata. Package scripts and `ci.yml` invoke buckets; the reachability gate derives registered files from the plan, and the docs-debt gate checks the projection below against it. The prose sections remain the detailed explanation of what each check pins down.
+
+<!-- TEST-PLAN:START -->
+| Bucket | Entry | OS | WSL | Plane | Timeout | Owner | Gate |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `unit` | `npm run test:unit` | `portable` | `—` | `—` | `lint-build 15m` | `lint-build` | `required` |
+| `win32` | `npm run test:win32` | `windows` | `WSL2/lib cell` | `lib` | `wsl-gate 35m` | `wsl-gate` | `required` |
+| `node` | `npm run test:node` | `linux` | `—` | `—` | `runtime-tests 20m` | `runtime-tests` | `required` |
+| `capabilities` | `npm run test:capabilities` | `linux` | `—` | `—` | `runtime-tests 20m` | `runtime-tests` | `required` |
+| `seams` | `npm run test:seams` | `linux` | `—` | `—` | `runtime-tests 20m; suite 15m` | `runtime-tests` | `deliberate-red ledger` |
+| `node-fresh` | `npm run test:node:fresh` | `portable` | `—` | `—` | `local` | `maintainer` | `manual` |
+| `wsl` | `npm run test:wsl` | `windows` | `local distro` | `src` | `local` | `maintainer` | `manual` |
+| `rank` | `npm run test:rank` | `portable` | `—` | `—` | `local` | `maintainer` | `manual` |
+| `profile` | `npm run test:profile` | `linux` | `—` | `—` | `runtime-tests 20m` | `runtime-tests` | `required` |
+| `compat` | `npm run test:compat` | `windows` | `WSL1` | `lib` | `compat-window 40m` | `compat-window` | `scheduled` |
+| `replay` | `npm run test:replay` | `portable` | `—` | `—` | `local` | `maintainer` | `manual` |
+| `mutation` | `npm run test:mutation` | `portable` | `—` | `—` | `local` | `maintainer` | `manual` |
+| `contract` | `npm run test:contract` | `linux` | `—` | `—` | `runtime-tests 20m` | `runtime-tests/release` | `required` |
+| `readings` | `npm run test:readings` | `linux` | `—` | `—` | `runtime-tests 20m` | `runtime-tests/release` | `required` |
+| `apparatus-size` | `npm run test:apparatus-size` | `linux` | `—` | `—` | `lint-build 15m` | `lint-build` | `required` |
+| `shapes` | `npm run test:shapes` | `portable` | `optional` | `—` | `local` | `maintainer` | `manual` |
+| `matrix` | `npm run test:matrix` | `linux` | `—` | `—` | `lint-build 15m` | `lint-build` | `required` |
+| `docs-claims` | `npm run test:docs-claims` | `portable` | `—` | `—` | `local` | `maintainer` | `manual` |
+| `host-probe` | `npm run test:host-probe` | `windows` | `WSL1/2 lib` | `lib` | `wsl-gate 35m` | `wsl-gate` | `required` |
+| `realm-probe` | `npm run test:realm-probe` | `linux` | `—` | `—` | `runtime-tests 20m` | `runtime-tests` | `seam ledger` |
+| `confine-probe` | `npm run test:confine-probe` | `linux` | `—` | `—` | `runtime-tests 20m` | `runtime-tests` | `seam ledger` |
+| `rc2-consumers` | `npm run test:rc2-consumers` | `linux` | `—` | `—` | `runtime-tests 20m` | `runtime-tests` | `seam ledger` |
+| `command-census` | `npm run test:command-census` | `windows` | `WSL1/2 lib` | `lib` | `wsl-gate 35m` | `wsl-gate` | `required` |
+| `world` | `npm run test:world` | `linux` | `—` | `—` | `runtime-tests 20m` | `runtime-tests` | `required` |
+| `client` | `npm run test:client` | `linux` | `—` | `—` | `lint-build 15m` | `lint-build` | `required` |
+| `install` | `npm run test:install` | `linux` | `—` | `—` | `runtime-tests 20m` | `runtime-tests` | `required` |
+| `session` | `npm run test:session` | `windows` | `WSL2` | `lib` | `wsl-gate 35m` | `wsl-gate` | `required` |
+| `three-arm` | `npm run test:three-arm` | `windows` | `WSL2` | `lib` | `local` | `maintainer` | `manual` |
+| `lib-sync` | `npm run verify:lib-sync` | `linux` | `—` | `—` | `lint-build 15m` | `lint-build` | `required` |
+| `verify-lib` | `npm run verify` | `linux` | `—` | `—` | `lint-build 15m` | `lint-build` | `required` |
+| `artifact-identity` | `npm run verify:artifact` | `linux` | `—` | `—` | `lint-build 15m` | `lint-build` | `required` |
+| `typecheck` | `npm run typecheck:gate` | `linux` | `—` | `—` | `runtime-tests 20m` | `runtime-tests` | `required` |
+| `verify-install` | `npm run verify:install` | `linux` | `—` | `—` | `runtime-tests 20m` | `runtime-tests` | `required` |
+| `wsl-src` | `npm run test:wsl-src` | `windows` | `WSL1/2` | `src` | `wsl-gate 35m` | `wsl-gate` | `required` |
+| `wsl-lib` | `npm run test:wsl-lib` | `windows` | `WSL1/2` | `lib` | `wsl-gate 35m` | `wsl-gate` | `required` |
+| `plane-src` | `npm run verify:plane` | `windows` | `WSL1/2` | `src` | `wsl-gate 35m` | `wsl-gate` | `required` |
+| `plane-lib` | `npm run test:plane-lib` | `windows` | `WSL1/2` | `lib` | `wsl-gate 35m` | `wsl-gate` | `required` |
+<!-- TEST-PLAN:END -->
+
+## Risk map
+
+The risk map is generated from the same `ci/test-plan.mjs` metadata as the bucket table. It names the layer, product surface, stable risk ids, oracle and host portability for every bucket; a bucket without this metadata fails `test:unit`.
+
+<!-- TEST-RISK-MAP:START -->
+| Bucket | Layer | Surface | Risk IDs | Oracle | Host |
+| --- | --- | --- | --- | --- | --- |
+| `unit` | `capability` | `path/fs/preset/shell/client/apparatus` | `R-PATH-SHAPE,R-FS-ENCODING,R-FS-LIMITS,R-PRESET-TRANSFORM,R-SHELL-CANCEL,R-CLIENT-STATE,R-APPARATUS-INTEGRITY` | `Pure functions and fake boundaries obey their declared invariants.` | `any` |
+| `win32` | `capability` | `skills/path/fs/shell` | `R-SKILLS-DISCOVERY,R-SKILLS-CACHE,R-PATH-POLICY,R-SHELL-LIFETIME` | `Windows-only adapters preserve the same contracts as the portable core.` | `pinned` |
+| `node` | `capability` | `preset/shell/jobs/search/packaging/apparatus` | `R-PRESET-TRANSFORM,R-PRESET-DECLARATION,R-SHELL-LIFETIME,R-JOBS-OWNERSHIP,R-JOBS-OUTPUT,R-SEARCH-PARSE,R-PACKAGING-CLOSURE,R-APPARATUS-INTEGRITY` | `Real host integration points are mounted, called and observed in the correct realm.` | `pinned` |
+| `capabilities` | `capability` | `path/fs/preset/shell/jobs/search/skills/client/workspace/host` | `R-PATH-SHAPE,R-PRESET-TRANSFORM,R-PRESET-DECLARATION,R-SHELL-LIFETIME,R-JOBS-OWNERSHIP,R-JOBS-OUTPUT,R-SEARCH-LIMITS,R-SKILLS-DISCOVERY,R-SKILLS-CACHE,R-CLIENT-STATE,R-CLIENT-REFERENCES,R-WORKSPACE-LIFECYCLE,R-HOST-COMPAT` | `Neutral capability invariants hold across representative input classes and boundaries without issue-specific hints.` | `pinned` |
+| `seams` | `regression` | `client/search/path/fs/host` | `R-CLIENT-STATE,R-SEARCH-PARSE,R-FS-ENCODING,R-REALM-BOUNDARY` | `The observed red/skip set equals the declared ledger and every probe has a live positive control.` | `pinned` |
+| `node-fresh` | `capability` | `packaging` | `R-PACKAGING-CLOSURE` | `A clean rebuild runs the same node bucket without stale artifacts.` | `pinned` |
+| `wsl` | `e2e` | `path/fs/shell` | `R-PATH-SHAPE,R-FS-ENCODING,R-SHELL-LIFETIME` | `A real distribution completes the smoke round-trip and reports failures explicitly.` | `pinned` |
+| `rank` | `capability` | `skills` | `R-SKILLS-DISCOVERY` | `Provider ranks match the host implementation or fail as not verified.` | `pinned` |
+| `profile` | `regression` | `packaging/preset` | `R-PACKAGING-CLOSURE,R-PRESET-DECLARATION` | `Profile-shaped installs stay isolated and name missing closure packages.` | `pinned` |
+| `compat` | `e2e` | `packaging/host` | `R-PACKAGING-CLOSURE,R-HOST-COMPAT` | `Each declared host release installs, starts, answers and uninstalls in an isolated profile.` | `multi` |
+| `replay` | `discovery` | `multi` | `R-APPARATUS-INTEGRITY` | `Every canonical defect class is re-planted and noticed by a named check.` | `pinned` |
+| `mutation` | `discovery` | `multi` | `R-APPARATUS-INTEGRITY` | `Every high-risk mutant is killed and the overall mutation score stays above the declared floor.` | `pinned` |
+| `contract` | `capability` | `preset/host` | `R-PRESET-DECLARATION,R-HOST-COMPAT` | `Service names, worlds and mounts have no undeclared collision.` | `pinned` |
+| `readings` | `regression` | `release` | `R-APPARATUS-INTEGRITY` | `Release readings are present, current and derived from the shipped tree.` | `pinned` |
+| `apparatus-size` | `regression` | `apparatus` | `R-APPARATUS-INTEGRITY` | `The apparatus stays inside its declared size budget.` | `any` |
+| `shapes` | `capability` | `path/fs/shell` | `R-PATH-SHAPE,R-SHELL-OUTPUT` | `Representative input shapes survive the public execution path.` | `any` |
+| `matrix` | `regression` | `release` | `R-HOST-COMPAT` | `Declared releases and compatibility evidence stay in sync.` | `any` |
+| `docs-claims` | `regression` | `docs` | `R-APPARATUS-INTEGRITY` | `Documentation claims match the code and constants they describe.` | `any` |
+| `host-probe` | `e2e` | `host` | `R-HOST-COMPAT,R-APPARATUS-INTEGRITY` | `A real host exposes the expected plugin surface and reports its own premises.` | `multi` |
+| `realm-probe` | `regression` | `host/path/fs` | `R-REALM-BOUNDARY` | `The same call answers in one realm and fails in the other, and the mutation removes the token.` | `pinned` |
+| `confine-probe` | `regression` | `path/fs/host` | `R-PATH-POLICY,R-REALM-BOUNDARY` | `Sandbox ownership is observed in both the root and generated world.` | `pinned` |
+| `rc2-consumers` | `capability` | `host/workspace` | `R-REALM-BOUNDARY,R-WORKSPACE-LIFECYCLE` | `Each derived consumer is mounted and called once with its realm recorded.` | `pinned` |
+| `command-census` | `capability` | `shell` | `R-SHELL-LIFETIME,R-SHELL-CANCEL,R-SHELL-OUTPUT` | `Representative real commands settle inside their own deadline without protocol leakage.` | `pinned` |
+| `world` | `regression` | `path/fs/search/client` | `R-PATH-SHAPE,R-SEARCH-LIMITS,R-CLIENT-REFERENCES` | `Every provider derives the same world for the same cwd or refuses explicitly.` | `pinned` |
+| `client` | `regression` | `client` | `R-CLIENT-STATE,R-CLIENT-REFERENCES,R-WORKSPACE-LIFECYCLE` | `The committed client renders every reachable state and dispatches the expected action.` | `pinned` |
+| `install` | `regression` | `packaging` | `R-PACKAGING-CLOSURE` | `Every supported install shape loads the published entry or names the missing closure.` | `pinned` |
+| `session` | `e2e` | `shell/path/fs/skills/jobs` | `R-SHELL-LIFETIME,R-PATH-SHAPE,R-SKILLS-DISCOVERY,R-JOBS-OUTPUT` | `One real WSL session completes all six tool tasks with per-cell ceilings.` | `pinned` |
+| `three-arm` | `e2e` | `host/workspace` | `R-PATH-SHAPE,R-REALM-BOUNDARY,R-WORKSPACE-LIFECYCLE` | `A/B/C attribute a boundary failure only when both prerequisite arms pass.` | `pinned` |
+| `lib-sync` | `static` | `packaging` | `R-PACKAGING-CLOSURE,R-APPARATUS-INTEGRITY` | `Committed lib bytes exactly match HEAD.` | `any` |
+| `verify-lib` | `static` | `packaging` | `R-PACKAGING-CLOSURE` | `Every builtin call in lib has a matching node: import.` | `any` |
+| `artifact-identity` | `static` | `packaging` | `R-PACKAGING-CLOSURE,R-APPARATUS-INTEGRITY` | `Ignore-scripts and prepack builds produce byte-identical tarballs.` | `any` |
+| `typecheck` | `static` | `apparatus` | `R-APPARATUS-INTEGRITY` | `Type errors do not exceed the declared baseline.` | `pinned` |
+| `verify-install` | `static` | `packaging` | `R-PACKAGING-CLOSURE` | `The install tree satisfies the package manifest and runtime closure.` | `any` |
+| `wsl-src` | `e2e` | `path/fs/shell/search/host` | `R-PATH-SHAPE,R-SHELL-LIFETIME,R-SEARCH-PARSE,R-HOST-COMPAT` | `The src plane passes the real-WSL compatibility sequence.` | `pinned` |
+| `wsl-lib` | `e2e` | `path/fs/shell/search/host` | `R-PATH-SHAPE,R-SHELL-LIFETIME,R-SEARCH-PARSE,R-HOST-COMPAT` | `The shipped lib plane passes the same real-WSL sequence.` | `pinned` |
+| `plane-src` | `e2e` | `path/fs/shell/search/host` | `R-APPARATUS-INTEGRITY,R-HOST-COMPAT` | `Every src-plane log contains the expected module reading.` | `pinned` |
+| `plane-lib` | `e2e` | `path/fs/shell/search/host` | `R-APPARATUS-INTEGRITY,R-HOST-COMPAT` | `Every lib-plane log contains the expected module reading.` | `pinned` |
+<!-- TEST-RISK-MAP:END -->
+
 ## A. Pure-node unit bucket — `npm run test:unit` (+ `npm run test:win32` on windows), no host packages needed
 
 | Check | What it pins down | Prereq | CI home |
@@ -112,7 +204,7 @@ Verifier controls run here: a log with no plane line → rc 1; a `src` log check
 
 | `tests/support/g5-session-probe.mjs` (`npm run test:session`) | **a real host, one real session, six real tool calls** (issue #101, G5). Boots the product's own generated world — the variant text comes from `transformPresetForWsl()` over the shipped `standard` preset, and the `wsl-world` group is inserted into a real profile's overlay **verbatim** (the group's YAML is already an entry list) — then calls, in one `\\wsl.localhost\\<distro>\\…` session: `bash`, `read`, `grep`, `glob`, `read_image` (`/tmp` PNG written through the world), and `bash` `run_in_background` → `job_output`. Every cell carries a **ceiling** in its own row (`bash` 25 s cold, the rest 15 s): issue #25 was "every request takes about thirty seconds and then ends", and a per-call ceiling is the only reading that turns that into a red row instead of a slow pass. `@deepseek-ai/dsh-jobs` is pinned into the closure now, and `tool-job-output` is a **declared not-measured** cell: the job tools check the agent registry for a live owner before they answer, a probe carries a synthetic session, and the row therefore prints the reason (never a pass) — the day it answers with bytes the declaration reddens and must be deleted. Cells are the map's eight: a `file:` row that never starts (#89), a bash that cannot start (#50/#51), a `read_image` the realm cannot serve (#54), a `job_output` that is always empty (#56), and the drive/UNC translation #86 lost. Row `world-rows-activated` is `inactiveDetail()` over the loader, so "some row did not reach state 2" is named rather than felt. The reading a `compatible` declaration should rest on (R4 in #101) — `scripts/verify-dsh-compat.sh` answers install/start/uninstall, this answers "and the six tools work". A cell the machine cannot answer is a red row with the reason, never a skip. Wired into `wsl-gate` on the **lib plane, WSL2 only**: the world's rows point at `lib/*.js` by construction (so the src pass measures nothing extra), and WSL1's wait surface is a different reading that has not been taken yet | Windows + a WSL distribution (`WSL_COMPAT_DISTRO`, default `Ubuntu`; CI sets `Ubuntu-24.04`) + `node ci/install-pinned.mjs` + a built `lib/` | ci.yml#wsl-gate (lib plane, WSL2) |
 
-
+| `tests/support/three-arm-runner.mjs` (`npm run test:three-arm`) | **A/B/C attribution for Host/plugin boundaries**. Runs the same scenario in three isolated InProcessDriver sessions: A Windows Host baseline, B generated WSL world, C real WSL UNC workspace/session crossing into a Host service. Records cwd, provider/realm, argv, exit code, side effects and model requests; C is blocked when A or B fails. Default scenario is the issue-neutral `neutral-boundary`; `forge-branches` remains an explicit #146 regression. Default driver is in-process and does not require backroom. Current neutral reading: A/B/C pass, so #146 remains environment-specific and is not reproduced by this scenario. | Windows + WSL2 + pinned closure + built `lib/` | manual until #146 is adjudicated |
 
 ## E. Compatibility matrix
 

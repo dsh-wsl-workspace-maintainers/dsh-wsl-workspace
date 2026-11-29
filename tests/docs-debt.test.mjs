@@ -21,6 +21,9 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import yaml from 'js-yaml'
+import { RISKS, TEST_PLAN, testPlanCatalogRows, testPlanRiskRows } from '../ci/test-plan.mjs'
 import { subjectExists } from './parity/derive.mjs'
 import {
   APPLICABLE_CLAIMS, APPLICABLE_WATCHED_CONSTANTS, CLAIMS, DECLARED_RED_CLAIMS, GREEN_CLAIMS,
@@ -170,6 +173,58 @@ test('a claim whose subject is absent here is neither passing nor failing', () =
     assert.ok(claim.not_applicable_without === undefined || subjectExists(claim.not_applicable_without),
       `${claim.id} is being compared, so its subject must exist`)
   }
+})
+
+test('the check catalogue projects every planned bucket and metadata layer', () => {
+  const catalog = readFileSync(new URL('../docs/CHECK-CATALOG.md', import.meta.url), 'utf8')
+  const section = catalog.match(/<!-- TEST-PLAN:START -->([\s\S]*?)<!-- TEST-PLAN:END -->/)?.[1]
+  assert.ok(section !== undefined, 'CHECK-CATALOG.md has no machine-checked test-plan projection')
+  const rows = section.split(/\r?\n/).map(line => line.trim()).filter(line => line.startsWith('| `'))
+  assert.deepEqual(rows, testPlanCatalogRows(),
+    'the catalogue bucket table must be regenerated from ci/test-plan.mjs after a plan change')
+})
+
+test('every bucket has a complete risk-map entry', () => {
+  const layers = new Set(['regression', 'capability', 'boundary', 'e2e', 'discovery', 'static'])
+  const surfaces = new Set(['path/fs', 'shell', 'jobs', 'search', 'skills', 'preset', 'client', 'workspace', 'packaging', 'host', 'apparatus', 'docs', 'release', 'multi'])
+  for (const [id, bucket] of Object.entries(TEST_PLAN.buckets)) {
+    assert.ok(layers.has(bucket.layer), `${id} has an unknown layer: ${bucket.layer}`)
+    assert.ok(Array.isArray(bucket.surface) && bucket.surface.length > 0, `${id} has no surface`)
+    for (const surface of bucket.surface) assert.ok(surfaces.has(surface), `${id} has an unknown surface: ${surface}`)
+    assert.ok(Array.isArray(bucket.riskIds) && bucket.riskIds.length > 0, `${id} has no risk ids`)
+    assert.equal(new Set(bucket.riskIds).size, bucket.riskIds.length, `${id} has duplicate risk ids`)
+    for (const riskId of bucket.riskIds) assert.ok(RISKS[riskId] !== undefined, `${id} names an unknown risk: ${riskId}`)
+    assert.ok(typeof bucket.oracle === 'string' && bucket.oracle.length > 20, `${id} has no oracle`)
+    assert.ok(typeof bucket.portability?.host === 'string' && bucket.portability.host !== '', `${id} has no host portability`)
+  }
+  for (const [riskId, risk] of Object.entries(RISKS)) {
+    assert.ok(surfaces.has(risk.surface), `${riskId} has an unknown surface: ${risk.surface}`)
+    assert.ok(typeof risk.invariant === 'string' && risk.invariant.length > 20, `${riskId} has no invariant`)
+    assert.ok(Object.values(TEST_PLAN.buckets).some(bucket => bucket.riskIds.includes(riskId)), `${riskId} is not referenced by any bucket`)
+  }
+})
+
+test('the check catalogue projects the risk map', () => {
+  const catalog = readFileSync(new URL('../docs/CHECK-CATALOG.md', import.meta.url), 'utf8')
+  const section = catalog.match(/<!-- TEST-RISK-MAP:START -->([\s\S]*?)<!-- TEST-RISK-MAP:END -->/)?.[1]
+  assert.ok(section !== undefined, 'CHECK-CATALOG.md has no machine-checked risk-map projection')
+  const rows = section.split(/\r?\n/).map(line => line.trim()).filter(line => line.startsWith('| `'))
+  assert.deepEqual(rows, testPlanRiskRows(),
+    'the catalogue risk map must be regenerated from ci/test-plan.mjs after a metadata change')
+})
+
+test('the CI WSL matrix and job budget match the plan', () => {
+  const workflow = yaml.load(readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8'))
+  const job = workflow.jobs['wsl-gate']
+  const planned = TEST_PLAN.matrices.wsl
+  assert.equal(job['runs-on'], planned.runner)
+  assert.equal(job['timeout-minutes'], planned.timeoutMinutes)
+  assert.equal(job.strategy['fail-fast'], planned.failFast)
+  assert.deepEqual(job.strategy.matrix.wslVersion, planned.axes.wslVersion)
+  assert.deepEqual(job.strategy.matrix.plane, planned.axes.plane)
+  assert.deepEqual(job.strategy.matrix.exclude, planned.exclude)
+  assert.equal(job.env.WSL_COMPAT_DISTRO, planned.distribution)
+  assert.equal(job.env.WSL_COMPAT_USER, planned.user)
 })
 
 test('the four outcomes a claim can have are all reachable from this registry', async () => {

@@ -133,25 +133,6 @@ test('a chunk that lands during the stderr wait still reaches the spill file', a
   assert.ok(directory.length > 0)
 })
 
-test('the record offset is a byte offset, so slicing to it drops whole lines', () => {
-  // Why `this.out.length` replaced `done.recordStart` as the spill's bound. `recordStart` is a **byte**
-  // offset into the window (that is what `readRecord` returns and what the answer is sliced with), so
-  // it is a *position*, not a *boundary for the file*. Everything after it — the tail of the last
-  // chunk, which is exactly what arrived during the stderr wait on WSL1 — belongs in the file too.
-  //
-  // Kept as a named assertion because the value of the fix is entirely in this difference: reverting
-  // one number puts the missing bytes back, and nothing else notices.
-  const window = Buffer.from('1\n2\n3\n4\n', 'utf8')
-  const recordStart = 4// a byte offset: `4\n` starts here
-  assert.equal(window.subarray(0, recordStart).toString('utf8'), '1\n2\n',
-    'a byte offset lands mid-line, which is why it cannot serve as the file boundary')
-  assert.ok(window.subarray(recordStart).length > 0,
-    'bytes exist after the record, and the old argument dropped them')
-  // The bound the fix uses: the whole window. `spillWindow` strips the records on the way in, so
-  // nothing internal leaks.
-  assert.equal(window.subarray(0, window.length).toString('utf8'), '1\n2\n3\n4\n',
-    'the window length is the whole command output, records excluded by stripRecords')
-})
 test('the stdout spill is taken after the stderr wait, and to the whole window', () => {
   // The two properties above are arithmetic; this one is about **where the call sits**, and no
   // offline test of `spillWindow` can see it. The mutation check proved that: reverting the order

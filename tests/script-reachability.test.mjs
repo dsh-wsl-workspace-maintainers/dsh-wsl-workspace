@@ -30,6 +30,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { TEST_PLAN } from '../ci/test-plan.mjs'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -72,6 +73,81 @@ function scripts() {
     targets: scriptTargets(command),
   }))
 }
+
+/** Repository paths named by a planned argv array (node --test may name several files). */
+function argvTargets(argv = []) {
+  if (!['node', 'npx', 'bash'].includes(argv[0])) return []
+  return argv.slice(1).filter(token => !token.startsWith('-')
+    && !token.endsWith('.log')
+    && (token.startsWith('.') || token.includes('/')))
+}
+
+/** The bucket ids behind the manifest's thin `test:*` entry points. */
+function testBucketIds() {
+  return scripts()
+    .filter(script => script.name.startsWith('test:'))
+    .map(script => script.command.match(/^node ci\/test-plan\.mjs ([A-Za-z0-9:_-]+)$/)?.[1])
+    .filter(Boolean)
+}
+
+function plannedTestSteps() {
+  return testBucketIds().flatMap(id => TEST_PLAN.buckets[id]?.steps ?? [])
+}
+
+/**
+ * Plan-aware counterpart of scripts/check-unit-closure.mjs.
+ *
+ * The package entry is now a thin bucket call, so the original script's manifest scan can only see
+ * ci/test-plan.mjs. Keep the same install-closure contract here, where the actual unit argv is
+ * available, including the original positive controls.
+ */
+function unitExternalImports(entry, seen = new Set(), found = []) {
+  if (seen.has(entry)) return found
+  seen.add(entry)
+  let source
+  try {
+    source = readFileSync(entry, 'utf8')
+  } catch {
+    return found
+  }
+  const pkg = manifest()
+  const installed = new Set([...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.devDependencies ?? {})])
+  const pattern = /(?:^|\n)\s*(?:import|export)[^'"\n]*?from\s+['"]([^'"]+)['"]|import\s*\(\s*['"]([^'"]+)['"]\s*\)/g
+  for (const match of source.matchAll(pattern)) {
+    const specifier = match[1] ?? match[2]
+    if (specifier === undefined || specifier.startsWith('node:') || specifier.startsWith('.')) continue
+    if (!specifier.startsWith('@') && !specifier.includes('/')) {
+      if (!specifier.startsWith('@deepseek-ai/') && !installed.has(specifier)) found.push({ package: specifier, from: entry })
+      continue
+    }
+    const name = specifier.startsWith('@') ? specifier.split('/').slice(0, 2).join('/') : specifier
+    if (name.startsWith('@deepseek-ai/') || name.startsWith('@cordisjs/')) found.push({ package: name, from: entry })
+    else if (!installed.has(name)) found.push({ package: name, from: entry })
+  }
+  for (const match of source.matchAll(/(?:^|\n)\s*(?:import|export)[^'"\n]*?from\s+['"](\.[^'"]+)['"]/g)) {
+    const base = resolve(dirname(entry), match[1])
+    const next = [base, `${base}.ts`, `${base}.mjs`, `${base}.js`]
+      .find(candidate => existsSync(candidate))
+    if (next !== undefined) unitExternalImports(next, seen, found)
+  }
+  return found
+}
+
+test('the planned pure-node unit bucket stays installable with npm ci alone', () => {
+  // Positive controls: the walker must see the known host import and must accept the shared module
+  // that was split out precisely so the unit bucket can import it without the pinned host tree.
+  assert.ok(unitExternalImports(join(repoRoot, 'src/host/wsl-bash-tool.ts'))
+    .some(entry => entry.package === '@deepseek-ai/schemastery'))
+  assert.deepEqual(unitExternalImports(join(repoRoot, 'src/shared/wsl-stdin.ts')), [])
+
+  const unit = TEST_PLAN.buckets.unit.steps.find(entry => entry.id === 'unit-files')
+  assert.ok(unit !== undefined, 'the unit bucket lost its file-list step')
+  const files = unit.argv.slice(unit.argv.indexOf('--test') + 1)
+  const offenders = files.flatMap(file => unitExternalImports(join(repoRoot, file)))
+  assert.deepEqual(offenders, [],
+    `the planned unit bucket reaches packages npm ci does not install:\n`
+    + offenders.map(entry => `  ${entry.package} imported from ${entry.from.slice(repoRoot.length + 1)}`).join('\n'))
+})
 
 /**
  * Repository-relative paths a **runner script** names, wherever it names them.
@@ -167,6 +243,26 @@ test('the extractor reads the targets out of a script, and skips what is not a p
   )
 })
 
+test('every planned package entry is a thin bucket call, and every bucket has runnable steps', () => {
+  for (const [id, bucket] of Object.entries(TEST_PLAN.buckets)) {
+    if (bucket.script !== undefined) {
+      assert.equal(manifest().scripts[bucket.script], `node ci/test-plan.mjs ${id}`,
+        `${bucket.script} must invoke its bucket rather than carry a second argv list`)
+    }
+    assert.ok(Array.isArray(bucket.steps) && bucket.steps.length > 0, `${id} has no steps`)
+    assert.equal(new Set(bucket.steps.map(entry => entry.id)).size, bucket.steps.length,
+      `${id} has duplicate step ids`)
+    for (const entry of bucket.steps) {
+      assert.ok(Array.isArray(entry.argv) || typeof entry.bucket === 'string',
+        `${id}/${entry.id} has neither argv nor a bucket reference`)
+    }
+  }
+  for (const script of scripts().filter(entry => entry.name.startsWith('test:'))) {
+    assert.match(script.command, /^node ci\/test-plan\.mjs [A-Za-z0-9:_-]+$/,
+      `${script.name} is not a thin bucket entry: ${script.command}`)
+  }
+})
+
 test('every script that names a file names a file that exists', () => {
   // The defect that motivated this gate, checked against the manifest rather than a remembered
   // list of scripts: a `&&` chain into a file no branch carries fails here before it reaches CI.
@@ -188,6 +284,16 @@ test('every script that names a file names a file that exists', () => {
       if (!existsSync(join(repoRoot, target))) dangling.push({ script: script.name, target })
     }
   }
+  // The manifest now names only bucket entry points. Check the argv these buckets actually run as
+  // well, otherwise moving a path out of package.json would make this gate blind to it.
+  for (const [id, bucket] of Object.entries(TEST_PLAN.buckets)) {
+    for (const entry of bucket.steps) {
+      for (const target of argvTargets(entry.argv)) {
+        if (generated.isGenerated(target)) continue
+        if (!existsSync(join(repoRoot, target))) dangling.push({ script: `${id}/${entry.id}`, target })
+      }
+    }
+  }
   assert.deepEqual(dangling, [],
     `script(s) point at file(s) this repository does not contain:\n`
     + dangling.map(entry => `  ${entry.script} → ${entry.target}`).join('\n')
@@ -198,19 +304,17 @@ test('the unit bucket registers test files, and every test file is registered so
   // Both directions, because each fails on its own and neither is implied by the other:
   // a bucket naming a file that is gone fails above; a file that nothing runs is the quieter one,
   // because it can be edited forever and never tell anyone anything.
-  const buckets = scripts().filter(script => script.name.startsWith('test:'))
-  // `--test` takes several files, so the command string is scanned for paths rather than reusing
-  // `scriptTargets`, which reports only the first non-flag token — here that is the runner's own flag.
-  // The scripts the buckets invoke are scanned too: a suite registered as a `[label, argv]` array
-  // inside `scripts/run-seams.mjs` is run by CI while appearing in no `test:*` string, and calling it
+  const steps = plannedTestSteps()
+  // `--test` takes several files, so every repository path in the planned argv is registered. The
+  // scripts those buckets invoke are scanned too: a suite registered as a `[label, argv]` array
+  // inside `scripts/run-seams.mjs` is run by CI while appearing in no command string, and calling it
   // an orphan would be the tool's blind spot reported as a finding about the repository.
   const mentioned = new Set([
-    ...buckets.flatMap(script => script.command.split(/\s+/))
-      .filter(token => token.startsWith('tests/') || token.startsWith('scripts/')),
-    // Seeded with the `scripts/` files the buckets invoke, which is `test:seams → run-seams.mjs`
-    // today. Derived from the manifest rather than listed, so adding a runner needs no edit here.
+    ...steps.flatMap(entry => entry.argv ?? []).filter(token => token.startsWith('tests/')),
+    // Seeded with the `scripts/` files the buckets invoke, which includes `test:seams →
+    // run-seams.mjs`. Derived from the plan rather than listed, so adding a runner needs no edit here.
     ...pathsNamedByScripts(
-      buckets.flatMap(script => script.targets).filter(target => target.startsWith('scripts/')),
+      steps.flatMap(entry => entry.argv ?? []).filter(token => token.startsWith('scripts/')),
     ),
   ])
   // Positive control: the set is not empty, so "every named file exists" is about content and not

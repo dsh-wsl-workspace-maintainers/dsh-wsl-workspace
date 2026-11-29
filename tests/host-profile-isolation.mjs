@@ -25,10 +25,10 @@
  *   node tests/host-profile-isolation.mjs
  */
 
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { createTempDir, writeFiles, writeLegacyPreset } from './support/fixture-recipes.mjs'
 
 const NAME = 'HOST PROFILE ISOLATION'
 const isWin = process.platform === 'win32'
@@ -197,12 +197,12 @@ const scratch = []
  *                     from the copied manifest, so no arm is rigged by this file.
  */
 function buildArm(spec) {
-  const arm = mkdtempSync(join(tmpdir(), `dsh-wsl-arm${spec.n}-`))
+  const arm = createTempDir(`dsh-wsl-arm${spec.n}-`)
   scratch.push(arm)
   const nm = join(arm, 'node_modules')
   const pkgDir = join(nm, 'dsh-wsl-workspace')
   mkdirSync(pkgDir, { recursive: true })
-  writeFileSync(join(arm, 'package.json'), JSON.stringify({ name: `profile-arm-${spec.n}`, private: true, version: '0.0.0' }, null, 2) + '\n')
+  writeFiles(arm, { 'package.json': JSON.stringify({ name: `profile-arm-${spec.n}`, private: true, version: '0.0.0' }, null, 2) + '\n' })
   cpSync(join(repoRoot, 'package.json'), join(pkgDir, 'package.json'))
   cpSync(join(repoRoot, 'lib'), join(pkgDir, 'lib'), { recursive: true })
 
@@ -224,13 +224,12 @@ function buildArm(spec) {
     link(pick, join(pkgDir, 'node_modules', name))
   }
 
-  const home = mkdtempSync(join(tmpdir(), `dsh-wsl-home${spec.n}-`))
+  const home = createTempDir(`dsh-wsl-home${spec.n}-`)
   scratch.push(home)
   // A leftover of the retired directory mechanism. Its removal lives AFTER the
   // generation loop, so whether it survived is the readout of whether that loop
   // completed — the same signal the report read off a real deployment.
-  mkdirSync(join(home, '.agent-presets', 'wsl-ghost'), { recursive: true })
-  writeFileSync(join(home, '.agent-presets', 'wsl-ghost', 'agent.cordis.yml'), '# stale\n', 'utf8')
+  writeLegacyPreset(home, 'wsl-ghost', '# stale\n')
 
   return { arm, nm, pkgDir, home, entry: join(pkgDir, 'lib', 'index.js') }
 }
@@ -386,7 +385,7 @@ const PROBE_SOURCE = [
  */
 async function esmProbe(arm) {
   const file = join(dirname(arm.entry), 'peer-probe.mjs')
-  writeFileSync(file, PROBE_SOURCE, 'utf8')
+  writeFiles(dirname(file), { 'peer-probe.mjs': PROBE_SOURCE })
   const module = await import(pathToFileURL(file).href)
   return module.probed
 }

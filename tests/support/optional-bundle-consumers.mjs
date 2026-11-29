@@ -32,11 +32,12 @@
 // The mechanical traps are rc2-consumers': one boot per arm, a real Session, the realm positive
 // control, and mountedRow refusing a copy from another release.
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { repoRoot, hostFile, mountedRow, mountedPath, canonicalUrl, inactiveDetail } from './host-closure.mjs'
 import { finish } from './report.mjs'
+import { shippedPresetBody } from './profile-factory.mjs'
 
 const row = mountedRow
 const unwrap = namespace => namespace.default ?? namespace
@@ -87,13 +88,7 @@ const { Context } = unwrap(await import(canonicalUrl(hostFile('@deepseek-ai/cord
 const ISOLATE = Context.isolate ?? Symbol.for('cordis.isolate')
 
 const { transformPresetForWsl } = await import(canonicalUrl(join(repoRoot, 'src', 'host', 'variants.ts')))
-const preset = readFileSync(presetFile, 'utf8').split('\n')
-const pluginsAt = preset.findIndex(line => /^ +plugins:\s*$/.test(line))
-if (pluginsAt < 0) throw new Error('the shipped standard preset carries no plugins: block')
-const indent = /^(\s*)/.exec(preset[pluginsAt + 1])[1].length
-let end = preset.length
-for (let i = pluginsAt + 1; i < preset.length; i += 1) if (/^[A-Za-z]/.test(preset[i])) { end = i; break }
-const source = preset.slice(pluginsAt + 1, end).map(line => line.replace(new RegExp(`^ {${indent}}`), '')).join('\n')
+const source = shippedPresetBody(presetFile)
 const persistent = {
   relayPath: libPath('wsl-relay.js'), nodePath: process.execPath.replaceAll('\\', '/'),
   sandboxPath: libPath('wsl-sandbox.js'), bashPath: libPath('wsl-bash-tool.js'),

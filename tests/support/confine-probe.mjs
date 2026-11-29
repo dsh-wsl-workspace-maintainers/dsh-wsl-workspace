@@ -46,6 +46,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { hostFile, canonicalUrl, mountedPath } from './host-closure.mjs'
 import { finish } from './report.mjs'
+import { shippedPresetBody } from './profile-factory.mjs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -150,14 +151,7 @@ try {
   // preset. The roster needs a full app boot, so the input here is the release's shipped preset
   // document (`<dsh-web-app>/presets/ptc.patch.yml`), whose `config.plugins:` block IS that
   // composition; it is dedented by a constant amount and otherwise kept line-for-line.
-  const patchLines = readFileSync(ptcPresetPatchPath, 'utf8').split('\n')
-  const pluginsAt = patchLines.findIndex(l => /^ +plugins:\s*$/.test(l))
-  if (pluginsAt < 0) throw new Error(`${ptcPresetPatchPath}: no plugins: block`)
-  const pluginsIndent = /^(\s*)/.exec(patchLines[pluginsAt + 1])[1].length
-  let pluginsEnd = patchLines.length
-  for (let i = pluginsAt + 1; i < patchLines.length; i++) if (/^[A-Za-z]/.test(patchLines[i])) { pluginsEnd = i; break }
-  const sourceComposition = patchLines.slice(pluginsAt + 1, pluginsEnd)
-    .map(l => l.replace(new RegExp(`^ {${pluginsIndent}}`), '')).join('\n').replace(/\n+$/, '\n')
+  const sourceComposition = shippedPresetBody(ptcPresetPatchPath)
   const { transformPresetForWsl } = await import(at(join(repoRoot, 'src', 'host', 'variants.ts')))
   const libPath = f => join(repoRoot, 'lib', f).replace(/\\/g, '/')
   // The session tier, which is what `src/index.ts:1084` picks unless DSH_WSL_PTY_SHELL=1: the

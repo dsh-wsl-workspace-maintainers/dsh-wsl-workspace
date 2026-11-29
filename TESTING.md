@@ -4,8 +4,10 @@
 
 This document describes how to verify `dsh-wsl-workspace` after a change or before a release. The suite covers unit tests, the two preset-channel integration tests (the retired directory generation and the declaration generation), a real-WSL smoke test, and a post-build lib verification gate.
 
+The machine-readable source for test buckets, argv, OS/WSL matrix, plane, timeout, owner and gate metadata is [`ci/test-plan.mjs`](ci/test-plan.mjs). Package scripts and CI invoke those buckets; [docs/CHECK-CATALOG.md](docs/CHECK-CATALOG.md) is the human catalogue and is checked against the plan.
+
 > **Fast path (same commands CI runs):** after `npm ci && node ci/install-pinned.mjs`,
-> run `npm run test:unit`, `npm run test:client`, `npm run test:node`, `npm run test:world`,
+> run `npm run test:unit`, `npm run test:client`, `npm run test:node`, `npm run test:capabilities`, `npm run test:world`,
 > `npm run test:install`, `npm run test:profile`, `npm run test:wsl`
 > (Windows + a real distribution), `npm run typecheck:gate` and `npm run verify:artifact`.
 > Before a release, also `npm run test:session` (needs Windows + a distribution).
@@ -26,7 +28,7 @@ This document describes how to verify `dsh-wsl-workspace` after a change or befo
 Run the unit tests from the plugin directory:
 
 ```powershell
-node --experimental-strip-types --test tests/variants.test.ts tests/fs-execution-context.test.ts tests/shell.test.ts tests/paths.test.ts tests/wsl-skills.test.ts
+npm run test:unit
 ```
 
 Coverage:
@@ -74,6 +76,26 @@ npm run test:session
 ```
 
 `tests/support/g5-session-probe.mjs` boots a real profile with the product's **own generated world** inserted verbatim, then calls `bash`, `read`, `grep`, `glob`, `read_image` and (where a jobs registry is mounted) `bash` + `job_output` inside one `\\wsl.localhost\<distro>\…` session. It needs Windows, a WSL distribution (`WSL_COMPAT_DISTRO`, default `Ubuntu`), the pinned closure and a built `lib/`. It runs in `wsl-gate` on the lib plane (WSL2), and it is the reading a `compatible` declaration should rest on — the compat script answers install/start/uninstall, this answers "and the six tools work".
+
+## Neutral capability and boundary matrix
+
+```powershell
+npm run test:capabilities
+```
+
+`tests/capabilities/` holds issue-neutral invariants over path/fs, preset generation, shell/jobs, search, skills, client APIs and workspace lifecycle. Cases are selected by equivalence class and real boundaries — empty, malformed, threshold−1/threshold/+1, NUL/UTF-16, cancellation, timeout, exactly-once, partial failure and rollback — rather than enumerating ordinary values. These tests run with the pinned host closure in `runtime-tests`; they are separate from pure-node unit tests and from issue-specific regression locks.
+
+The discovery gate is `npm run test:mutation`. It reuses `tests/replay/run.mjs`, requires every canonical high-risk plant to be killed, and enforces an overall mutation score of at least 85%. It is maintainer-only because it temporarily plants defects in a clean working tree.
+
+## Three-arm Host / plugin / boundary attribution
+
+```powershell
+npm run test:three-arm
+```
+
+`tests/support/three-arm-runner.mjs` runs the same scenario through three isolated InProcessDriver sessions: **A** is the Windows Host baseline, **B** is the generated WSL world, and **C** is a real WSL UNC workspace/session crossing back into a Host service. The default `neutral-boundary` scenario checks only host/plugin invariants and records cwd, provider/realm, argv, exit code, side effects and model requests for each arm. The issue-specific `forge-branches` regression remains available with `--scenario forge-branches`. C is not run when A or B fails, so a boundary failure cannot be misattributed. The default driver is in-process and does not require backroom.
+
+An external maintainer can explicitly select the optional HTTP transport with `npm run test:three-arm -- --driver backroom`. Set `DSH_BACKROOM_BASE` and `DSH_BACKROOM_SESSION_KEY`; the remote host must already provide the `three-arm` preset, or `DSH_BACKROOM_BRIDGE_PRESET` / `DSH_BACKROOM_BRIDGE_PRESET_A` / `DSH_BACKROOM_BRIDGE_PRESET_B` / `DSH_BACKROOM_BRIDGE_PRESET_C` can name installed presets. This path only changes transport: the scenario, assertions, telemetry fields and zero-model-request requirement stay the same. Without those variables and without `--driver backroom`, the in-process path remains the only required one.
 
 ## Provider parity and compatibility checks
 

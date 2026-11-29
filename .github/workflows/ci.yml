@@ -36,7 +36,7 @@ jobs:
           cache: npm
       - run: npm ci
       - name: committed lib/ is what HEAD says it is (before anything can rewrite it)
-        run: node scripts/verify-lib-sync.mjs --check-only
+        run: npm run verify:lib-sync
       - name: verify-lib on the committed lib/
         run: npm run verify
       - name: pure-node unit bucket
@@ -54,17 +54,15 @@ jobs:
             exit 1
           fi
       - name: artifact identity (three packs agree; TESTING.md contract)
-        run: node scripts/verify-artifact-identity.mjs
+        run: npm run verify:artifact
       # The size red line: apparatus (tests/ + scripts/) may not outgrow the product it defends.
       - name: apparatus stays within its size ceiling
         run: npm run test:apparatus-size
       - name: release behaviour matrix shape (rows, verdicts, ledger lines)
         # The document a version is gated on, read by code: its rows, its verdicts and the ledger line
-        # a DEFECT owes. `--self-test` re-runs the audit over four mutated copies every frame, so the
-        # gate cannot rot into one that has only ever been seen green.
-        run: |
-          npm run test:matrix
-          node scripts/check-release-matrix.mjs --self-test
+        # a DEFECT owes. The bucket also runs `--self-test`, which audits four mutated copies every
+        # frame, so the gate cannot rot into one that has only ever been seen green.
+        run: npm run test:matrix -- --self-test
 
   runtime-tests:
     name: node buckets against the pinned host tree (ubuntu)
@@ -91,6 +89,8 @@ jobs:
         run: node ci/install-pinned.mjs
       - name: node bucket (build + host-package tests + host pair + rank --strict)
         run: npm run test:node
+      - name: neutral capability and boundary matrix
+        run: npm run test:capabilities
       # The world-consistency table (#101): one cwd table fed to every provider that decides which
       # distribution and Linux directory a session is in. Needs the pinned host tree (schemastery).
       - name: world-consistency table
@@ -110,7 +110,7 @@ jobs:
       - name: install shapes (manifest surface + a profile-shaped load)
         run: npm run test:install
       - name: typecheck does not grow past its recorded baseline
-        run: node scripts/typecheck-gate.mjs
+        run: npm run typecheck:gate
       - name: clean npm install of the packed tarball
         run: npm run verify:install
       # Expected green, and it runs where a green belongs: after `verify:install`, before the
@@ -279,126 +279,18 @@ jobs:
         if: matrix.plane == 'lib' && matrix.wslVersion == 2
         run: npm run test:session
       - name: run the src-plane gates
-        # The src pass — the behaviour the gates had before `lib` was ever loaded. `lib/` is what
-        # ships (issue #44 §1), so this half is the comparison arm rather than the product claim: it is
-        # kept because a difference between the planes is exactly the signal the second pass exists to
-        # catch, and it now runs on its own runner instead of standing in front of the lib pass.
+        # The bucket owns the driver argv, per-driver logs, timing and fail-aggregation. It keeps the
+        # src comparison arm intact: a red gate must not hide the remaining gates in this cell.
         if: matrix.plane == 'src'
-        run: |
-          # GitHub's bash runs with -e: every guard below must be compound,
-          # or the first red kills the loop and the remaining gates go dark
-          # (frame 3 did exactly that after shell-extra).
-          FAIL=0
-          # `$SECONDS` per gate, printed next to its rc: the gate step is a dozen drivers in one
-          # shell, and without this line the only way to learn *which* driver owned the frame's
-          # wall time is to download the log artifacts and read their JSON readings — which is
-          # exactly how the 215-second driver behind this branch's timing note was found.
-          run_one() {
-            local name="$1"; shift
-            local rc=0
-            local t0=$SECONDS
-            echo "::group::$name"
-            "$@" > "logs/$name.log" 2>&1 || rc=$?
-            echo "rc=$rc"
-            echo "elapsed=$(( SECONDS - t0 ))s"
-            # `tail -6` alone was not attribution: a driver that runs 45 of 72 cells leaves its
-            # summary line, its failing cells above the window, and the frame read as one red with
-            # no name attached. Print the verdict line, every FAIL, and the short-run guard's own
-            # sentence — then the tail for context.
-            grep -aE "checks passed|bash-session-real: RED|  FAIL" "logs/$name.log" 2>/dev/null | head -25 || true
-            # The session driver prints its whole log rather than a six-line tail: every one of its
-            # cells carries the milliseconds it took, and a green frame used to record none of them —
-            # so a threshold question ("how close did that run get?") could only be answered from the
-            # downloaded artifacts, which is how the 3911 ms pager reading stayed invisible.
-            if [ "$name" = bash-session-real ]; then cat "logs/$name.log" || true; else tail -6 "logs/$name.log" || true; fi
-            echo "::endgroup::"
-            if [ "$rc" -ne 0 ]; then FAIL=1; fi
-            return 0
-          }
-          run_one smoke node --experimental-strip-types tests/smoke.ts
-          run_one exec-shape node --experimental-strip-types tests/exec-shape.mjs
-          run_one shell-extra node tests/shell-extra.mjs
-          run_one make-smoke-built node scripts/make-smoke-built.mjs
-          run_one smoke-built node --experimental-strip-types tests/smoke-built.ts
-          run_one fs-real node --experimental-strip-types scripts/compatibility/fs-real.mjs
-          run_one skills-real node --experimental-strip-types scripts/compatibility/skills-real.mjs
-          run_one search-real node --experimental-strip-types scripts/compatibility/search-real.mjs
-          run_one relay-real node --experimental-strip-types scripts/compatibility/relay-real.mjs
-          # The readiness contract against a login pass that rewrites it. Own fixture root, and
-          # MSYS_NO_PATHCONV=1 on the assignment, for the same reason as search-real above.
-          MSYS_NO_PATHCONV=1 WSL_COMPAT_ROOT=/tmp/dsh-wsl-relay-profile node --experimental-strip-types scripts/compatibility/relay-profile-real.mjs > logs/relay-profile-real.log 2>&1 || { echo "rc=$?"; tail -8 logs/relay-profile-real.log || true; FAIL=1; }
-          run_one tool-bash-real node --experimental-strip-types scripts/compatibility/tool-bash-real.mjs
-          run_one bash-session-real node --experimental-strip-types scripts/compatibility/bash-session-real.mjs
-          # The two readings that driver leans on (the quiet window for a spill file, and the
-          # re-read when the two settles disagree) get their own control first: it needs no
-          # distribution, so a broken reading is caught before the WSL matrix spends minutes on it.
-          node --experimental-strip-types scripts/compatibility/bash-parity-real.mjs --self-test > logs/parity-selftest.log 2>&1 || { echo "self-test rc=$?"; cat logs/parity-selftest.log; FAIL=1; }
-          MSYS_NO_PATHCONV=1 WSL_COMPAT_ROOT=/tmp/dsh-wsl-parity node --experimental-strip-types scripts/compatibility/bash-parity-real.mjs > logs/bash-parity-real.log 2>&1 || { echo "rc=$?"; tail -8 logs/bash-parity-real.log || true; FAIL=1; }
-          exit $FAIL
+        run: npm run test:wsl-src
       - name: run the lib-plane gates against the shipped bundle
+        # The bucket applies DSH_WSL_TEST_PLANE=lib, keeps the lib-only driver set and separate
+        # fixture roots, and aggregates failures without letting the first red hide later gates.
         if: matrix.plane == 'lib'
-        run: |
-          FAIL=0
-          # The same gates against the shipped bundle. The default plane stays `src` until
-          # this pass has been green twice (issue #44 §1); a run is only credited to a plane
-          # if its log carries the matching `plane-module:` line, checked below. Each pass
-          # gets its own fixture root because these drivers create rather than clean their
-          # tree — two passes over one /tmp/dsh-wsl-compat is a race, not a rerun.
-          # `|| { tail; FAIL=1; }` rather than `|| echo rc=$?`: a lib-plane failure that
-          # leaves no reason in the step log is a red nobody can attribute.
-          run_lib() {
-            local name="$1"; shift
-            local rc=0
-            echo "::group::lib-$name"
-            DSH_WSL_TEST_PLANE=lib "$@" > "logs/lib-$name.log" 2>&1 || rc=$?
-            echo "rc=$rc"
-            grep -aE "  FAIL|: RED|checks passed" "logs/lib-$name.log" 2>/dev/null | head -20 || true
-            # Same as the `src` side: the session driver's per-cell milliseconds are the reading a
-            # threshold is judged from, and a green frame must carry them too.
-            if [ "$name" = bash-session-real ]; then cat "logs/lib-$name.log" || true; else tail -8 "logs/lib-$name.log" || true; fi
-            echo "::endgroup::"
-            if [ "$rc" -ne 0 ]; then FAIL=1; fi
-            return 0
-          }
-          # fs-real takes its root from the distro's own $HOME and relay-real from a
-          # Windows-shaped variable, so neither needs a second root: only search-real reads
-          # WSL_COMPAT_ROOT, and it must be handed over with MSYS_NO_PATHCONV=1. Without that
-          # the Windows bash runner rewrites `/tmp/dsh-wsl-lib` into `C:\tmp\dsh-wsl-lib` and
-          # the driver assembles `\\wsl.localhost\Ubuntu-24.04C:\tmp\…` — frame
-          # 36736537229 proved it (errno -4094, syscall mkdir). Same trap ci.yml already
-          # documents for WSL_COMPAT_ROOT at the top of this job.
-          run_lib fs-real node --experimental-strip-types scripts/compatibility/fs-real.mjs
-          MSYS_NO_PATHCONV=1 DSH_WSL_TEST_PLANE=lib WSL_COMPAT_ROOT=/tmp/dsh-wsl-lib node --experimental-strip-types scripts/compatibility/search-real.mjs > logs/lib-search-real.log 2>&1 || { echo "rc=$?"; tail -8 logs/lib-search-real.log || true; FAIL=1; }
-          run_lib relay-real node --experimental-strip-types scripts/compatibility/relay-real.mjs
-          MSYS_NO_PATHCONV=1 DSH_WSL_TEST_PLANE=lib WSL_COMPAT_ROOT=/tmp/dsh-wsl-relay-profile-lib node --experimental-strip-types scripts/compatibility/relay-profile-real.mjs > logs/lib-relay-profile-real.log 2>&1 || { echo "rc=$?"; tail -8 logs/lib-relay-profile-real.log || true; FAIL=1; }
-          run_lib tool-bash-real node --experimental-strip-types scripts/compatibility/tool-bash-real.mjs
-          run_lib bash-session-real node --experimental-strip-types scripts/compatibility/bash-session-real.mjs
-          node --experimental-strip-types scripts/compatibility/bash-parity-real.mjs --self-test > logs/lib-parity-selftest.log 2>&1 || { echo "self-test rc=$?"; cat logs/lib-parity-selftest.log; FAIL=1; }
-          MSYS_NO_PATHCONV=1 DSH_WSL_TEST_PLANE=lib WSL_COMPAT_ROOT=/tmp/dsh-wsl-parity-lib node --experimental-strip-types scripts/compatibility/bash-parity-real.mjs > logs/lib-bash-parity-real.log 2>&1 || { echo "rc=$?"; tail -8 logs/lib-bash-parity-real.log || true; FAIL=1; }
-          # skills-real is deliberately not attempted under `lib`: tsdown declares no entry for
-          # the provider (the class is file-local to lib/index.js:1122) and plane.mjs throws
-          # rather than falling back to src. Adding the entry changes what users install, so it
-          # is a maintainer decision, not a night-run side effect.
-          exit $FAIL
+        run: npm run test:wsl-lib
       - name: boot a real host and reach WSL through its own registry
-        # The product's **own** loader, booted, and then WSL reached through the registry the host hands
-        # a model. That is the closest this repository gets to opening the app and typing the command:
-        # same `runProfile`, same plugin, same tool descriptor, same `wsl.exe`, and the model's own call
-        # shape rather than a hand-built one.
-        #
-        # These two probes were written for issue #51 and have been **manual-only ever since** —
-        # `test:host-probe` and `test:command-census` are defined in `package.json` and referenced by no
-        # workflow — so until this step the only tests here that boot a real host were the two nobody
-        # ran. The gate tiers next door mount a hand-built cordis world; this one boots the loader.
-        #
-        # Both run at once. Neither asserts a timing bound — elapsed milliseconds are *reported* as
-        # evidence and every assertion is on a string — and each owns its own `DSH_HOME`, so overlap can
-        # slow a reading but cannot change a verdict. Measured together on this machine at ~15 s against
-        # this job's 283 s of gates, which makes the parallelism insurance rather than a rescue: neither
-        # probe's cost can grow into the other's budget.
-        #
-        # On the `lib` plane because that is the artifact this job exists to exercise: the probes load
-        # `lib/wsl-bash-tool.js` and `lib/shell.js`.
+        # The product's own loader, booted through the host registry. Both bucket calls run in parallel
+        # with separate DSH_HOME trees; neither asserts a timing bound, and either failure reddens the step.
         if: matrix.plane == 'lib'
         run: |
           mkdir -p logs
@@ -417,37 +309,13 @@ jobs:
           done
           exit $FAIL
       - name: every gate must say which plane it loaded (src)
-        # `always()` so that a red gate still gets its attribution check, and the matrix condition on
-        # top because this job only produced one plane's logs — asking for the other's would fail on a
-        # missing file and turn the split itself into a red.
+        # `always()` so a red gate still gets its attribution check. The bucket owns the module keys
+        # (`fs`, `search`, …), not the driver file names.
         if: always() && matrix.plane == 'src'
-        run: |
-          RC=0
-          # The module key is what plane.mjs prints (`fs`, `search`, …), not the driver's file
-          # name — passing `search-real` here demanded a line no driver can emit.
-          node scripts/verify-plane-log.mjs logs/fs-real.log src fs || RC=1
-          node scripts/verify-plane-log.mjs logs/search-real.log src search || RC=1
-          node scripts/verify-plane-log.mjs logs/skills-real.log src skills || RC=1
-          node scripts/verify-plane-log.mjs logs/relay-real.log src relay || RC=1
-          node scripts/verify-plane-log.mjs logs/relay-profile-real.log src relay || RC=1
-          node scripts/verify-plane-log.mjs logs/tool-bash-real.log src shell || RC=1
-          node scripts/verify-plane-log.mjs logs/bash-session-real.log src wsl-bash-tool || RC=1
-          node scripts/verify-plane-log.mjs logs/bash-parity-real.log src wsl-bash-tool || RC=1
-          echo "plane evidence collected"
-          exit $RC
+        run: npm run verify:plane
       - name: every gate must say which plane it loaded (lib)
         if: always() && matrix.plane == 'lib'
-        run: |
-          RC=0
-          node scripts/verify-plane-log.mjs logs/lib-fs-real.log lib fs || RC=1
-          node scripts/verify-plane-log.mjs logs/lib-search-real.log lib search || RC=1
-          node scripts/verify-plane-log.mjs logs/lib-relay-real.log lib relay || RC=1
-          node scripts/verify-plane-log.mjs logs/lib-relay-profile-real.log lib relay || RC=1
-          node scripts/verify-plane-log.mjs logs/lib-tool-bash-real.log lib shell || RC=1
-          node scripts/verify-plane-log.mjs logs/lib-bash-session-real.log lib wsl-bash-tool || RC=1
-          node scripts/verify-plane-log.mjs logs/lib-bash-parity-real.log lib wsl-bash-tool || RC=1
-          echo "plane evidence collected"
-          exit $RC
+        run: npm run test:plane-lib
       - name: postflight (share state at the moment of failure)
         if: failure()
         run: |
