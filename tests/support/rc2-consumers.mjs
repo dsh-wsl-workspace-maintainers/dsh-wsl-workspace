@@ -156,7 +156,7 @@ const BASE_ROWS = [...PROFILE_ROWS, ...worldRows()]
  * @param insideWorld - `[id, package]` pairs mounted inside the generated isolate rather than beside it.
  */
 async function arm (label, extraRows, measure, insideWorld = []) {
-  // `W92_ONLY=<label>` runs one arm. Eight boots cost about sixteen minutes and an arm that needs a diagnosis
+  // `W92_ONLY=<label>` runs one arm. Nine boots cost about eighteen minutes and an arm that needs a diagnosis
   // should not have to pay for the four that already answered.
   if (process.env.W92_ONLY !== undefined && process.env.W92_ONLY !== label) {
     armsFiltered += 1
@@ -612,6 +612,38 @@ await arm('terminal', [
     const id = opened?.sessionId ?? opened?.id
     if (id !== undefined) await within(door.kill(agent, id, 'w92 probe done'), 30_000, 'terminals.kill')
   } catch { /* the spawn and confine readings already answered */ }
+})
+
+// ── arm 9: the present tool, called for real over a UNC file ──
+// W92_PRESENT_FS_CALL — `fs` x `dsh-tool-present`: the package's own `apply` registers `present`,
+// which reaches the service through the property form (`ctx.fs.lstat/resolve/stat/processPath`).
+// Two fixtures are stated: the profile does not mount the `agents` service the tool needs for its
+// turn boundary, and the detached Session has no open turn, so the arm provides both; the fs reads
+// below are the real calls.
+await arm('present', [
+  ...row('working-directory', '@deepseek-ai/dsh-working-directory'),
+], async (ctx) => {
+  ctx.provide('agents', {
+    get: id => (id === agent.id ? agent : undefined),
+    turnBoundaryOf: () => ({ openTurnStartSeq: 1, lastTurn: 1 }),
+  })
+  const presentModule = await import(canonicalUrl(hostFile('@deepseek-ai/dsh-tool-present')))
+  presentModule.apply(ctx, { maxFiles: 4 })
+  const present = ctx.get('tools', false)?.get?.('present')
+  if (present === undefined) { add('present-fs', false, 'present was not registered after apply()'); return }
+  const file = join(UNC_CWD, 'w92-present-probe.txt')
+  try {
+    writeFileSync(file, 'W92_PRESENT_FS_CALL\n', 'utf8')
+    const value = await within(present.execute({ files: [{ path: file, description: 'w92 probe' }] },
+      { signal: AbortSignal.timeout(20_000), agent }), 30_000, 'present.execute')
+    const shown = JSON.stringify(value?.files ?? null)
+    add('present-fs', shown.includes('w92-present-probe.txt'),
+      `present read the file through the host fs: ${shown.slice(0, 180)}`)
+  } catch (error) {
+    add('present-fs', false, `present threw: ${String(error?.message ?? error).slice(0, 220)}`)
+  } finally {
+    try { rmSync(file, { force: true }) } catch { /* the arm reports the read */ }
+  }
 })
 
 report()
