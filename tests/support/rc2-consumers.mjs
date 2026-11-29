@@ -156,7 +156,7 @@ const BASE_ROWS = [...PROFILE_ROWS, ...worldRows()]
  * @param insideWorld - `[id, package]` pairs mounted inside the generated isolate rather than beside it.
  */
 async function arm (label, extraRows, measure, insideWorld = []) {
-  // `W92_ONLY=<label>` runs one arm. Seven boots cost about fourteen minutes and an arm that needs a diagnosis
+  // `W92_ONLY=<label>` runs one arm. Eight boots cost about sixteen minutes and an arm that needs a diagnosis
   // should not have to pay for the four that already answered.
   if (process.env.W92_ONLY !== undefined && process.env.W92_ONLY !== label) {
     armsFiltered += 1
@@ -550,6 +550,68 @@ await arm('instructions', [], async (ctx, loader) => {
   } finally {
     try { rmSync(probe, { force: true }) } catch { /* the arm reports the read */ }
   }
+})
+
+// ── arm 8: the terminal backend inside the world, spawned for real (two pairs) ──
+// W92_TERMINAL_CONFINE — `sandbox` x `dsh-terminal-bash`: the backend calls our in-world
+// `WslSandboxProvider.confine` before spawning (the instrument below counts the call and records its
+// argv). W92_TERMINAL_DOOR — `terminals` x `dsh-terminal-bash`: the backend registers itself with,
+// and is spawned through, the `terminal-door` group's own terminals registry.
+// `dsh-terminal-bash` is mounted INSIDE `wsl-world` as `terminal-wsl` (backendType: wsl). It injects
+// `terminals` (the host registry) and resolves `sandbox` in its own scope, which is our no-op
+// provider. The two readings the ledger needs: the backend really uses the host `terminals` service,
+// and its spawn path really calls our `sandbox.confine`. The profile's policy is
+// `danger-full-access`, and the backend SKIPS confine in that mode — so the session's own mode is set
+// through the product's API first; without that, a green "no confine" would be a fixture accident.
+await arm('terminal', [
+  ...row('working-directory', '@deepseek-ai/dsh-working-directory'),
+  ...row('terminal', '@deepseek-ai/dsh-terminal'),
+  ...row('tool-terminal', '@deepseek-ai/dsh-tool-terminal'),
+], async (ctx, loader) => {
+  const backend = entryOf(loader, 'terminal-wsl')
+  add('terminal-backend', backend !== undefined && backend.fiber?.state === 2,
+    backend === undefined ? 'terminal-wsl is not mounted inside the world'
+      : `terminal-wsl fiber=${backend.fiber?.state} · sandbox=${JSON.stringify(realmOf(loader, 'terminal-wsl', 'sandbox'))}`
+        + ` · terminals=${JSON.stringify(realmOf(loader, 'terminal-wsl', 'terminals'))}`)
+  // The terminal registry refuses an owner the host's `agents` service does not know — a liveness
+  // check, not a reading. This profile does not mount that service, so provide the one-owner registry
+  // the check needs; the spawn below is still the real terminal service and the real backend.
+  ctx.provide('agents', { get: id => (id === agent.id ? agent : undefined) })
+  const inWorldSandbox = backend?.ctx?.get?.('sandbox', false)
+  const confined = []
+  if (inWorldSandbox?.confine !== undefined) {
+    const real = inWorldSandbox.confine.bind(inWorldSandbox)
+    inWorldSandbox.confine = async (...args) => { confined.push(args[0]); return real(...args) }
+  }
+  add('terminal-confine-instrument', typeof inWorldSandbox?.confine === 'function',
+    `in-world sandbox provider: ${inWorldSandbox?.constructor?.name ?? '(absent)'}`)
+  const { setSandboxMode } = await import(canonicalUrl(hostFile('@deepseek-ai/dsh-sandbox-policy')))
+  setSandboxMode(agent.session, 'workspace-write')
+  // The world's terminal stack lives in its own `terminal-door` group, which isolates `terminals` —
+  // so the backend registers into the door's registry, not the profile's. Calling the profile's
+  // `terminal_open` tool would ask a registry that has no backend; the door is the real consumer here.
+  const door = entryOf(loader, 'terminal-door')?.ctx?.get?.('terminals', false)
+  add('terminal-door-registry', door !== undefined,
+    door === undefined ? 'the isolated terminal-door registry is not reachable from the loader entry'
+      : `${door.constructor?.name ?? 'present'} · backends=${JSON.stringify(door.listBackends?.() ?? '(no listBackends)')}`)
+  if (door === undefined) return
+  let opened
+  try {
+    opened = await within(door.spawn(agent, { type: 'wsl', name: 'w92' }, AbortSignal.timeout(60_000)),
+      90_000, 'terminals.spawn')
+    add('terminal-spawn', opened !== undefined && (opened.sessionId !== undefined || opened.id !== undefined),
+      `spawned through the world's own terminals registry: ${JSON.stringify(opened).slice(0, 220)}`)
+  } catch (error) {
+    add('terminal-spawn', false, `terminals.spawn threw: ${String(error?.message ?? error).slice(0, 260)}`)
+    return
+  }
+  add('terminal-confine', confined.length > 0, confined.length > 0
+    ? `the in-world backend confined before spawning: ${JSON.stringify(confined[0]).slice(0, 180)} (${confined.length} call(s))`
+    : 'the backend spawned WITHOUT calling the in-world sandbox.confine — the workspace-write mode did not reach it, or it resolved another sandbox provider')
+  try {
+    const id = opened?.sessionId ?? opened?.id
+    if (id !== undefined) await within(door.kill(agent, id, 'w92 probe done'), 30_000, 'terminals.kill')
+  } catch { /* the spawn and confine readings already answered */ }
 })
 
 report()

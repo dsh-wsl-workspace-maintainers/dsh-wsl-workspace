@@ -6,7 +6,7 @@
     "why": "test-system rework in progress: no ceiling until it completes (owner decision 2026-11-29); re-record a numeric limit when it does"
   },
   "srcLines": 14958,
-  "apparatusLines": 30657,
+  "apparatusLines": 30719,
   "ratio": 2.05,
   "limitRatio": 2.05,
   "heaviest": [
@@ -35,16 +35,16 @@
       "lines": 660
     },
     {
+      "file": "tests/support/rc2-consumers.mjs",
+      "lines": 618
+    },
+    {
       "file": "tests/capabilities/skills.test.mjs",
       "lines": 617
     },
     {
       "file": "tests/host-materialize.mjs",
       "lines": 568
-    },
-    {
-      "file": "tests/support/rc2-consumers.mjs",
-      "lines": 556
     },
     {
       "file": "tests/host-profile-isolation.mjs",
