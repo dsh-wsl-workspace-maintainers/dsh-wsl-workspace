@@ -159,7 +159,7 @@ const BASE_ROWS = [...PROFILE_ROWS, ...worldRows()]
  * @param insideWorld - `[id, package]` pairs mounted inside the generated isolate rather than beside it.
  */
 async function arm (label, extraRows, measure, insideWorld = []) {
-  // `W92_ONLY=<label>` runs one arm. Thirteen boots cost about twenty-six minutes and an arm that needs a diagnosis
+  // `W92_ONLY=<label>` runs one arm. Fourteen boots cost about twenty-eight minutes and an arm that needs a diagnosis
   // should not have to pay for the four that already answered.
   if (process.env.W92_ONLY !== undefined && process.env.W92_ONLY !== label) {
     armsFiltered += 1
@@ -782,6 +782,40 @@ await arm('terminal-controller', [], async (ctx) => {
   } catch (error) {
     add('terminal-controller-confine', confined.length > 0,
       `confine threw after ${confined.length} sandbox call(s): ${String(error?.message ?? error).slice(0, 220)}`)
+  }
+})
+
+// ── arm 14: the sandbox pwsh executor, called for real (one pair) ──
+// W92_PWSH_SANDBOX — `sandbox` x `dsh-pwsh-sandbox`: the same shape as the bash executor — it
+// registers as `ctx.shell` and wraps the command through `ctx.sandbox.confine` unless the resolved
+// policy is danger-full-access. The policy is handed in as workspace-write, the root provider's
+// confine call is counted, and whether pwsh itself resolves on this machine is printed with it.
+await arm('pwsh-sandbox', [
+  ...row('pwsh-sandbox', '@deepseek-ai/dsh-pwsh-sandbox'),
+  '      config:',
+  `        cwd: '${UNC_CWD.replaceAll('\\', '\\\\')}'`,
+  `        pwshPath: 'pwsh'`,
+], async (ctx) => {
+  const sandbox = ctx.get('sandbox', false)
+  const confined = []
+  if (sandbox?.confine !== undefined) {
+    const real = sandbox.confine.bind(sandbox)
+    sandbox.confine = async (...args) => { confined.push(args[0]); return real(...args) }
+  }
+  const shell = ctx.get('shell', false)
+  if (shell === undefined) { add('pwsh-sandbox-confine', false, 'no shell service after mounting the executor (pwshPath may not resolve on this host)'); return }
+  try {
+    const spec = shell.resolve({ command: 'echo W92_PWSH_SANDBOX', workdir: UNC_CWD,
+      sandboxPolicy: { mode: 'workspace-write', workspaceRoot: UNC_CWD } })
+    const proc = await within(shell.execute(spec), 60_000, 'shell.execute')
+    let result
+    try { result = await within(proc.result(), 60_000, 'shell.result') } catch (error) { result = { error: String(error?.message ?? error) } }
+    add('pwsh-sandbox-confine', confined.length > 0, confined.length > 0
+      ? `the executor called the root sandbox.confine before spawning: ${JSON.stringify(confined[0]).slice(0, 180)} (${confined.length} call(s)) · run=${JSON.stringify(result).slice(0, 160)}`
+      : 'the executor ran WITHOUT calling sandbox.confine — the workspace-write policy did not reach it')
+  } catch (error) {
+    add('pwsh-sandbox-confine', confined.length > 0,
+      `execute threw after ${confined.length} confine call(s): ${String(error?.message ?? error).slice(0, 220)}`)
   }
 })
 
