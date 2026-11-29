@@ -65,23 +65,28 @@ against it, then reverted (`git status` clean after every row).
 | `S-WORKSPACE` | `registration canonicalizes drive spelling and rejects foreign paths` | `getWindowsWorkspace` stops canonicalizing its lookup key | RED |
 | `S-APPARATUS` | `a timeout after an observed test failure is a catch…` | `observedFailure` returns false, so a timeout after a failure stops being a catch | RED |
 | `S-HOST` | `a runtime without either preset service degrades without binding` | the committed `lib/client.js` roster error loses its sentence | RED |
+| `S-JOBS` | `overflow output preserves loss and spill metadata without duplicate replay` | `readStream` stops passing `lossy`/`spillPath` through; the fake registry's `poll` consumes our reader | RED |
+| `S-INSTALL` | `a profile-shaped tree loads the published entry; …` | the committed `lib/index.js` gains an undeclared import (the bundle is the subject of this control) | RED |
 
-Two things this pass measured about the apparatus itself:
+Three findings about the apparatus itself, each from an attempt that first read the wrong way:
 
 - **The client control reads the committed bundle.** The first `S-HOST` plant edited
   `src/client/index.ts` and the control stayed **green**: `tests/support/client-apply-fixture.mjs`
-  loads `lib/client.js`. The plant had to land in the bundle to redden it. That is the `LIB_READING`
-  shape the replay engine already names for `client`/`node`/`seams`; a B proof that edits `src/` for
-  those gates proves nothing until `lib/` is rebuilt.
-- **Two controls have no product line to break, and that is a limit of the control, not a pass.**
-  The `S-JOBS` overflow control (`overflow output preserves loss and spill metadata…`) asserts the
-  **fake host registry's** `poll` shape; our code is the reader/spec it feeds, so no edit to `src/`
-  makes that assertion fail. The `S-INSTALL` control's "without the closure the failure names the
-  package" half is **Node's** `ERR_MODULE_NOT_FOUND` message, which this product never produces; the
-  only falsifier is an undeclared import, which is the `S-PRESET/bare-import` plant (replay #89), not
-  this control.
+  loads `lib/client.js`. The plant had to land in the bundle to redden it — the `LIB_READING` shape
+  the replay engine already names for `client`/`node`/`seams`.
+- **The install control's subject is the bundle too, and a src plant is tree-shaken away.** A
+  `src/index.ts` import of `js-yaml-safe` reddened the static "every specifier is declared" check
+  but not the load control: the unused import never reached `lib/index.js`. The same import written
+  into the committed bundle reddens the control. The half of this control that says the missing
+  closure **names the package** is still **Node's** `ERR_MODULE_NOT_FOUND` sentence; the plant proves
+  the load arm, not that sentence.
+- **The jobs control does consume our code.** The first pass called it a fake-registry shape; the
+  fake registry's `poll` calls `source.read`, which is our `readStream` closure, so dropping the
+  `lossy`/`spillPath` pass-through reddens it. Measured, not assumed — the earlier note was wrong and
+  is corrected here rather than left in place.
 
-Count after both passes: 11 of the 12 seams have a product-mutation proof for their B cell —
-producer (#5), persona (#87) and empty-error (#99) from the first pass, the eight above from this
-one. `S-INSTALL` is the one stated exception. No source, test, model or gate changed in this pass;
-the apparatus is unchanged.
+Count after both passes: **12 of 12 seams** now have a product-mutation proof for their B cell —
+producer (#5), persona (#87) and empty-error (#99) from the first pass, the ten above from this one.
+The one caveat is stated in place: `S-INSTALL` proves the load arm; the package-naming half is the
+runtime's behaviour. No source, test, model or gate changed in either pass; the apparatus is
+unchanged.
