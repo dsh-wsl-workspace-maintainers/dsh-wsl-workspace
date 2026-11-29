@@ -47,22 +47,23 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const LEDGER = join(repoRoot, 'docs', 'CONSUMER-COVERAGE.md')
 
 /**
- * Uncovered-row ceilings by host release. The stable 0.2.2-rc.5 window has 46 pairs and 33 uncovered;
- * 0.2.3-alpha.2 adds four ACP/SDK/Timeline/PTC-executor pairs, three of which still need extra
- * environments, so its ceiling is 37. Rows may declare `since <version> —` in their evidence cell:
- * they are documented ahead of the pin but do not make the stable closure look stale.
+ * Uncovered-row ceilings by host release, counted over CONSUMERS only. The stable 0.2.2-rc.5 window
+ * has 46 applicable rows, four of which are `提供方` (the four service-interface packages implement
+ * the service and have no consume path), so 42 consumers with 25 uncovered. 0.2.3-alpha.2 adds four
+ * ACP/SDK/Timeline/PTC-executor pairs, three of which still need extra environments, so its ceiling
+ * is 29 of 46 consumers. Rows may declare `since <version> —` in their evidence cell: they are
+ * documented ahead of the pin but do not make the stable closure look stale.
  *
  * Both ceilings came down by ten on 2026-11-29 when the extractor learned to skip JSDoc blocks: a
  * provider that names its own service in its documentation ("Registers as `ctx.fs`") was counted as a
  * consumer, and ten such rows were not pairs at all. The same day's `editor`, `instructions` and
- * `terminal` arms then called their pairs for real (the last covers two: `sandbox` and `terminals`
- * x `dsh-terminal-bash`), which takes one more each. Remove a name only with the
- * extractor's own measurement behind it; the gate reddens if the derivation and this table disagree
- * either way.
+ * `terminal` arms then called their pairs for real (the last covers two), and the four interface
+ * packages moved to `提供方`. Remove a name only with the extractor's own measurement behind it; the
+ * gate reddens if the derivation and this table disagree either way.
  */
 const NOT_COVERED_CEILINGS = [
-  { since: '0.2.2-rc.5', value: 29 },
-  { since: '0.2.3-alpha.2', value: 33 },
+  { since: '0.2.2-rc.5', value: 25 },
+  { since: '0.2.3-alpha.2', value: 29 },
 ]
 
 function compareVersions (left, right) {
@@ -116,9 +117,15 @@ const rowApplicable = (row) => {
   return derived.some(consumer => keyOf(consumer) === keyOf(row))
 }
 const applicableRows = () => rows.filter(rowApplicable)
+/**
+ * The rows that are *consumers*: a `提供方` row names a package that implements the service
+ * (`super(ctx, "fs")` and nothing else), so it cannot be covered by a call and must not sit inside
+ * the consumer ceiling. The provider class is measured, not asserted: the extractor's shapes decide.
+ */
+const consumerRows = () => applicableRows().filter(row => row.status !== '提供方')
 const notCoveredCeiling = () => NOT_COVERED_CEILINGS
   .filter(entry => compareVersions(hostRelease, entry.since) >= 0)
-  .at(-1)?.value ?? 43
+  .at(-1)?.value ?? 25
 
 /** Parse the ledger's table body: rows whose first cell is a backticked service name. */
 function ledgerRows () {
@@ -223,21 +230,41 @@ test('each row\'s status is supported by its own evidence', () => {
       if (mentions.length === 0) bad.push(`${keyOf(row)}: claims a harness mentions it, and none does (${mentions})`)
     } else if (row.status === '未挂载') {
       if (mentions.length > 0) bad.push(`${keyOf(row)}: claims nothing mentions it, but ${mentions.join(', ')} do`)
+    } else if (row.status === '提供方') {
+      // A provider is measured, not declared: the extractor must find the provider shape and no
+      // consumer shape at all. If the package grows a real `get`/`inject`/`ctx.fs` path, the row has
+      // to become a consumer again instead of staying quietly exempt.
+      const shapes = mentionShapes(row.pkg, row.service)
+      const onlyProvider = shapes.provider > 0 && shapes.lookup === 0 && shapes.inject === 0 && shapes.property === 0
+      if (!onlyProvider) bad.push(`${keyOf(row)}: claims to provide the service, but the extractor finds ${JSON.stringify(shapes)}`)
     } else {
-      bad.push(`${keyOf(row)}: status "${row.status}" is outside the vocabulary 已调用 / 挂载未调用 / 未挂载`)
+      bad.push(`${keyOf(row)}: status "${row.status}" is outside the vocabulary 已调用 / 挂载未调用 / 未挂载 / 提供方`)
     }
   }
   assert.deepEqual(bad, [], `${bad.length} ledger row(s) are not supported by their evidence:\n  ${bad.join('\n  ')}`)
 })
 
+test('a package that only implements the service is a provider, not an uncovered consumer', () => {
+  // The provider shape is in the extractor on purpose (it says which package owns the service), but
+  // ownership is not consumption. Each such pair must be labelled `提供方`; otherwise the ceiling is
+  // paying for a call that cannot exist. This is the mechanical half of the help this table gives.
+  for (const row of rows) {
+    const shapes = mentionShapes(row.pkg, row.service)
+    const onlyProvider = shapes.provider > 0 && shapes.lookup === 0 && shapes.inject === 0 && shapes.property === 0
+    if (!onlyProvider) continue
+    assert.equal(row.status, '提供方',
+      `${keyOf(row)} only implements the service (${JSON.stringify(shapes)}); label it 提供方 rather than a consumer status`)
+  }
+})
+
 test('the uncovered count sits at its ceiling, so a new consumer cannot enter quietly', () => {
-  const applicable = applicableRows()
+  const applicable = consumerRows()
   const uncovered = applicable.filter(row => row.status !== '已调用').length
   const ceiling = notCoveredCeiling()
   assert.ok(uncovered <= ceiling,
     `${uncovered} of ${applicable.length} applicable consumer pairs have never been executed, above the ceiling of `
     + `${ceiling} for host ${hostRelease}. A host upgrade added a consumer: probe it first, then decide what it costs.`)
   assert.equal(uncovered, ceiling,
-    `${uncovered} uncovered of ${applicable.length} applicable rows for host ${hostRelease}, and the table still says ${ceiling} — `
+    `${uncovered} uncovered of ${applicable.length} applicable consumer rows for host ${hostRelease}, and the table still says ${ceiling} — `
     + 'a row got covered (lower the ceiling) or the table and the derivation disagree.')
 })
