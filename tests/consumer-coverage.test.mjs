@@ -54,12 +54,14 @@ const LEDGER = join(repoRoot, 'docs', 'CONSUMER-COVERAGE.md')
  *
  * Both ceilings came down by ten on 2026-11-29 when the extractor learned to skip JSDoc blocks: a
  * provider that names its own service in its documentation ("Registers as `ctx.fs`") was counted as a
- * consumer, and ten such rows were not pairs at all. Remove a name only with the extractor's own
- * measurement behind it; the gate reddens if the derivation and this table disagree either way.
+ * consumer, and ten such rows were not pairs at all. The same day's `editor` arm then called
+ * `fs`×`dsh-tool-str-replace-editor` for real, which takes one more each. Remove a name only with the
+ * extractor's own measurement behind it; the gate reddens if the derivation and this table disagree
+ * either way.
  */
 const NOT_COVERED_CEILINGS = [
-  { since: '0.2.2-rc.5', value: 33 },
-  { since: '0.2.3-alpha.2', value: 37 },
+  { since: '0.2.2-rc.5', value: 32 },
+  { since: '0.2.3-alpha.2', value: 36 },
 ]
 
 function compareVersions (left, right) {

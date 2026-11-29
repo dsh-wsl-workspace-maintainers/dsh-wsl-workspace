@@ -20,7 +20,7 @@
 // The mechanical traps this file exists partly to record are on `mountedRow` (a stale copy is dropped in
 // silence) and in the arm bodies (one boot per arm; a real `Session`; the realm positive control).
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { repoRoot, hostFile, mountedRow, mountedPath, canonicalUrl, inactiveDetail } from './host-closure.mjs'
@@ -156,7 +156,7 @@ const BASE_ROWS = [...PROFILE_ROWS, ...worldRows()]
  * @param insideWorld - `[id, package]` pairs mounted inside the generated isolate rather than beside it.
  */
 async function arm (label, extraRows, measure, insideWorld = []) {
-  // `W92_ONLY=<label>` runs one arm. Five boots cost about ten minutes and an arm that needs a diagnosis
+  // `W92_ONLY=<label>` runs one arm. Six boots cost about twelve minutes and an arm that needs a diagnosis
   // should not have to pay for the four that already answered.
   if (process.env.W92_ONLY !== undefined && process.env.W92_ONLY !== label) {
     armsFiltered += 1
@@ -496,5 +496,37 @@ await arm('worktree-in-world', [
       : `create() failed for a reason that is not a launch: ${threw.slice(0, 220)} — this arm cannot answer the confinement question`)
   }
 }, [['worktree', mountedPath('@deepseek-ai/dsh-experimental-worktree')]])
+
+// ── arm 6: the host's str_replace_editor, called for real over a UNC file ──
+// `dsh-tool-str-replace-editor` injects `tools` and `fs` and reaches the service through the property
+// form (`ctx.fs.resolve/stat/readText`). Mounted at the profile level it holds the host's
+// LocalFileSystem — that is the realm reading this row records — and the `view` below is what moves
+// the pair off "mounted but never called". The file is written and removed by the host's own
+// filesystem, so the read is real 9P and its content is the anchor the ledger cites.
+await arm('editor', [
+  ...row('tool-str-replace-editor', '@deepseek-ai/dsh-tool-str-replace-editor'),
+], async (ctx, loader) => {
+  add('realm:editor', typeof fsRealmOf(loader, 'tool-str-replace-editor') === 'object',
+    JSON.stringify(fsRealmOf(loader, 'tool-str-replace-editor')))
+  const editor = ctx.get('tools', false)?.get?.('str_replace_editor')
+  if (editor === undefined) {
+    const names = (ctx.get('tools', false)?.schemas?.() ?? []).map(schema => schema?.name).filter(Boolean)
+    add('editor-view', false, `str_replace_editor not registered; names at this scope: ${names.slice(0, 14).join(',') || '(none read)'}`)
+    return
+  }
+  const probe = join(UNC_CWD, 'w92-editor-probe.txt')
+  try {
+    writeFileSync(probe, 'W92_EDITOR_FS_CALL\n', 'utf8')
+    const value = await within(editor.execute({ command: 'view', path: probe },
+      { signal: AbortSignal.timeout(20_000), agent }), 30_000, 'str_replace_editor.view')
+    const body = String(typeof value === 'string' ? value : JSON.stringify(value ?? null))
+    add('editor-view', body.includes('W92_EDITOR_FS_CALL'),
+      `view over the UNC path through the host fs: ${body.slice(0, 120)}`)
+  } catch (error) {
+    add('editor-view', false, `threw: ${String(error?.message ?? error).slice(0, 200)}`)
+  } finally {
+    try { rmSync(probe, { force: true }) } catch { /* the arm reports the read */ }
+  }
+})
 
 report()

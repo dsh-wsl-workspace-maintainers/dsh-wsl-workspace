@@ -6,7 +6,7 @@
     "why": "test-system rework in progress: no ceiling until it completes (owner decision 2026-11-29); re-record a numeric limit when it does"
   },
   "srcLines": 14958,
-  "apparatusLines": 30599,
+  "apparatusLines": 30633,
   "ratio": 2.05,
   "limitRatio": 2.05,
   "heaviest": [
@@ -47,8 +47,8 @@
       "lines": 548
     },
     {
-      "file": "tests/support/command-census.mjs",
-      "lines": 511
+      "file": "tests/support/rc2-consumers.mjs",
+      "lines": 533
     }
   ]
 }
