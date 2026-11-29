@@ -159,7 +159,7 @@ const BASE_ROWS = [...PROFILE_ROWS, ...worldRows()]
  * @param insideWorld - `[id, package]` pairs mounted inside the generated isolate rather than beside it.
  */
 async function arm (label, extraRows, measure, insideWorld = []) {
-  // `W92_ONLY=<label>` runs one arm. Twelve boots cost about twenty-four minutes and an arm that needs a diagnosis
+  // `W92_ONLY=<label>` runs one arm. Thirteen boots cost about twenty-six minutes and an arm that needs a diagnosis
   // should not have to pay for the four that already answered.
   if (process.env.W92_ONLY !== undefined && process.env.W92_ONLY !== label) {
     armsFiltered += 1
@@ -744,6 +744,44 @@ await arm('workspace-files', [], async (ctx) => {
     add('workspace-files-read', false, `read threw: ${String(error?.message ?? error).slice(0, 240)}`)
   } finally {
     try { rmSync(file, { force: true }) } catch { /* the arm reports the read */ }
+  }
+})
+
+// ── arm 13: the API terminal controller's confine, called for real ──
+// W92_TERMINAL_CONTROLLER — `sandbox` x `dsh-api-terminal-controller`: `agentLaunch()` resolves the
+// agent's shell and wraps it through `confine()`, which asks the AGENT's execution world for its
+// `sandbox` provider. The arm instruments the root provider, hands the controller an agent whose ctx
+// answers `get('sandbox')` (the probe's agent ctx is a fixture), and calls `confine()` directly with
+// a workspace-write policy; `danger-full-access` would return before the call, so it must not be used.
+await arm('terminal-controller', [], async (ctx) => {
+  ctx.provide('typert', { lookups: { register: () => () => {} } })
+  const sandbox = ctx.get('sandbox', false)
+  const confined = []
+  if (sandbox?.confine !== undefined) {
+    const real = sandbox.confine.bind(sandbox)
+    sandbox.confine = async (...args) => { confined.push(args[0]); return real(...args) }
+  }
+  const { default: TerminalController } = await import(canonicalUrl(hostFile('@deepseek-ai/dsh-api-terminal-controller')))
+  let controller
+  try {
+    controller = new TerminalController(ctx, TerminalController.Config({}))
+  } catch (error) {
+    add('terminal-controller-confine', false, `could not construct the controller: ${String(error?.message ?? error).slice(0, 200)}`)
+    return
+  }
+  const agentWithSandbox = {
+    ...agent,
+    ctx: { ...agent.ctx, get: name => (name === 'sandbox' ? sandbox : undefined) },
+  }
+  try {
+    await within(controller.confine(agentWithSandbox, ['bash', '-c', 'echo W92_TERMINAL_CONTROLLER'],
+      { mode: 'workspace-write', workspaceRoot: UNC_CWD }, AbortSignal.timeout(15_000)), 25_000, 'controller.confine')
+    add('terminal-controller-confine', confined.length > 0, confined.length > 0
+      ? `the controller wrapped the agent argv through the root sandbox.confine: ${JSON.stringify(confined[0]).slice(0, 180)}`
+      : 'confine returned without asking the agent execution world for a sandbox provider')
+  } catch (error) {
+    add('terminal-controller-confine', confined.length > 0,
+      `confine threw after ${confined.length} sandbox call(s): ${String(error?.message ?? error).slice(0, 220)}`)
   }
 })
 

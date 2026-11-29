@@ -6,9 +6,9 @@
     "why": "test-system rework in progress: no ceiling until it completes (owner decision 2026-11-29); re-record a numeric limit when it does"
   },
   "srcLines": 14958,
-  "apparatusLines": 30880,
-  "ratio": 2.06,
-  "limitRatio": 2.06,
+  "apparatusLines": 30918,
+  "ratio": 2.07,
+  "limitRatio": 2.07,
   "heaviest": [
     {
       "file": "scripts/compatibility/bash-session-real.mjs",
@@ -24,7 +24,7 @@
     },
     {
       "file": "tests/support/rc2-consumers.mjs",
-      "lines": 751
+      "lines": 789
     },
     {
       "file": "tests/route-envelope.mjs",
