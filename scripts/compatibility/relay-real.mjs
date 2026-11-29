@@ -12,8 +12,14 @@ import { resolvePath } from './plane.mjs';
 const relay = resolvePath('relay');
 const node = process.execPath;
 const distro = process.env.WSL_COMPAT_DISTRO || 'Ubuntu';
-const user = process.env.WSL_COMPAT_USER || 'mille';
-const workspace = process.env.WSL_COMPAT_RELAY_CWD || '\\\\wsl.localhost\\Ubuntu\\home\\mille\\symprobe\\ws';
+// The fixture user is the distribution's own default user unless the workflow names one: a hardcoded
+// `mille` made this real-plane driver red on any machine whose distribution has no such account.
+const user = process.env.WSL_COMPAT_USER || (() => {
+  const probe = spawnSync('wsl.exe', ['-d', distro, '--', 'id', '-un'], { encoding: 'utf8', timeout: 15_000 })
+  const name = (probe.stdout ?? '').trim()
+  return /^[a-z_][a-z0-9_.-]*$/i.test(name) ? name : 'root'
+})();
+const workspace = process.env.WSL_COMPAT_RELAY_CWD || `\\\\wsl.localhost\\${distro}\\home\\${user}\\symprobe\\ws`;
 /**
  * The Linux path of a `\\wsl.localhost\<distro>\…` spelling (as in skills-real).
  *

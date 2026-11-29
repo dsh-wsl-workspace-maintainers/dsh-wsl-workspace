@@ -324,15 +324,21 @@ async function probeDirectory(distro: string, dir: string, depth: number, io: Ws
     // follow it when the target is a directory. Symlink cycles stay
     // bounded: every hop increments the depth (capped by MAX_SCAN_DEPTH)
     // and the walk as a whole by MAX_VISITED_DIRECTORIES.
+    //
+    // The 9P share answers `stat` on a directory symlink WITHOUT throwing and with
+    // `isDirectory() === false` (measured 2026-11-30: `stat` false, `lstat` EISDIR, traversal
+    // through the link ENOENT). That answer is not "the link points elsewhere": the share
+    // simply cannot follow Linux links, so a non-directory answer must fall through to the
+    // distribution resolver. A substrate that *does* resolve links answers directory and is
+    // taken above; a link to a file resolves, stats as non-directory and is dropped there.
     try {
       const target = await io.stat(readablePath(distro, childPath))
-      // A substrate that resolves Linux links itself answers here; a link
-      // to a file is not a project directory either way.
-      if (target.isDirectory()) children.push([childPath, depth + 1])
-      continue
+      if (target.isDirectory()) {
+        children.push([childPath, depth + 1])
+        continue
+      }
     } catch {
-      // The `\\wsl.localhost` 9P share reports the link entry but cannot
-      // resolve its Linux target; the distribution below can.
+      // The share could not stat the link at all; the distribution below can.
     }
     links.push([childPath, depth + 1])
   }

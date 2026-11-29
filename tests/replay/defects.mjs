@@ -712,6 +712,42 @@ export const UNITS = [
       note: 'the world echoes the host path back — exactly the identity answer the class test pins (fs-policy runs in the win32 bucket)',
     }],
   },
+  {
+    id: 'skills-linked-project-ignored',
+    // Found on the real 9P share on 2026-11-30: the share answers `stat` on a directory symlink with
+    // a non-directory instead of throwing, so the walk's "resolve it through the distribution" branch
+    // was never reached and a linked-in project silently contributed nothing. No user report carries
+    // it; the fake trees resolved links themselves, which is why the unit suite never saw it.
+    issue: null,
+    escape: 'A',
+    klass: 'input-shape',
+    canonical: false,
+    risk: 'S-SKILLS/link-follow',
+    symptom: 'a project symlinked into a WSL workspace contributes no skills: the share lists the link but answers stat as non-directory, and the walk skipped it',
+    trigger: 'a directory symlink inside the scan root whose target sits outside it',
+    // Class property: a non-directory answer from a share that cannot follow links means "ask the
+    // distribution", not "not a directory".
+    plants: [{
+      file: 'src/host/wsl-skills.ts',
+      find: span(
+        '      if (target.isDirectory()) {',
+        '        children.push([childPath, depth + 1])',
+        '        continue',
+        '      }',
+        '    } catch {',
+      ),
+      replace: span(
+        '      if (target.isDirectory()) {',
+        '        children.push([childPath, depth + 1])',
+        '        continue',
+        '      }',
+        '      continue',
+        '    } catch {',
+      ),
+      gates: ['capabilities'],
+      note: 'a non-directory answer is taken as "not a directory", so the link never reaches the resolver',
+    }],
+  },
 ]
 
 /** The canonical denominator: the 20 experience-class defects issue #101 counted. */

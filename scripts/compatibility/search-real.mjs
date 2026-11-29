@@ -5,7 +5,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile } from 'node:child_process'
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 // The subject comes from the active plane (scripts/compatibility/plane.mjs): a green run under
 // DSH_WSL_TEST_PLANE=lib is a claim about lib/wsl-search.js, the file the harness loads, and a
@@ -14,6 +15,9 @@ import { promisify } from 'node:util';
 import { load } from './plane.mjs';
 
 const { apply } = await load('search');
+// The drive fixture defaults to THIS checkout's tests directory, not to the path of the machine the
+// probe was written on: a hardcoded `D:\ProgramData\…` made the real-plane bucket machine-bound.
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 const execFileAsync = promisify(execFile);
 const distro = process.env.WSL_COMPAT_DISTRO || 'Ubuntu';
@@ -280,7 +284,7 @@ try {
   }
 
   // A Windows drive path means the same tree the file tools open, via /mnt.
-  const drive = process.env.WSL_COMPAT_DRIVE_PATH ?? 'D:\\ProgramData\\dsh-wsl-workspace\\tests';
+  const drive = process.env.WSL_COMPAT_DRIVE_PATH ?? path.win32.join(repoRoot, 'tests');
   const viaDrive = await tools.call(glob, {pattern: '*.ts', path: drive});
   assert.equal(viaDrive.paths.some(path => path.endsWith('wsl-search.test.ts')), true,
     `a Windows path searches its /mnt form: ${JSON.stringify(viaDrive.paths.slice(0, 3))}`);

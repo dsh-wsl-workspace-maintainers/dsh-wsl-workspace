@@ -146,6 +146,10 @@ function install (t, tree, options = {}) {
   let invalidations = 0
   const warnings = []
   const { io, counters } = tree.io(options)
+  // A test may re-shape the substrate after the tree built it — the real 9P share answers a
+  // directory link with a non-directory `stat` instead of a throw, and that shape has to be
+  // reproducible without pretending the share follows the link.
+  if (options.patchIo !== undefined) options.patchIo(io)
   const provider = new WslSkillsProvider(
     { signal: lifecycle.signal, invalidate: () => { invalidations += 1 }, warn: message => warnings.push(message) },
     io,
@@ -208,6 +212,33 @@ test('a cwd without a Git ancestor scans itself rather than its parent', async t
 
   const harness = install(t, tree)
   assert.deepEqual(names(await harness.provider.list({ cwd: cwd(scanRoot) })), ['local'])
+})
+
+// @risk S-SKILLS/link-follow rep=shape:link role=assert
+test('a share that answers a directory link as a non-directory still follows it', async t => {
+  const tree = new MemoryTree()
+  // The target sits OUTSIDE the scan root, so the link is the only route to the skill.
+  tree.skill('/home/tester/outside/linked', 'linked.md', skillMarkdown('linked'))
+  tree.link('/home/tester/project/linked-project', '/home/tester/outside/linked')
+  let statOnLink = 0
+  const harness = install(t, tree, {
+    distributionFallback: true,
+    patchIo: io => {
+      const baseStat = io.stat
+      io.stat = async value => {
+        if (value.includes('linked-project') && !value.includes('linked-project\\')) {
+          statOnLink += 1
+          // Measured on the real 9P share (2026-11-30): a resolved call, no throw, not a directory.
+          return { isDirectory: () => false }
+        }
+        return baseStat(value)
+      }
+    },
+  })
+  const skills = await harness.provider.list({ cwd: cwd('/home/tester/project') })
+  assert.deepEqual(names(skills), ['linked'], 'the linked-in project joins the catalog')
+  assert.ok(statOnLink >= 1, 'the share answered the link without resolving it')
+  assert.ok(harness.counters.resolvedLinks >= 1, 'the link was handed to the distribution resolver')
 })
 
 // @risk S-SKILLS/depth rep=at:4 role=assert

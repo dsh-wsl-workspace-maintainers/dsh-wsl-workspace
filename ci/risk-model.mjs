@@ -163,6 +163,7 @@ export const SEAMS = Object.freeze({
       'cache-serve': { rep: 'event:serve', expect: 'cached lookups return independent arrays without re-reading.', coverage: 'test' },
       'block-scalar': { rep: 'shape:block', expect: 'literal and folded block scalars keep their distinct line semantics.', coverage: 'test' },
       'scan-root': { rep: 'shape:ancestor', expect: 'the nearest Git ancestor bounds the walk while nested projects join.', coverage: 'test', probes: ['skills-real'] },
+      'link-follow': { rep: 'shape:link', expect: 'a project linked in from outside the scan root joins the catalog even when the share cannot resolve the link itself.', coverage: 'test' },
       'ancestor': { rep: 'at:64', expect: 'the ancestor walk finds a project at 64 hops and stops before 65.', coverage: 'test' },
       'cache-size': { rep: 'at:32', expect: 'the cache evicts its oldest scan root after 32 entries.', coverage: 'test' },
       'concurrency': { rep: 'at:16', expect: 'the walk keeps at most 16 concurrent probes.', coverage: 'test' },

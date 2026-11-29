@@ -5,8 +5,8 @@
     "since": "2026-11-29",
     "why": "test-system rework in progress: no ceiling until it completes (owner decision 2026-11-29); re-record a numeric limit when it does"
   },
-  "srcLines": 14976,
-  "apparatusLines": 31226,
+  "srcLines": 14982,
+  "apparatusLines": 31319,
   "ratio": 2.09,
   "limitRatio": 2.09,
   "heaviest": [
@@ -28,7 +28,7 @@
     },
     {
       "file": "tests/replay/defects.mjs",
-      "lines": 727
+      "lines": 763
     },
     {
       "file": "tests/route-envelope.mjs",
@@ -40,7 +40,7 @@
     },
     {
       "file": "tests/capabilities/skills.test.mjs",
-      "lines": 617
+      "lines": 648
     },
     {
       "file": "tests/host-materialize.mjs",

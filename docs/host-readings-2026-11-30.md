@@ -37,3 +37,28 @@ The D column of the matrix cites `bash-session-real`, `host-probe`, `compat-wind
 two runs are what a per-PR/`H` reading looks like when taken on the real machine: the probe is the
 gate, and this page is its dated output. It is not input-complete coverage — one scenario per cell,
 the same granularity the matrix states for every covered cell.
+## `npm run test:wsl` — the real-WSL plane bucket (all ten steps)
+
+GREEN after two fixture fixes: smoke / exec-shape / shell-extra / make-smoke-built / smoke-built /
+fs-real / skills-real / search-real / relay-real / relay-profile-real.
+
+The first run of this bucket on this machine found three fixture-premise defects and one product
+defect:
+
+- **product**: `skills-real` expected a linked-in project and its nested project to join the
+  catalog, and they did not. Measured on the share: `readdir` reports the symlink, `stat` returns
+  `isDirectory() === false` WITHOUT throwing, `lstat` throws `EISDIR`, and traversal through the
+  link answers `ENOENT`. The walk treated the non-directory answer as "not a directory" and never
+  handed the link to the distribution resolver, so every linked-in project vanished in production.
+  Fixed in `src/host/wsl-skills.ts` + unit test + `S-SKILLS/link-follow` + replay unit
+  `skills-linked-project-ignored`.
+- **fixture**: `search-real` defaulted its drive path to another machine's `D:\ProgramData\…`; it
+  now derives the checkout's own `tests/`.
+- **fixture**: `relay-real` defaulted its user to `mille` and its workspace to `/home/mille/…`; it
+  now asks the distribution for its own default user.
+- **fixture**: `smoke` compared the caller's `/mnt` spelling to the canonical one; a real drive
+  canonicalizes case (`TMP=D:\Temp` on a machine whose directory is stored as `D:\TEMP`), and the
+  fixture now asks the product for the canonical form first.
+
+This is what the A column means in practice: each of those four was a place where the in-memory
+fake was kinder than the real share, and only the real-plane bucket could see it.

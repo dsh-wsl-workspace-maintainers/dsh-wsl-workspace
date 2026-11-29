@@ -125,10 +125,18 @@ async function main(): Promise<void> {
   // ── dual access: Windows files through /mnt/<drive> ───────────────────────
   // The WSL session's file tools must read and write the Windows filesystem
   // via its Linux-facing /mnt form (migration path).
+  //
+  // The fixture asks the product for the canonical /mnt form of the directory first. A real drive
+  // canonicalizes spelling (`TMP=D:\Temp` on a machine whose directory is stored as `D:\TEMP`), while
+  // the in-memory trees the unit tests use preserve the caller's spelling exactly — that kindness is
+  // why fake-based tests never saw this. Comparing the caller's spelling to the canonical one was a
+  // probe defect, not a product one: both spellings open the same file on drvfs.
   const winDir = tmpdir()
   const mntDir = windowsToMntPath(winDir)
   if (mntDir === null) throw new Error(`tmpdir is not a drive path: ${winDir}`)
-  const dualFile = `${mntDir}/dsh-wsl-dual.txt`
+  const mntDirTarget = await root.fs.resolve(mntDir)
+  const canonicalDir = root.fs.processPath(mntDirTarget)
+  const dualFile = `${canonicalDir}/dsh-wsl-dual.txt`
   const dualTarget = await root.fs.resolve(dualFile)
   if (root.fs.processPath(dualTarget) !== dualFile) {
     throw new Error(`dual target not in /mnt form: ${root.fs.processPath(dualTarget)}`)
