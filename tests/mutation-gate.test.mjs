@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { evaluateMutationReport } from '../scripts/mutation-gate.mjs'
-import { observedFailure } from '../scripts/mutation-engine.mjs'
+import { observedFailure, runGate } from '../scripts/mutation-engine.mjs'
 
 const row = (canonical, verdict = 'caught') => ({ canonical, verdict })
 
@@ -23,4 +23,12 @@ test('a timeout after an observed test failure is a catch; a silent timeout is a
   assert.equal(observedFailure('AssertionError: expected null\n'), true)
   assert.equal(observedFailure('spawnSync ETIMEDOUT\n'), false)
   assert.equal(observedFailure('all tests passed\n'), false)
+})
+
+test('a gate timeout terminates its process tree and remains an error without failure output', () => {
+  const result = runGate('client', 250)
+  assert.equal(result.ok, false)
+  assert.equal(result.status, 124)
+  assert.equal(result.error, 'ETIMEDOUT')
+  assert.equal(result.timedOutAfterFailure, undefined)
 })

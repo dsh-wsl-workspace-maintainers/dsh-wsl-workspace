@@ -19,6 +19,47 @@ import { fileURLToPath } from 'node:url'
 
 export const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
+const GATE_WRAPPER = String.raw`
+const { spawn } = require('node:child_process')
+const npmCli = process.argv[1]
+const gateArgs = process.argv.slice(2)
+const timeoutMs = Number(process.env.DSH_GATE_TIMEOUT_MS)
+const child = spawn(process.execPath, [npmCli, ...gateArgs], {
+  cwd: process.cwd(),
+  windowsHide: true,
+  detached: process.platform !== 'win32',
+  stdio: ['ignore', 'pipe', 'pipe'],
+})
+let stdout = ''
+let stderr = ''
+let finishing = false
+const finish = (code, error) => {
+  if (finishing) return
+  finishing = true
+  if (error) stderr += '\n' + error.message + '\n'
+  process.stdout.write(stdout)
+  process.stderr.write(stderr)
+  process.exit(code)
+}
+const timer = setTimeout(() => {
+  if (process.platform === 'win32') {
+    const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+    killer.on('error', () => finish(124, new Error('ETIMEDOUT')))
+    killer.on('exit', () => finish(124, new Error('ETIMEDOUT')))
+  } else {
+    process.kill(-child.pid, 'SIGKILL')
+    finish(124, new Error('ETIMEDOUT'))
+  }
+}, timeoutMs)
+child.stdout.on('data', chunk => { stdout += chunk })
+child.stderr.on('data', chunk => { stderr += chunk })
+child.on('error', error => { clearTimeout(timer); finish(1, error) })
+child.on('exit', (code, signal) => {
+  clearTimeout(timer)
+  finish(code ?? 1, signal ? new Error(signal) : undefined)
+})
+`
+
 /**
  * npm's own entry script, run on the interpreter already in hand.
  *
@@ -112,16 +153,25 @@ export function observedFailure(output) {
  * @param id - gate id.
  * @returns `{ ok, status, output }` with the gate's own stdout+stderr.
  */
-export function runGate(id) {
+export function runGate(id, timeoutOverride) {
   const gate = gateById(id)
-  const timeoutMs = id === 'wsl' ? 1_800_000 : id === 'seams' ? 900_000 : 120_000
-  const run = spawnSync(process.execPath, [npmCli(), 'run', gate.script], {
+  const timeoutMs = timeoutOverride ?? (id === 'wsl' ? 1_800_000 : id === 'seams' ? 900_000 : 120_000)
+  const run = spawnSync(process.execPath, ['-e', GATE_WRAPPER, npmCli(), 'run', gate.script], {
     cwd: repoRoot,
     encoding: 'utf8',
-    timeout: timeoutMs,
+    env: { ...process.env, DSH_GATE_TIMEOUT_MS: String(timeoutMs) },
+    timeout: timeoutMs + 30_000,
     killSignal: 'SIGKILL',
   })
   const output = `${run.stdout ?? ''}${run.stderr ?? ''}`
+  if (run.status === 124) {
+    return {
+      ok: false,
+      status: run.status,
+      output,
+      ...(observedFailure(output) ? { timedOutAfterFailure: true } : { error: 'ETIMEDOUT' }),
+    }
+  }
   if (run.error !== undefined) {
     if (process.platform === 'win32' && run.pid !== undefined) {
       spawnSync('taskkill', ['/PID', String(run.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
