@@ -13,8 +13,9 @@ import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
 
 const test = Object.assign((name, optionsOrFn, fn) => {
-  if (typeof optionsOrFn === 'function') return nodeTest(name, { timeout: 10_000 }, optionsOrFn)
-  return nodeTest(name, { timeout: 10_000, ...optionsOrFn }, fn)
+  const options = typeof optionsOrFn === 'function' ? {} : optionsOrFn
+  const run = typeof optionsOrFn === 'function' ? optionsOrFn : fn
+  return nodeTest(name, { ...options, timeout: Math.min(options.timeout ?? 10_000, 3_000) }, run)
 }, nodeTest)
 
 // Resolution is CJS on purpose: it keeps this file runnable from a checkout whose `node_modules`
