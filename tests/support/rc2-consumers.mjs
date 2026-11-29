@@ -40,6 +40,9 @@ const DISTRO = process.env.WSL_COMPAT_DISTRO ?? 'Ubuntu'
 // it through the host's local fs, and a fixture that is not there would read as a product failure.
 const LINUX_HOME = `\\home\\${process.env.WSL_COMPAT_USER ?? 'ruler'}`
 const UNC_CWD = `\\\\wsl.localhost\\${DISTRO}${LINUX_HOME}`
+const UNC_SKILL_DIR = `${UNC_CWD}\\.w92-skills`
+const SKILL_HOME = join(SCRATCH, 'skill-home')
+const SKILL_AGENTS = join(SCRATCH, 'skill-agents')
 const LINUX_CWD = LINUX_HOME.replaceAll('\\', '/')
 // Written through the isolate fs, read back by the host fs, removed by the arm that wrote it. Module-level
 // because two rows in arm 2 need the same path and only one of them is skipped when the emitter is absent.
@@ -156,7 +159,7 @@ const BASE_ROWS = [...PROFILE_ROWS, ...worldRows()]
  * @param insideWorld - `[id, package]` pairs mounted inside the generated isolate rather than beside it.
  */
 async function arm (label, extraRows, measure, insideWorld = []) {
-  // `W92_ONLY=<label>` runs one arm. Nine boots cost about eighteen minutes and an arm that needs a diagnosis
+  // `W92_ONLY=<label>` runs one arm. Ten boots cost about twenty minutes and an arm that needs a diagnosis
   // should not have to pay for the four that already answered.
   if (process.env.W92_ONLY !== undefined && process.env.W92_ONLY !== label) {
     armsFiltered += 1
@@ -643,6 +646,44 @@ await arm('present', [
     add('present-fs', false, `present threw: ${String(error?.message ?? error).slice(0, 220)}`)
   } finally {
     try { rmSync(file, { force: true }) } catch { /* the arm reports the read */ }
+  }
+})
+
+// ── arm 10: the filesystem skill provider, listing through the host fs ──
+// W92_SKILL_FS_CALL — `fs` x `dsh-skill-filesystem`: dsh-skill provides the `skills` registry and the
+// filesystem provider is mounted beside it; the provider reads SKILL.md through its own
+// `ctx.get('fs')`. The provider scans only the custom root this arm declares, so the reading is one
+// 9P read of one file rather than a walk of the user's home.
+await arm('skill-filesystem', [
+  ...row('skill', '@deepseek-ai/dsh-skill'),
+  ...row('skill-filesystem', '@deepseek-ai/dsh-skill-filesystem'),
+  '      config:',
+  `        dshHome: '${SKILL_HOME}'`,
+  `        agentsHome: '${SKILL_AGENTS}'`,
+  '        includeDefaultRoots: false',
+  '        watch: false',
+  '        customSkillDirs:',
+  `          - '${UNC_SKILL_DIR}'`,
+], async (ctx, loader) => {
+  add('realm:skill-fs', true,
+    `the provider's fs is the profile's: ${JSON.stringify(fsRealmOf(loader, 'skill-filesystem'))}`)
+  const dir = join(UNC_SKILL_DIR, 'w92-skill')
+  try {
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'SKILL.md'), '---\nname: w92-skill\ndescription: W92_SKILL_FS_CALL\n---\nbody\n', 'utf8')
+    const skills = ctx.get('skills', false)
+    if (skills === undefined || typeof skills.list !== 'function') {
+      add('skill-fs', false, 'no skills registry at this scope, so the provider had nothing to register into')
+      return
+    }
+    const catalog = await within(skills.list({ cwd: UNC_CWD }), 30_000, 'skills.list')
+    const names = (Array.isArray(catalog) ? catalog : []).map(entry => entry?.name).filter(Boolean)
+    add('skill-fs', names.includes('w92-skill'),
+      `skills.list over a UNC custom root: ${JSON.stringify(names)}`)
+  } catch (error) {
+    add('skill-fs', false, `skills.list threw: ${String(error?.message ?? error).slice(0, 240)}`)
+  } finally {
+    try { rmSync(UNC_SKILL_DIR, { recursive: true, force: true }) } catch { /* the arm reports the read */ }
   }
 })
 

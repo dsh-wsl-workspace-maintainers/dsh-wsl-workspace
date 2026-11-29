@@ -6,7 +6,7 @@
     "why": "test-system rework in progress: no ceiling until it completes (owner decision 2026-11-29); re-record a numeric limit when it does"
   },
   "srcLines": 14958,
-  "apparatusLines": 30778,
+  "apparatusLines": 30820,
   "ratio": 2.06,
   "limitRatio": 2.06,
   "heaviest": [
@@ -31,12 +31,12 @@
       "lines": 695
     },
     {
-      "file": "tests/client-lifecycle.test.mjs",
-      "lines": 660
+      "file": "tests/support/rc2-consumers.mjs",
+      "lines": 691
     },
     {
-      "file": "tests/support/rc2-consumers.mjs",
-      "lines": 650
+      "file": "tests/client-lifecycle.test.mjs",
+      "lines": 660
     },
     {
       "file": "tests/capabilities/skills.test.mjs",
