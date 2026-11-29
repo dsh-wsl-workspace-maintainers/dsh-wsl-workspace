@@ -49,9 +49,9 @@ const LEDGER = join(repoRoot, 'docs', 'CONSUMER-COVERAGE.md')
 /**
  * Uncovered-row ceilings by host release, counted over CONSUMERS only. The stable 0.2.2-rc.5 window
  * has 46 applicable rows, four of which are `提供方` (the four service-interface packages implement
- * the service and have no consume path), so 42 consumers with 23 uncovered. 0.2.3-alpha.2 adds four
+ * the service and have no consume path), so 42 consumers with 22 uncovered. 0.2.3-alpha.2 adds four
  * ACP/SDK/Timeline/PTC-executor pairs, three of which still need extra environments, so its ceiling
- * is 27 of 46 consumers. Rows may declare `since <version> —` in their evidence cell: they are
+ * is 26 of 46 consumers. Rows may declare `since <version> —` in their evidence cell: they are
  * documented ahead of the pin but do not make the stable closure look stale.
  *
  * Both ceilings came down by ten on 2026-11-29 when the extractor learned to skip JSDoc blocks: a
@@ -63,8 +63,8 @@ const LEDGER = join(repoRoot, 'docs', 'CONSUMER-COVERAGE.md')
  * either way.
  */
 const NOT_COVERED_CEILINGS = [
-  { since: '0.2.2-rc.5', value: 23 },
-  { since: '0.2.3-alpha.2', value: 27 },
+  { since: '0.2.2-rc.5', value: 22 },
+  { since: '0.2.3-alpha.2', value: 26 },
 ]
 
 function compareVersions (left, right) {

@@ -159,7 +159,7 @@ const BASE_ROWS = [...PROFILE_ROWS, ...worldRows()]
  * @param insideWorld - `[id, package]` pairs mounted inside the generated isolate rather than beside it.
  */
 async function arm (label, extraRows, measure, insideWorld = []) {
-  // `W92_ONLY=<label>` runs one arm. Ten boots cost about twenty minutes and an arm that needs a diagnosis
+  // `W92_ONLY=<label>` runs one arm. Eleven boots cost about twenty-two minutes and an arm that needs a diagnosis
   // should not have to pay for the four that already answered.
   if (process.env.W92_ONLY !== undefined && process.env.W92_ONLY !== label) {
     armsFiltered += 1
@@ -684,6 +684,40 @@ await arm('skill-filesystem', [
     add('skill-fs', false, `skills.list threw: ${String(error?.message ?? error).slice(0, 240)}`)
   } finally {
     try { rmSync(UNC_SKILL_DIR, { recursive: true, force: true }) } catch { /* the arm reports the read */ }
+  }
+})
+
+// ── arm 11: the sandbox bash executor, called for real (one pair) ──
+// W92_BASH_SANDBOX — `sandbox` x `dsh-bash-sandbox`: the package registers itself as `ctx.shell`
+// (a LocalBashExecutor subclass) and wraps the command through `ctx.sandbox.confine` whenever the
+// resolved policy is not danger-full-access. The profile default is danger-full-access, so the arm
+// hands the call a workspace-write policy explicitly and counts the root provider's confine call;
+// whether the confined command then succeeds is a separate reading and is printed with it.
+await arm('bash-sandbox', [
+  ...row('bash-sandbox', '@deepseek-ai/dsh-bash-sandbox'),
+  '      config:',
+  `        cwd: '${UNC_CWD.replaceAll('\\', '\\\\')}'`,
+], async (ctx) => {
+  const sandbox = ctx.get('sandbox', false)
+  const confined = []
+  if (sandbox?.confine !== undefined) {
+    const real = sandbox.confine.bind(sandbox)
+    sandbox.confine = async (...args) => { confined.push(args[0]); return real(...args) }
+  }
+  const shell = ctx.get('shell', false)
+  if (shell === undefined) { add('bash-sandbox-confine', false, 'no shell service after mounting the executor'); return }
+  try {
+    const spec = shell.resolve({ command: 'echo W92_BASH_SANDBOX', workdir: UNC_CWD,
+      sandboxPolicy: { mode: 'workspace-write', workspaceRoot: UNC_CWD } })
+    const proc = await within(shell.execute(spec), 60_000, 'shell.execute')
+    let result
+    try { result = await within(proc.result(), 60_000, 'shell.result') } catch (error) { result = { error: String(error?.message ?? error) } }
+    add('bash-sandbox-confine', confined.length > 0, confined.length > 0
+      ? `the executor called the root sandbox.confine before spawning: ${JSON.stringify(confined[0]).slice(0, 180)} (${confined.length} call(s)) · run=${JSON.stringify(result).slice(0, 160)}`
+      : 'the executor ran WITHOUT calling sandbox.confine — the workspace-write policy did not reach it')
+  } catch (error) {
+    add('bash-sandbox-confine', confined.length > 0,
+      `execute threw after ${confined.length} confine call(s): ${String(error?.message ?? error).slice(0, 220)}`)
   }
 })
 
