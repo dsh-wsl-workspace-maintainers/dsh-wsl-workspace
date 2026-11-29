@@ -86,9 +86,9 @@
       }
     },
     "0.7.13": {
-      "takenAt": "2026-11-29 1733",
-      "head": "8d0c64f",
-      "tableSha": "f82e1f0c8a63",
+      "takenAt": "2026-11-29 1820",
+      "head": "ef062e8",
+      "tableSha": "d4333abcfc2a",
       "replay": {
         "caught": 20,
         "total": 20,
@@ -101,6 +101,7 @@
           "FOUND caught",
           "#143 caught",
           "#144 caught",
+          "FOUND caught",
           "FOUND caught"
         ]
       },
