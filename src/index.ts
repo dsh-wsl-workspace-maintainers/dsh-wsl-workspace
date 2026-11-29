@@ -1373,7 +1373,13 @@ export function apply(ctx: Context, config: Config): void {
     // `skills` service exists with a different shape from breaking plugin
     // load; the provider is an enhancement, never a load-time requirement.
     ctx.effect(() => skills.registerProvider(
-      control => new WslSkillsProvider(control),
+      control => new WslSkillsProvider({
+        signal: control.signal,
+        invalidate: control.invalidate,
+        // A catalog cut by the walk budget must say so; the host's skill output is an array,
+        // so the log is the only place the omission can be named.
+        warn: message => console.warn(message),
+      }),
     ), 'dsh-wsl-workspace: WSL workspace skills provider')
   }
 

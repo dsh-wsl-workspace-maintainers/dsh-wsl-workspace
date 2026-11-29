@@ -185,6 +185,12 @@ export interface WslSkillLookupOptions {
 export interface WslSkillProviderControl {
   readonly signal: AbortSignal
   readonly invalidate: () => void
+  /**
+   * Optional diagnostics sink. The catalog is an array, so a partial walk has no
+   * field to carry "this is only what fit"; the warning is where that omission
+   * is named instead of silently returning a short list.
+   */
+  readonly warn?: (message: string) => void
 }
 
 /** The `ctx.skills` registry face this provider registers on (optional service). */
@@ -345,7 +351,12 @@ async function probeDirectory(distro: string, dir: string, depth: number, io: Ws
  * @param io - filesystem face.
  * @returns discovered skill directories, bounded by depth and budget.
  */
-async function discoverSkillRoots(distro: string, linuxRoot: string, io: WslSkillIo): Promise<SkillRoot[]> {
+async function discoverSkillRoots(
+  distro: string,
+  linuxRoot: string,
+  io: WslSkillIo,
+  onTruncated?: (visited: number) => void,
+): Promise<SkillRoot[]> {
   const roots: SkillRoot[] = []
   const visited = new Set<string>()
   let linksResolved = 0
@@ -383,8 +394,12 @@ async function discoverSkillRoots(distro: string, linuxRoot: string, io: WslSkil
       links.push(...probe.links)
     }
     // The budget ran out inside this layer: stop where the walk stops, without
-    // paying for this layer's link resolution either.
-    if (visited.size >= MAX_VISITED_DIRECTORIES) return roots
+    // paying for this layer's link resolution either. The caller is told: a
+    // short catalog with no sentence is indistinguishable from a small workspace.
+    if (visited.size >= MAX_VISITED_DIRECTORIES) {
+      onTruncated?.(visited.size)
+      return roots
+    }
     if (links.length > 0 && io.resolveLinks !== undefined && linksResolved < MAX_LINK_RESOLUTIONS) {
       const batch = links.slice(0, MAX_LINK_RESOLUTIONS - linksResolved)
       linksResolved += batch.length
@@ -668,6 +683,8 @@ export class WslSkillsProvider {
   private readonly walkEveryPolls: number
   /** The published catalog per scan root, served until its detector drops it. */
   private readonly cache = new Map<string, WslSkillCandidate[]>()
+  /** One warning per provider; a deterministic cap would otherwise repeat every turn. */
+  private truncatedWarned = false
   /** One change detector per served scan root, keyed like {@link cache}. */
   private readonly detectors = new Map<string, {
     timer: ReturnType<typeof setInterval>
@@ -699,6 +716,12 @@ export class WslSkillsProvider {
    *   session's scan root — the nearest `.git` ancestor of the cwd, else the
    *   cwd itself — or an empty array for non-WSL lookups.
    */
+  private warnTruncated (visited: number): void {
+    if (this.truncatedWarned) return
+    this.truncatedWarned = true
+    this.control.warn?.(`dsh-wsl-workspace: skill catalog is partial: the walk stopped after ${visited} directories; raise the scan budget or narrow the workspace.`)
+  }
+
   async list(options: WslSkillLookupOptions): Promise<WslSkillCandidate[]> {
     this.control.signal.throwIfAborted()
     options.signal?.throwIfAborted()
@@ -721,7 +744,7 @@ export class WslSkillsProvider {
       this.cache.set(cacheKey, cached)
       return [...cached]
     }
-    const roots = await discoverSkillRoots(unc.distro, scanRoot, this.io)
+    const roots = await discoverSkillRoots(unc.distro, scanRoot, this.io, visited => this.warnTruncated(visited))
     const candidates: WslSkillCandidate[] = []
     const seenSkills = new Set<string>()
     // The catalog's shape (roots, entry names, kinds and one modification stamp
@@ -827,7 +850,9 @@ export class WslSkillsProvider {
       const walk = detector.polls % this.walkEveryPolls === 0
       let signature: string
       try {
-        signature = await this.shape(walk ? await discoverSkillRoots(distro, scanRoot, this.io) : detector.roots)
+        signature = await this.shape(walk
+          ? await discoverSkillRoots(distro, scanRoot, this.io, visited => this.warnTruncated(visited))
+          : detector.roots)
       } catch {
         // A transient read failure keeps the last known shape and retries.
         return

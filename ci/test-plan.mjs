@@ -71,12 +71,10 @@ const capabilityFiles = [
   'tests/capabilities/run-code.test.mjs',
   'tests/capabilities/client-api.test.mjs',
   'tests/capabilities/client-apply.test.mjs',
-  'tests/capabilities/client-apply-compat.test.mjs',
   'tests/capabilities/client-references.test.mjs',
   'tests/capabilities/jobs.test.mjs',
   'tests/capabilities/jobs-registry.test.mjs',
   'tests/capabilities/skills.test.mjs',
-  'tests/capabilities/skills-discovery.test.mjs',
 ]
 
 const nodeFiles = [

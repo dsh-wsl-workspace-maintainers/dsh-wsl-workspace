@@ -144,9 +144,10 @@ function stampOf (node) {
 function install (t, tree, options = {}) {
   const lifecycle = new AbortController()
   let invalidations = 0
+  const warnings = []
   const { io, counters } = tree.io(options)
   const provider = new WslSkillsProvider(
-    { signal: lifecycle.signal, invalidate: () => { invalidations += 1 } },
+    { signal: lifecycle.signal, invalidate: () => { invalidations += 1 }, warn: message => warnings.push(message) },
     io,
     options.refreshMs ?? REFRESH_MS,
     options.discoveryMs ?? DISCOVERY_MS,
@@ -155,6 +156,7 @@ function install (t, tree, options = {}) {
   return {
     provider,
     counters,
+    warnings,
     invalidations: () => invalidations,
     dispose: () => lifecycle.abort(),
   }
@@ -505,6 +507,20 @@ test('file, absent and cyclic link targets are omitted while valid skills remain
   const harness = install(t, tree, { distributionFallback: true })
   assert.deepEqual(names(await harness.provider.list({ cwd: cwd(WORKSPACE) })), ['valid'])
   assert.equal(harness.counters.resolvedLinks, 4)
+})
+
+// @risk S-SKILLS/visited rep=at:4096 role=assert
+test('a catalog cut by the 4096-directory budget says it is partial', async t => {
+  const tree = new MemoryTree()
+  tree.directory(WORKSPACE)
+  for (let index = 0; index < 4097; index += 1) tree.directory(posix.join(WORKSPACE, `dir-${index}`))
+  tree.skill(WORKSPACE, 'root.md', skillMarkdown('root'))
+  const h = install(t, tree)
+  const skills = await h.provider.list({ cwd: cwd(WORKSPACE) })
+  assert.deepEqual(names(skills), ['root'], 'the shallow skill is still published')
+  assert.equal(h.warnings.length, 1, 'a partial catalog says so once')
+  assert.match(h.warnings[0], /partial/)
+  assert.match(h.warnings[0], /4096/)
 })
 
 // @risk S-SKILLS/link-budget rep=at:32 role=assert

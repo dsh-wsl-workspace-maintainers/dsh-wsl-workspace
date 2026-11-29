@@ -126,7 +126,7 @@ export const SEAMS = Object.freeze({
     classes: {
       'depth': { rep: 'at:4', expect: 'depth 0 and 4 are discovered; depth 5 is excluded.', coverage: 'test' },
       'roots': { rep: 'at:64', expect: 'the root budget stops at 64 and keeps marker order.', coverage: 'test' },
-      'visited': { rep: 'at:4096', expect: 'the scan stops at 4096 visited directories.', coverage: 'residual', reason: 'no test exercises the 4096-directory ceiling; it is a cost guard, not an asserted branch.' },
+      'visited': { rep: 'at:4096', expect: 'the scan stops at 4096 visited directories and reports that the catalog is partial.', coverage: 'test' },
       'link-budget': { rep: 'at:32', expect: 'one lookup hands at most 32 unresolved links to the distribution.', coverage: 'test' },
       'cache-create': { rep: 'event:create', expect: 'creating a skill invalidates the cached catalog.', coverage: 'test' },
       'cache-serve': { rep: 'event:serve', expect: 'cached lookups return independent arrays without re-reading.', coverage: 'test' },
@@ -282,7 +282,7 @@ export const LEGACY = Object.freeze({
   'tests/capabilities/search.test.mjs': 0,
   'tests/wsl-search.test.ts': 6,
   'tests/capabilities/jobs.test.mjs': 1,
-  'tests/capabilities/skills.test.mjs': 22,
+  'tests/capabilities/skills.test.mjs': 17,
   'tests/capabilities/preset-declaration.test.mjs': 0,
   'tests/capabilities/preset-persona-shape.test.mjs': 0,
   'tests/capabilities/preset.test.mjs': 2,

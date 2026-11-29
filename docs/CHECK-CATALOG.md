@@ -110,7 +110,7 @@ One row is one **decision branch**, not one input value. The representative is a
 | `S-SEARCH/drive-cwd` | `shape:drive` | `a registered drive workspace is not refused as a non-world cwd.` | `test` | `wsl-search.test.ts :: does not refuse a registered drive workspace (#86)` |
 | `S-SKILLS/depth` | `at:4` | `depth 0 and 4 are discovered; depth 5 is excluded.` | `test` | `skills.test.mjs :: discovery includes depth zero and depth four but excludes depth five` |
 | `S-SKILLS/roots` | `at:64` | `the root budget stops at 64 and keeps marker order.` | `test` | `skills.test.mjs :: the root budget stops at 64 and preserves dsh-before-agents marker order` |
-| `S-SKILLS/visited` | `at:4096` | `the scan stops at 4096 visited directories.` | `residual` | `residual: no test exercises the 4096-directory ceiling; it is a cost guard, not an asserted branch.` |
+| `S-SKILLS/visited` | `at:4096` | `the scan stops at 4096 visited directories and reports that the catalog is partial.` | `test` | `skills.test.mjs :: a catalog cut by the 4096-directory budget says it is partial` |
 | `S-SKILLS/link-budget` | `at:32` | `one lookup hands at most 32 unresolved links to the distribution.` | `test` | `skills.test.mjs :: one lookup hands at most 32 unresolved links to the distribution` |
 | `S-SKILLS/cache-create` | `event:create` | `creating a skill invalidates the cached catalog.` | `test` | `skills.test.mjs :: creating a skill invalidates the cached catalog on a cheap poll` |
 | `S-SKILLS/cache-serve` | `event:serve` | `cached lookups return independent arrays without re-reading.` | `test` | `skills.test.mjs :: cached lookups return independent arrays without re-reading the catalog` |
@@ -167,7 +167,6 @@ A residual class is a branch nobody asserts yet. The row exists so the gap is na
 | Seam/Class | Why uncovered |
 | --- | --- |
 | `S-PROTOCOL/decode-nul-utf8` | `tech-debt D is a declared red; the decoder still treats any NUL as UTF-16LE.` |
-| `S-SKILLS/visited` | `no test exercises the 4096-directory ceiling; it is a cost guard, not an asserted branch.` |
 | `S-SKILLS/ancestor` | `the 64-level ancestor ceiling is not exercised by a test.` |
 | `S-SKILLS/cache-size` | `no test drives the cache past its 32-entry ceiling.` |
 | `S-SKILLS/concurrency` | `WALK_CONCURRENCY is a scheduling budget; no test observes the concurrency.` |

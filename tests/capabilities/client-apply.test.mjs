@@ -32,6 +32,8 @@ test('a runtime without either preset service degrades without binding', async t
   await flush()
   assert.deepEqual(client.selects, [])
   assert.deepEqual(client.notes, [])
+  assert.equal(await client.dialog.checkPreset(), 'no remote api available',
+    'the dialog names the missing remote api instead of inventing a preset')
 })
 
 test('a healthy roster reports no preset error', async t => {
