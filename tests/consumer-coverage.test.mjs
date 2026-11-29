@@ -49,9 +49,10 @@ const LEDGER = join(repoRoot, 'docs', 'CONSUMER-COVERAGE.md')
 /**
  * Uncovered-row ceilings by host release, counted over CONSUMERS only. The stable 0.2.2-rc.5 window
  * has 46 applicable rows, four of which are `提供方` (the four service-interface packages implement
- * the service and have no consume path), so 42 consumers with 18 uncovered. 0.2.3-alpha.2 adds four
- * ACP/SDK/Timeline/PTC-executor pairs, three of which still need extra environments, so its ceiling
- * is 22 of 46 consumers. Rows may declare `since <version> —` in their evidence cell: they are
+ * the service and have no consume path), so 42 consumer rows, of which thirteen declare an
+ * environment this apparatus does not provide (`不可达`) and four are providers, leaving 29 reachable
+ * consumers with 5 uncovered. 0.2.3-alpha.2 adds four ACP/SDK/Timeline/PTC-executor pairs, three of
+ * which still need extra environments, so its ceiling is 9 of 33 reachable consumers. Rows may declare `since <version> —` in their evidence cell: they are
  * documented ahead of the pin but do not make the stable closure look stale.
  *
  * Both ceilings came down by ten on 2026-11-29 when the extractor learned to skip JSDoc blocks: a
@@ -62,9 +63,19 @@ const LEDGER = join(repoRoot, 'docs', 'CONSUMER-COVERAGE.md')
  * extractor's own measurement behind it; the gate reddens if the derivation and this table disagree
  * either way.
  */
+/**
+ * The kinds of environment the per-PR apparatus does not provide. Each `不可达` row names one:
+ * `client-web` (a web/Desktop client plugin), `not-generated` (our world generator emits no such
+ * surface), `absent-closure` (a package the pinned closure lacks), `needs-desktop-host` (a Desktop
+ * session is required), `needs-live-relay` (an external Relay and a published share are required).
+ * The first three are machine-checked in the status test below; the last two are named environments.
+ */
+const UNREACHABLE_KINDS = new Set([
+  'client-web', 'not-generated', 'absent-closure', 'needs-desktop-host', 'needs-live-relay',
+])
 const NOT_COVERED_CEILINGS = [
-  { since: '0.2.2-rc.5', value: 18 },
-  { since: '0.2.3-alpha.2', value: 22 },
+  { since: '0.2.2-rc.5', value: 5 },
+  { since: '0.2.3-alpha.2', value: 9 },
 ]
 
 function compareVersions (left, right) {
@@ -119,14 +130,15 @@ const rowApplicable = (row) => {
 }
 const applicableRows = () => rows.filter(rowApplicable)
 /**
- * The rows that are *consumers*: a `提供方` row names a package that implements the service
- * (`super(ctx, "fs")` and nothing else), so it cannot be covered by a call and must not sit inside
- * the consumer ceiling. The provider class is measured, not asserted: the extractor's shapes decide.
+ * The rows that are *consumers the per-PR apparatus can reach*: `提供方` rows implement the service
+ * (no consume path) and `不可达` rows name an environment this apparatus does not provide (a Desktop
+ * host, a live Relay, a pwsh surface, a package the pinned closure lacks). Both are measured states
+ * and both are excluded from the consumer ceiling; the gate checks each kind's own evidence below.
  */
-const consumerRows = () => applicableRows().filter(row => row.status !== '提供方')
+const consumerRows = () => applicableRows().filter(row => row.status !== '提供方' && row.status !== '不可达')
 const notCoveredCeiling = () => NOT_COVERED_CEILINGS
   .filter(entry => compareVersions(hostRelease, entry.since) >= 0)
-  .at(-1)?.value ?? 25
+  .at(-1)?.value ?? 5
 
 /** Parse the ledger's table body: rows whose first cell is a backticked service name. */
 function ledgerRows () {
@@ -238,8 +250,39 @@ test('each row\'s status is supported by its own evidence', () => {
       const shapes = mentionShapes(row.pkg, row.service)
       const onlyProvider = shapes.provider > 0 && shapes.lookup === 0 && shapes.inject === 0 && shapes.property === 0
       if (!onlyProvider) bad.push(`${keyOf(row)}: claims to provide the service, but the extractor finds ${JSON.stringify(shapes)}`)
+    } else if (row.status === '不可达') {
+      // An unreachable row names the environment this apparatus does not provide. Three of the five
+      // kinds are machine-checked (the manifest platform, a missing closure path, the generator's own
+      // surface); the two environment kinds still need their written reason and an anchor.
+      const kind = /\bkind:([a-z-]+)/.exec(row.evidence)?.[1]
+      if (kind === undefined || !UNREACHABLE_KINDS.has(kind)) {
+        bad.push(`${keyOf(row)}: 不可达 needs kind:<one of ${[...UNREACHABLE_KINDS].join('/')}>`)
+        continue
+      }
+      if (anchor === null || !existsSync(join(repoRoot, anchor.file)) || !readFileSync(join(repoRoot, anchor.file), 'utf8').includes(anchor.token)) {
+        bad.push(`${keyOf(row)}: 不可达 needs a live \`file :: anchor\` (${anchor === null ? 'none' : `${anchor.file} :: ${anchor.token}`})`)
+        continue
+      }
+      if (kind === 'client-web') {
+        const manifest = join(repoRoot, 'ci/deps/node_modules/@deepseek-ai', row.pkg, 'package.json')
+        let platform
+        try { platform = JSON.parse(readFileSync(manifest, 'utf8'))?.dsh?.client?.platform } catch { platform = undefined }
+        if (platform !== 'web') bad.push(`${keyOf(row)}: kind client-web, but the package manifest says ${String(platform)}`)
+      }
+      if (kind === 'absent-closure') {
+        const missing = /\bmissing:(\S+)/.exec(row.evidence)?.[1]
+        if (missing === undefined || existsSync(join(repoRoot, missing))) {
+          bad.push(`${keyOf(row)}: kind absent-closure needs a \`missing:<repo path>\` that is actually absent`)
+        }
+      }
+      if (kind === 'not-generated') {
+        const generator = readFileSync(join(repoRoot, 'src/host/variants.ts'), 'utf8')
+        if (/backendType:\s*pwsh|shellDialect:\s*pwsh/.test(generator)) {
+          bad.push(`${keyOf(row)}: kind not-generated, but the generator now emits a pwsh surface`)
+        }
+      }
     } else {
-      bad.push(`${keyOf(row)}: status "${row.status}" is outside the vocabulary 已调用 / 挂载未调用 / 未挂载 / 提供方`)
+      bad.push(`${keyOf(row)}: status "${row.status}" is outside the vocabulary 已调用 / 挂载未调用 / 未挂载 / 提供方 / 不可达`)
     }
   }
   assert.deepEqual(bad, [], `${bad.length} ledger row(s) are not supported by their evidence:\n  ${bad.join('\n  ')}`)
