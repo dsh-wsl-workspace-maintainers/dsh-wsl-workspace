@@ -119,9 +119,13 @@ export function runGate(id) {
     cwd: repoRoot,
     encoding: 'utf8',
     timeout: timeoutMs,
+    killSignal: 'SIGKILL',
   })
   const output = `${run.stdout ?? ''}${run.stderr ?? ''}`
   if (run.error !== undefined) {
+    if (process.platform === 'win32' && run.pid !== undefined) {
+      spawnSync('taskkill', ['/PID', String(run.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+    }
     return {
       ok: false,
       status: run.status,
