@@ -6,20 +6,20 @@
     "why": "test-system rework in progress: no ceiling until it completes (owner decision 2026-11-29); re-record a numeric limit when it does"
   },
   "srcLines": 14976,
-  "apparatusLines": 31183,
-  "ratio": 2.08,
-  "limitRatio": 2.08,
+  "apparatusLines": 31226,
+  "ratio": 2.09,
+  "limitRatio": 2.09,
   "heaviest": [
     {
       "file": "scripts/compatibility/bash-session-real.mjs",
       "lines": 1103
     },
     {
-      "file": "tests/client-dom.test.mjs",
-      "lines": 928
+      "file": "tests/support/rc2-consumers.mjs",
+      "lines": 971
     },
     {
-      "file": "tests/support/rc2-consumers.mjs",
+      "file": "tests/client-dom.test.mjs",
       "lines": 928
     },
     {

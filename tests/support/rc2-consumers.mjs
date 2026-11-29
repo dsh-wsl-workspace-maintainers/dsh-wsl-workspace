@@ -159,7 +159,7 @@ const BASE_ROWS = [...PROFILE_ROWS, ...worldRows()]
  * @param insideWorld - `[id, package]` pairs mounted inside the generated isolate rather than beside it.
  */
 async function arm (label, extraRows, measure, insideWorld = []) {
-  // `W92_ONLY=<label>` runs one arm. Seventeen boots cost about thirty-four minutes and an arm that needs a diagnosis
+  // `W92_ONLY=<label>` runs one arm. Eighteen boots cost about thirty-six minutes and an arm that needs a diagnosis
   // should not have to pay for the four that already answered.
   if (process.env.W92_ONLY !== undefined && process.env.W92_ONLY !== label) {
     armsFiltered += 1
@@ -921,6 +921,49 @@ await arm('attachment-bridges', [], async (ctx, loader) => {
       `the spill listener priced an image block through the world fs: ${JSON.stringify(decision).slice(0, 180)}`)
   } catch (error) {
     add('attachment-spill', false, `spill listener threw: ${String(error?.message ?? error).slice(0, 240)}`)
+  }
+})
+
+// ── arm 18: the pi-ai adapter's own image-access closure (one pair) ──
+// W92_PI_AI_IMAGE_ACCESS — `fs` x `dsh-llm-pi-ai`: the package's `apply` builds the adapter's
+// `resolveImageAccess` from `ctx.get("fs")?.processPathFromHostPath`. The arm gives that apply a
+// minimal host face (an `llm` registry that captures the adapter, a no-op settings inject, the fiber
+// id) and the WORLD's fs, then calls the captured adapter's own resolver. One provider route is
+// declared so the adapter registers; no model request is made.
+await arm('pi-ai', [], async (ctx, loader) => {
+  const worldFs = entryOf(loader, 'fs-wsl')?.ctx?.get?.('fs', false)
+  add('realm:pi-ai-fs', worldFs?.constructor?.name === 'WslFileSystem',
+    `the adapter's closure is given the world's fs: ${worldFs?.constructor?.name ?? '(fs-wsl not reachable)'}`)
+  const mod = await import(canonicalUrl(hostFile('@deepseek-ai/dsh-llm-pi-ai')))
+  const protocols = mod.supportedProtocols()
+  const config = mod.Config({
+    providers: { demo: { api: protocols[0], baseURL: 'http://127.0.0.1:9', models: [{ id: 'demo', name: 'demo' }] } },
+  })
+  const hostPath = 'C:\\Temp\\w92-pi-ai.png'
+  const attachments = { imageHostPath: () => hostPath, fileHostPath: () => hostPath }
+  const ref = { attachmentId: 'w92-pi-ai', mediaType: 'image/png', width: 2, height: 1 }
+  let captured
+  const fakeCtx = {
+    get: name => (name === 'fs' ? worldFs : name === 'attachments' ? attachments : undefined),
+    inject: () => {},
+    on: () => {},
+    effect: (fn) => { try { fn?.() } catch { /* no lifecycle */ } return () => {} },
+    fiber: { entry: { options: { id: 'llm-pi-ai' } } },
+    waterfall: (_name, _args, value, next) => next(),
+    logger: { warn: () => {}, error: () => {}, debug: () => {} },
+    llm: {
+      registerAdapter: (_routes, adapter) => { captured = adapter; return { replace: () => {} } },
+      registerConfigurableProviders: () => ({ replace: () => {} }),
+      registerModelDiscovery: () => ({ replace: () => {}, release: () => {} }),
+    },
+  }
+  try {
+    mod.apply(fakeCtx, config)
+    const access = captured?.config?.resolveImageAccess?.(attachments, ref)
+    add('pi-ai-image-access', access?.readonlyPath === '/mnt/c/Temp/w92-pi-ai.png',
+      `the adapter's own resolveImageAccess mapped ${JSON.stringify(hostPath)} -> ${JSON.stringify(access)}`)
+  } catch (error) {
+    add('pi-ai-image-access', false, `apply/resolve threw: ${String(error?.message ?? error).slice(0, 240)}`)
   }
 })
 
