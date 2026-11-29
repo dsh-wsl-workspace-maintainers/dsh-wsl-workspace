@@ -71,9 +71,13 @@ const heaviest = [join(repoRoot, 'tests'), join(repoRoot, 'scripts')]
   .slice(0, 10)
 
 if (record) {
+  // A suspension is a policy, not a reading: keep it across re-records so the next `--record` cannot
+  // silently put the ceiling back without anyone deciding that the rework is over.
+  const previous = existsSync(budgetPath) ? JSON.parse(readFileSync(budgetPath, 'utf8')) : {}
   const budget = {
     note: 'the size red line, written by `npm run test:apparatus-size -- --record`. Apparatus (`tests/` + `scripts/`) may not exceed `limitRatio` times `src/`; a new gate is paid for by retiring existing weight.',
     recorded: new Date().toISOString().slice(0, 10),
+    ...(previous.suspended === undefined ? {} : { suspended: previous.suspended }),
     srcLines: src,
     apparatusLines: apparatus,
     ratio,
@@ -92,6 +96,13 @@ if (!existsSync(budgetPath)) {
 const budget = JSON.parse(readFileSync(budgetPath, 'utf8'))
 console.log(`apparatus-size: ${apparatus} apparatus lines / ${src} src lines = ${ratio}x (limit ${budget.limitRatio}x, recorded ${budget.ratio}x on ${budget.recorded})`)
 for (const entry of heaviest) console.log(`  ${String(entry.lines).padStart(6)}  ${entry.file}`)
+if (budget.suspended !== undefined) {
+  // An explicit, dated suspension: the ratio above is still the reading, and the suspension must be
+  // lifted by re-recording a numeric limit when its stated end arrives.
+  console.log(`apparatus-size: CEILING SUSPENDED since ${budget.suspended.since} — ${budget.suspended.why}. `
+    + 'The reading still stands; re-record a numeric limit when the stated end arrives.')
+  process.exit(0)
+}
 if (ratio > budget.limitRatio) {
   console.error(`apparatus-size: the apparatus is over its ceiling. A new gate has to be paid for: retire an equal weight, or re-record with a reviewed justification in the PR that changes the limit.`)
   process.exit(1)

@@ -117,6 +117,20 @@ function hostPackages () {
   return readdirSync(HOST_ROOT).filter(entry => entry !== '.bin' && !entry.startsWith('.'))
 }
 
+/**
+ * Blank JSDoc blocks before counting: a mention inside documentation is prose, not a consumer.
+ *
+ * Only the `/** … *\/` form is stripped. Plain `/* … *\/` and `//` stay, because a bundle can carry a
+ * glob or a URL that looks like either and over-stripping would hide a real consumer — the one
+ * direction this extractor must not fail in. The known false positive (liveshare's `ctx.shell` in a
+ * JSDoc) is exactly this form; the ledger row it deletes says so and pre-approved the change.
+ * @param source - one package file's text.
+ * @returns the text with JSDoc blocks blanked, newlines kept.
+ */
+function stripDocComments (source) {
+  return source.replace(/\/\*\*[\s\S]*?\*\//g, block => block.replace(/[^\n]/g, ' '))
+}
+
 /** The `lib/*.js` files of one host package, skipping vendored megabyte bundles. */
 function packageSources (pkg) {
   const dir = join(HOST_ROOT, pkg, 'lib')
@@ -160,7 +174,7 @@ export function mentionShapes (pkg, id) {
   ]
   const totals = { lookup: 0, inject: 0, provider: 0, property: 0 }
   for (const file of packageSources(pkg)) {
-    const source = readFileSync(file, 'utf8')
+    const source = stripDocComments(readFileSync(file, 'utf8'))
     for (const [key, pattern] of builders) totals[key] += (source.match(pattern) ?? []).length
   }
   return totals

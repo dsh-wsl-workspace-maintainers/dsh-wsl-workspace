@@ -47,18 +47,19 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const LEDGER = join(repoRoot, 'docs', 'CONSUMER-COVERAGE.md')
 
 /**
- * Uncovered-row ceilings by host release. The stable 0.2.2-rc.5 window has 56 pairs and 43 uncovered;
+ * Uncovered-row ceilings by host release. The stable 0.2.2-rc.5 window has 46 pairs and 33 uncovered;
  * 0.2.3-alpha.2 adds four ACP/SDK/Timeline/PTC-executor pairs, three of which still need extra
- * environments, so its ceiling is 47. Rows may declare `since <version> —` in their evidence cell:
+ * environments, so its ceiling is 37. Rows may declare `since <version> —` in their evidence cell:
  * they are documented ahead of the pin but do not make the stable closure look stale.
  *
- * The ten pairs covered before the 0.2.2-rc.1 bump remain covered, and that bump's three optional-bundle
- * calls keep the stable ceiling at 43. Lower a ceiling when a row gains a real call; raise it only with
- * a named host upgrade and an explicit exit for every newly uncovered row.
+ * Both ceilings came down by ten on 2026-11-29 when the extractor learned to skip JSDoc blocks: a
+ * provider that names its own service in its documentation ("Registers as `ctx.fs`") was counted as a
+ * consumer, and ten such rows were not pairs at all. Remove a name only with the extractor's own
+ * measurement behind it; the gate reddens if the derivation and this table disagree either way.
  */
 const NOT_COVERED_CEILINGS = [
-  { since: '0.2.2-rc.5', value: 43 },
-  { since: '0.2.3-alpha.2', value: 47 },
+  { since: '0.2.2-rc.5', value: 33 },
+  { since: '0.2.3-alpha.2', value: 37 },
 ]
 
 function compareVersions (left, right) {
@@ -167,6 +168,18 @@ test('the recall controls hold: each pair we were bitten by is found by two inde
     assert.ok(shapes.property > 0, `${pkg} must still be findable through the ctx.${id} property form (read ${shapes.property})`)
     assert.ok(shapes.inject > 0, `${pkg} must still be findable through its inject declaration (read ${shapes.inject})`)
   }
+})
+
+test('a provider that only names the service in its JSDoc is not a consumer', () => {
+  // `dsh-fs-local` registers as `ctx.fs` — in a doc block, never in code. Counting that as
+  // consumption is the false positive this extractor fixed; ten rows left the table with it.
+  const provider = mentionShapes('dsh-fs-local', 'fs')
+  assert.deepEqual(provider, { lookup: 0, inject: 0, provider: 0, property: 0 },
+    'a JSDoc mention must not be counted as a consumer shape')
+  // Positive control: the real consumers the recall test names are untouched by the comment stripping.
+  const real = mentionShapes('dsh-tool-fs', 'fs')
+  assert.ok(real.property > 0 && real.inject > 0,
+    'stripping comments must not hide a consumer that reaches the service through real code')
 })
 
 test('every pair the code asks for has a ledger row, and no row is left behind', () => {

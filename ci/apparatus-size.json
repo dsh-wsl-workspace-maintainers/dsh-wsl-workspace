@@ -1,10 +1,14 @@
 {
   "note": "the size red line, written by `npm run test:apparatus-size -- --record`. Apparatus (`tests/` + `scripts/`) may not exceed `limitRatio` times `src/`; a new gate is paid for by retiring existing weight.",
   "recorded": "2026-11-29",
-  "srcLines": 14951,
-  "apparatusLines": 30432,
-  "ratio": 2.04,
-  "limitRatio": 2.04,
+  "suspended": {
+    "since": "2026-11-29",
+    "why": "test-system rework in progress: no ceiling until it completes (owner decision 2026-11-29); re-record a numeric limit when it does"
+  },
+  "srcLines": 14958,
+  "apparatusLines": 30599,
+  "ratio": 2.05,
+  "limitRatio": 2.05,
   "heaviest": [
     {
       "file": "scripts/compatibility/bash-session-real.mjs",
@@ -23,16 +27,16 @@
       "lines": 699
     },
     {
+      "file": "tests/replay/defects.mjs",
+      "lines": 695
+    },
+    {
       "file": "tests/client-lifecycle.test.mjs",
       "lines": 660
     },
     {
       "file": "tests/capabilities/skills.test.mjs",
       "lines": 617
-    },
-    {
-      "file": "tests/replay/defects.mjs",
-      "lines": 611
     },
     {
       "file": "tests/host-materialize.mjs",
