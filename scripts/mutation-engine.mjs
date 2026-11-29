@@ -43,7 +43,7 @@ const finish = (code, error) => {
 }
 const timer = setTimeout(() => {
   if (process.platform === 'win32') {
-    const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+    const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'pipe' })
     killer.on('error', () => finish(124, new Error('ETIMEDOUT')))
     killer.on('exit', () => finish(124, new Error('ETIMEDOUT')))
   } else {
@@ -174,7 +174,7 @@ export function runGate(id, timeoutOverride) {
   }
   if (run.error !== undefined) {
     if (process.platform === 'win32' && run.pid !== undefined) {
-      spawnSync('taskkill', ['/PID', String(run.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+      spawnSync('taskkill', ['/PID', String(run.pid), '/T', '/F'], { windowsHide: true, stdio: 'pipe' })
     }
     return {
       ok: false,
