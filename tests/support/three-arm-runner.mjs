@@ -21,9 +21,32 @@ function blockedError (code, message, cause) {
   return error
 }
 
+// By cause: an absent machine is BLOCKED, a reachable system that refuses is FAIL. ENOENT and
+// MODULE_NOT_FOUND are deliberately absent — widening this set would turn every broken import into a
+// green "not this machine". Bridge codes split the same way: no base/key is absent, HTTP is a failure.
+const BLOCKED_CODES = new Set([
+  'WSL_UNAVAILABLE',
+  'WINDOWS_REQUIRED',
+  'HOST_CLOSURE_MISSING',
+  'BRIDGE_BASE_MISSING',
+  'BRIDGE_KEY_MISSING',
+])
+
 function verdictForError (error) {
-  return ['WSL_UNAVAILABLE', 'WINDOWS_REQUIRED'].includes(error?.code) ? 'BLOCKED' : 'FAIL'
+  return BLOCKED_CODES.has(error?.code) ? 'BLOCKED' : 'FAIL'
 }
+
+// `provider`, `realm`, `argv` and `exitCode` are the scenario's claims, marked as such; the driver only produces `session`, `cwd` and `modelRequests`. A declared realm is not proof of a realm.
+export const ROW_PROVENANCE = Object.freeze({
+  provider: 'declared',
+  realm: 'declared',
+  argv: 'declared',
+  exitCode: 'declared',
+  sideEffects: 'declared',
+  session: 'observed',
+  cwd: 'observed',
+  modelRequests: 'observed',
+})
 
 function telemetryOf (driver) {
   if (typeof driver?.telemetry?.snapshot !== 'function') return []
@@ -51,6 +74,7 @@ function armRecord (arm, session, result, records, extra = {}) {
     sideEffects,
     modelRequests,
     verdict: result.verdict ?? (result.ok === false ? 'FAIL' : 'PASS'),
+    provenance: ROW_PROVENANCE,
     ...extra,
   }
 }
@@ -63,30 +87,21 @@ function assertScenario (scenario) {
 }
 
 /**
- * Run A -> B -> C in separate driver processes/sessions. C is attribution evidence only when both A and B
- * passed; otherwise it is recorded as BLOCKED and its driver is never created.
+ * A -> B -> C, one driver session each. C is blocked when A or B failed and its driver is never created; a
+ * C that failed after A and B passed stays eligible with its reason: the direction the arm exists to report.
  */
 export async function runThreeArms ({ scenario, driverFactory, argv = process.argv.slice(2), onArm } = {}) {
   assertScenario(scenario)
   if (typeof driverFactory !== 'function') throw new TypeError('driverFactory must be a function')
 
   const rows = []
-  let attributionReason = ''
+  const prerequisites = () => rows.slice(0, 2).filter(row => row.verdict !== 'PASS').map(row => `${row.arm}=${row.verdict}`).join(', ')
 
   for (const arm of ARM_IDS) {
-    if (arm === 'C' && rows.slice(0, 2).some(row => row.verdict !== 'PASS')) {
-      attributionReason = rows.slice(0, 2).filter(row => row.verdict !== 'PASS').map(row => `${row.arm}=${row.verdict}`).join(', ')
-      const row = armRecord(arm, null, {
-        verdict: 'BLOCKED',
-        provider: null,
-        realm: null,
-        argv: [],
-        exitCode: null,
-        sideEffects: [],
-        modelRequests: [],
-      }, [], {
+    if (arm === 'C' && prerequisites() !== '') {
+      const row = armRecord(arm, null, { verdict: 'BLOCKED', provider: null, realm: null, argv: [], exitCode: null, sideEffects: [], modelRequests: [] }, [], {
         attributionEligible: false,
-        detail: `not run: prerequisite arm(s) ${attributionReason}; C cannot be used for attribution`,
+        detail: `not run: prerequisite arm(s) ${prerequisites()}; C cannot be used for attribution`,
       })
       rows.push(row)
       onArm?.(row)
@@ -137,6 +152,10 @@ export async function runThreeArms ({ scenario, driverFactory, argv = process.ar
 
     const row = armRecord(arm, session, result, telemetryOf(driver), {
       attributionEligible: arm === 'C' && result.verdict !== 'BLOCKED',
+      driver: driver === undefined ? null : {
+        name: driver.constructor?.name ?? 'driver',
+        carried: driver.carried ?? null,
+      },
       ...(result.detail !== undefined ? { detail: result.detail } : {}),
       ...(result.error !== undefined ? { error: result.error } : {}),
       ...(typeof result.stderr === 'string' ? { stderr: result.stderr } : {}),
@@ -148,20 +167,26 @@ export async function runThreeArms ({ scenario, driverFactory, argv = process.ar
 
   const failed = rows.filter(row => row.verdict === 'FAIL')
   const blocked = rows.filter(row => row.verdict === 'BLOCKED')
-  const verdict = failed.length > 0 ? 'FAILED' : blocked.length > 0 ? 'BLOCKED' : 'PASSED'
+  const cRow = rows[2]
+  const attributionReason = cRow === undefined || cRow.verdict === 'PASS'
+    ? ''
+    : cRow.verdict === 'BLOCKED'
+      ? (prerequisites() || cRow.detail || 'C was not run')
+      : `C=FAIL: ${cRow.detail ?? 'no detail'}`
   return {
     scenario: scenario.name ?? '(unnamed)',
-    verdict,
+    verdict: failed.length > 0 ? 'FAILED' : blocked.length > 0 ? 'BLOCKED' : 'PASSED',
     exitCode: failed.length > 0 ? 1 : blocked.length > 0 ? 2 : 0,
     attribution: {
-      eligible: rows[2]?.attributionEligible === true && rows[2]?.verdict !== 'BLOCKED',
+      eligible: cRow?.attributionEligible === true && cRow.verdict !== 'BLOCKED',
       reason: attributionReason,
     },
+    fields: ROW_PROVENANCE,
     arms: rows,
   }
 }
 
-export { ARM_IDS, blockedError }
+export { ARM_IDS, blockedError, verdictForError }
 
 export function parseRunnerArgs (argv) {
   let scenario = 'neutral-boundary'
@@ -227,6 +252,7 @@ async function main () {
     verdict: report.verdict,
     exitCode: report.exitCode,
     attribution: report.attribution,
+    fields: report.fields,
   }))
   process.exitCode = report.exitCode
 }

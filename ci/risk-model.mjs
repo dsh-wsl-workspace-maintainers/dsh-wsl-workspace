@@ -74,7 +74,7 @@ export const PROBES = Object.freeze({
   'skills-real': { file: 'scripts/compatibility/skills-real.mjs', bucket: 'wsl-src', seam: 'S-SKILLS', observes: 'real 9P skill discovery, links, BOM/CRLF.' },
   'session-gate': { file: 'tests/support/g5-session-probe.mjs', bucket: 'session', seam: 'S-JOBS', observes: 'one real session, six tool calls including job_output.' },
   'protocol-measured': { file: 'tests/wsl-bash-protocol.test.ts', bucket: 'unit', seam: 'S-PROTOCOL', observes: 'frame tails measured on the real line editor.' },
-  'three-arm': { file: 'tests/support/three-arm-runner.mjs', bucket: 'three-arm', seam: 'S-HOST', observes: 'A/B/C sessions; manual, and C has no negative control yet.' },
+  'three-arm': { file: 'tests/support/three-arm-runner.mjs', bucket: 'three-arm', seam: 'S-HOST', observes: 'A/B/C sessions on a real machine; manual; A carries the world negative control, C the filesystem control; provider/realm are declared.' },
 })
 
 /**
@@ -207,7 +207,7 @@ export const SEAMS = Object.freeze({
       'service-namespace': { rep: 'shape:namespace', expect: 'the preset roster is read by its namespace key, not a bare service name.', coverage: 'test', probes: ['host-materialize', 'host-declare', 'host-probe', 'consumer-coverage', 'rc2-consumers'] },
       'spawn-result': { rep: 'shape:spawn-result', expect: 'a host wrapper without promisify metadata still settles as { stdout, stderr }.', coverage: 'test' },
       'version-window': { rep: 'shape:version', expect: 'an unreadable or malformed host archive fails closed instead of being guessed.', coverage: 'test', probes: ['host-contract', 'compat-window', 'drift-radar'] },
-      'realm': { rep: 'kind:realm', expect: 'a service is called in the realm that owns it, with a control for the other realm.', coverage: 'probe', probe: 'realm-probe', probes: ['confine-probe', 'rc2-consumers', 'three-arm'], note: 'the per-PR arm is the seams ledger; the three-arm arm is manual and C has no negative control.' },
+      'realm': { rep: 'kind:realm', expect: 'a service is called in the realm that owns it, with a control for the other realm.', coverage: 'probe', probe: 'realm-probe', probes: ['confine-probe', 'rc2-consumers', 'three-arm'], note: 'the per-PR arm is the seams ledger; the three-arm arm is manual, declares provider/realm instead of observing them, and both realms now carry a negative control (A: the world tool is unknown; C: deleting the directory changes the service answer).' },
       'run-code-guard': { rep: 'mode:workspace-write', expect: 'only workspace-write on a WSL 9P root is refused, with a named cause and exits.', coverage: 'test', probes: ['confine-probe'] },
       'duplicate-tool': { rep: 'shape:collision', expect: 'two rows claiming the same tool name are a collision, not a silent second mount.', coverage: 'test', probes: ['host-contract'] },
       'shell-tier': { rep: 'shape:tier', expect: 'a fallback interpreter demotes the world instead of mounting a PTY that writes nothing.', coverage: 'test' },

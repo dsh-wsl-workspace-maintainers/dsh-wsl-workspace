@@ -22,7 +22,12 @@ function wireParams (params = {}, arm) {
   }
 }
 
-/** Optional HTTP transport for the same contract implemented by InProcessDriver. */
+/**
+ * HTTP transport for the same four-method contract. It does NOT send the caller's locally generated
+ * `worldRows`/`profileRows`: the remote host boots its own installed preset, so this is a transport into
+ * whatever world that host has. `carried` states that on the row, and the transport test checks the wire
+ * instead of pretending two worlds are the same.
+ */
 export class BackroomDriver extends TestDriver {
   #baseUrl
   #key
@@ -48,6 +53,11 @@ export class BackroomDriver extends TestDriver {
 
   get telemetry () {
     return this.#telemetry
+  }
+
+  /** The remote host decides the world; only cwd/preset and the four operations cross the wire. */
+  get carried () {
+    return { presetSource: 'remote-installed', worldRows: false, profileRows: false }
   }
 
   async #request (op, params, { signal, timeoutMs, maxOutputBytes } = {}) {

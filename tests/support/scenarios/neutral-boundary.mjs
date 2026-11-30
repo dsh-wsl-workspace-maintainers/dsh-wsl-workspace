@@ -1,57 +1,45 @@
-import { rmSync } from 'node:fs'
+import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { createTempDir, wslGitRepo } from '../fixture-recipes.mjs'
-import { generateWorldRows, loadHostModules } from '../profile-factory.mjs'
-import { mountedPath, mountedRow, repoRoot } from '../host-closure.mjs'
-import { InProcessDriver } from '../drivers/in-process.mjs'
-import { createTelemetry } from '../telemetry.mjs'
-import { runThreeArms } from '../three-arm-runner.mjs'
+import { loadHostModules, productionProfileRows } from '../profile-factory.mjs'
+import { blockedError } from '../three-arm-runner.mjs'
 
 const PROBE = 'neutral-three-arm-probe'
 
-function rows (cwd, withWorld) {
-  return [
-    ...mountedRow('system-prompt', '@deepseek-ai/dsh-system-prompt'),
-    ...mountedRow('tools', '@deepseek-ai/dsh-tools'),
-    ...mountedRow('tool-executor-native', '@deepseek-ai/dsh-tool-executor-native'),
-    ...mountedRow('tool-fs', '@deepseek-ai/dsh-tool-fs'),
-    ...mountedRow('working-directory', '@deepseek-ai/dsh-working-directory'),
-    ...mountedRow('subprocess-local', '@deepseek-ai/dsh-subprocess-local'),
-    ...mountedRow('fs-local', '@deepseek-ai/dsh-fs-local'),
-    ...mountedRow('session-projection', '@deepseek-ai/dsh-session-projection'),
-    '    - id: sandbox-policy',
-    `      name: '${mountedPath('@deepseek-ai/dsh-sandbox-policy')}'`,
-    '      config:',
-    `        mode: ${withWorld ? 'danger-full-access' : 'workspace-write'}`,
-    `        workspaceRoot: "${cwd.replaceAll('\\', '\\\\')}"`,
-    ...mountedRow('sandbox', '@deepseek-ai/dsh-sandbox-local'),
-    '    - id: webserver',
-    `      name: '${mountedPath('@deepseek-ai/dsh-host-webserver')}'`,
-    '      config:',
-    '        host: 127.0.0.1',
-    '        port: 0',
-    ...(withWorld ? ['    - id: dsh-wsl-workspace', `      name: '${join(repoRoot, 'lib', 'index.js').replaceAll('\\', '/')}'`] : []),
-  ]
+// BLOCKED means the machine cannot answer. The cause is read, not guessed: ENOENT is wsl.exe missing from PATH; WSL_E_DISTRO_NOT_FOUND is wsl.exe's own token, written to STDOUT as UTF-16LE.
+function environmentBlocked (error, distro) {
+  const message = String(error?.message ?? error)
+  if (error?.code === 'ENOENT') return blockedError('WSL_UNAVAILABLE', `wsl.exe is not on PATH; the WSL arm cannot run (${message})`, error)
+  if (/WSL_E_DISTRO_NOT_FOUND|WSL_E_DEFAULT_DISTRO_NOT_FOUND|WSL_E_WSL_OPTIONAL_COMPONENT_REQUIRED/.test(message)) {
+    return blockedError('WSL_UNAVAILABLE', `no usable WSL distribution ${JSON.stringify(distro)} (${message})`, error)
+  }
+  return undefined
 }
 
+// A and B get the same rows at the same sandbox mode; B adds the plugin row and its world, so the execution world is the only variable. A needs neither WSL nor the pinned closure.
 async function prepare ({ arm }) {
   if (arm === 'A') {
     const cwd = createTempDir('dsh-three-arm-a-')
     return {
       cwd,
       preset: 'three-arm',
-      driverOptions: { profileRows: rows(cwd, false), worldRows: [] },
+      driverOptions: productionProfileRows(undefined, cwd, { withWorld: false, withPlugin: false }),
       cleanup: () => rmSync(cwd, { recursive: true, force: true }),
     }
   }
   const distro = process.env.WSL_COMPAT_DISTRO ?? 'Ubuntu'
-  const repo = wslGitRepo({ distro, files: { 'probe.txt': `${PROBE}\n` } })
+  let repo
+  try {
+    repo = wslGitRepo({ distro, files: { 'probe.txt': `${PROBE}\n` } })
+  } catch (error) {
+    throw environmentBlocked(error, distro) ?? error
+  }
   try {
     const modules = await loadHostModules()
     return {
       ...repo,
       preset: 'three-arm',
-      driverOptions: { profileRows: rows(repo.cwd, true), worldRows: generateWorldRows(modules, { mode: 'session' }) },
+      driverOptions: productionProfileRows(modules, repo.cwd),
       probeFile: join(repo.cwd, 'probe.txt'),
     }
   } catch (error) {
@@ -60,53 +48,95 @@ async function prepare ({ arm }) {
   }
 }
 
-function valueOf (result) {
-  const first = result?.results?.[0]
-  if (first?.result?.isError) throw new Error(JSON.stringify(first.result.value ?? first.result))
-  return first?.result?.value
+function samePath (left, right) {
+  if (typeof left !== 'string' || typeof right !== 'string') return false
+  return left.replaceAll('/', '\\').toLowerCase() === right.replaceAll('/', '\\').toLowerCase()
 }
 
-async function dispatch (driver, session, name, args) {
-  return valueOf(await driver.dispatchTool({
-    sessionId: session.sessionId,
-    calls: [{ id: `${session.sessionId}-${name}`, name, arguments: JSON.stringify(args) }],
-  }))
+// One tool call: its value, or the refusal the tool layer gave (a realm that does not own the tool).
+async function tool (driver, session, name, args) {
+  try {
+    const raw = await driver.dispatchTool({
+      sessionId: session.sessionId,
+      calls: [{ id: `${session.sessionId}-${name}`, name, arguments: JSON.stringify(args) }],
+    })
+    const result = raw?.results?.[0]?.result
+    if (result?.isError === true) return { refused: result?.error?.info?.code ?? result?.error?.code ?? 'ERROR' }
+    return { value: result?.value }
+  } catch (error) {
+    return { refused: 'THREW', message: String(error?.message ?? error) }
+  }
+}
+
+function service (driver, session, method, args = []) {
+  return driver.callService({ sessionId: session.sessionId, service: 'workingDirectory', method, args })
+}
+
+// A: the root realm resolves+stats a Windows directory and does not serve a WSL-only tool. The refusal is the control for B: a realm that served both would make B's success meaningless.
+async function runA (driver, session) {
+  const ensured = await service(driver, session, 'ensure')
+  const wslTool = await tool(driver, session, 'bash', { command: 'true' })
+  return {
+    ok: samePath(ensured, session.cwd) && wslTool.refused !== undefined,
+    provider: 'host', realm: 'root', argv: ['workingDirectory.ensure', 'bash'], exitCode: 0,
+    detail: `ensure=${samePath(ensured, session.cwd) ? 'session directory' : 'other path'}; bash=${wslTool.refused ?? 'ran'}`,
+  }
+}
+
+// B: the positive control for the other realm; the generated world runs the shell and reads through its fs.
+async function runB (driver, session, prepared) {
+  const shell = await tool(driver, session, 'bash', { command: `printf '%s\\n' '${PROBE}'; pwd`, description: 'neutral B WSL probe' })
+  const text = String(shell.value?.stdout?.text ?? '')
+  if (shell.value?.exitCode !== 0 || !text.includes(PROBE) || !text.includes(prepared.linuxCwd)) {
+    return {
+      ok: false, provider: 'wsl-world', realm: 'wsl-world', argv: ['bash'], exitCode: shell.value?.exitCode ?? null,
+      detail: `bash=${shell.refused ?? `exit ${shell.value?.exitCode ?? null}`}, marker=${text.includes(PROBE)}, cwd=${text.includes(prepared.linuxCwd)}`,
+    }
+  }
+  const read = await tool(driver, session, 'read', { file_path: prepared.probeFile })
+  return {
+    ok: read.refused === undefined && JSON.stringify(read.value).includes(PROBE),
+    provider: 'wsl-world', realm: 'wsl-world', argv: ['bash', 'read'], exitCode: 0,
+    detail: `bash ran in the world; read=${read.refused ?? 'returned the probe'}`,
+  }
+}
+
+// C: the host service on a WSL session, and nothing B already measured. `set`/`ensure` commit a real WSL
+// subdirectory; deleting it must change the same `ensure` answer (recover the original project, or refuse).
+// A header echo would return the removed path twice, and C repeats no bash that could be a shell hiccup.
+async function runC (driver, session) {
+  const probeDir = join(session.cwd, 'ensure-probe')
+  let set
+  let present
+  let after
+  try {
+    mkdirSync(probeDir)
+    set = await service(driver, session, 'set', [probeDir])
+    present = await service(driver, session, 'ensure')
+    rmSync(probeDir, { recursive: true, force: true })
+    try {
+      after = { kind: 'recovered', value: await service(driver, session, 'ensure') }
+    } catch (error) {
+      after = { kind: 'refused', value: String(error?.message ?? error) }
+    }
+  } finally {
+    rmSync(probeDir, { recursive: true, force: true })
+  }
+  const committed = samePath(set, probeDir) && samePath(present, probeDir)
+  const answeredByFilesystem = after.kind === 'refused' || samePath(after.value, session.cwd)
+  return {
+    ok: committed && answeredByFilesystem && !samePath(after.value, probeDir),
+    provider: 'host', realm: 'root', argv: ['workingDirectory.set', 'workingDirectory.ensure'], exitCode: 0,
+    detail: `committed=${committed}; after-removal=${after.kind} -> ${after.value}`,
+  }
 }
 
 async function run ({ arm, driver, session, prepared }) {
-  if (arm === 'A') {
-    const cwd = await driver.callService({ sessionId: session.sessionId, service: 'workingDirectory', method: 'get', args: [] })
-    return {
-      ok: typeof cwd === 'string' && cwd.replaceAll('/', '\\').toLowerCase() === session.cwd.replaceAll('/', '\\').toLowerCase(),
-      provider: 'host', realm: 'root', argv: ['workingDirectory.get'], exitCode: 0,
-    }
-  }
-  const result = await dispatch(driver, session, 'bash', { command: `printf '%s\\n' '${PROBE}'; pwd`, description: `neutral ${arm} WSL probe` })
-  if (result?.exitCode !== 0 || !String(result?.stdout?.text ?? '').includes(PROBE) || !String(result?.stdout?.text ?? '').includes(prepared.linuxCwd)) {
-    return { ok: false, provider: 'wsl-world', realm: 'wsl-world', argv: ['bash'], exitCode: result?.exitCode ?? null }
-  }
-  if (arm === 'B') {
-    const read = await dispatch(driver, session, 'read', { file_path: prepared.probeFile })
-    return { ok: JSON.stringify(read).includes(PROBE), provider: 'wsl-world', realm: 'wsl-world', argv: ['bash', 'read'], exitCode: 0 }
-  }
-  const cwd = await driver.callService({ sessionId: session.sessionId, service: 'workingDirectory', method: 'get', args: [] })
-  return {
-    ok: typeof cwd === 'string' && cwd.replaceAll('/', '\\').toLowerCase().startsWith('\\\\wsl.localhost\\'),
-    provider: 'host', realm: 'root', argv: ['workingDirectory.get'], exitCode: 0,
-  }
+  if (arm === 'A') return runA(driver, session)
+  if (arm === 'B') return runB(driver, session, prepared)
+  return runC(driver, session)
 }
 
 export function neutralBoundaryScenario () {
   return { name: 'neutral-host-plugin-boundary', arms: ['A', 'B', 'C'], prepare, run }
-}
-
-export async function runNeutralBoundary ({ argv = process.argv.slice(2) } = {}) {
-  const report = await runThreeArms({
-    scenario: neutralBoundaryScenario(),
-    argv,
-    driverFactory: ({ arm, prepared }) => new InProcessDriver({ ...prepared.driverOptions, arm, telemetry: createTelemetry({ arm, argv }) }),
-  })
-  for (const row of report.arms) console.log(JSON.stringify(row))
-  console.log(JSON.stringify({ scenario: report.scenario, verdict: report.verdict, exitCode: report.exitCode, attribution: report.attribution }))
-  return report
 }

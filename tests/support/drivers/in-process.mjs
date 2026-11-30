@@ -130,6 +130,11 @@ export class InProcessDriver extends TestDriver {
     return this.#telemetry
   }
 
+  /** What this transport actually delivers: it boots the profile it was handed, rows included. */
+  get carried () {
+    return { presetSource: 'local-declared', worldRows: true, profileRows: true }
+  }
+
   async createSession ({ cwd, preset = 'driver' } = {}) {
     if (typeof cwd !== 'string' || !isAbsolute(cwd)) {
       throw new DriverContractError('CWD_INVALID', 'cwd must be an absolute path')

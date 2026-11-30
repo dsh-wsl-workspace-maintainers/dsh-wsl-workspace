@@ -68,6 +68,17 @@ export function windowsGitRepo ({ cwd = createTempDir('dsh-windows-repo-'), file
   }
 }
 
+/**
+ * wsl.exe writes its diagnostics as UTF-16LE, and for a missing distribution it writes them to STDOUT
+ * (measured 2026-11-30: `不存在具有所提供名称的分发。错误代码：Wsl/Service/WSL_E_DISTRO_NOT_FOUND`).
+ * Reading STDERR alone loses that token, and an empty message is why an absent distribution used to be
+ * reported as a failed command instead of a blocked arm.
+ */
+export function wslMessage (buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) return ''
+  return buffer.includes(0) ? buffer.toString('utf16le') : buffer.toString('utf8')
+}
+
 export function defaultWslRunner (distro, args, options = {}) {
   const result = spawnSync('wsl.exe', ['-d', distro, '--exec', ...args], {
     encoding: null,
@@ -76,8 +87,8 @@ export function defaultWslRunner (distro, args, options = {}) {
   })
   if (result.error) throw result.error
   if (result.status !== 0) {
-    const stderr = Buffer.isBuffer(result.stderr) ? result.stderr.toString('utf16le') : String(result.stderr ?? '')
-    throw new Error(`wsl command failed (${result.status}): ${stderr}`)
+    const detail = wslMessage(result.stderr).trim() || wslMessage(result.stdout).trim() || '(no message)'
+    throw new Error(`wsl command failed (${result.status}): ${detail}`)
   }
   return result
 }
@@ -101,11 +112,7 @@ export function wslGitRepo ({ distro = 'Ubuntu', files = {}, branches = [], runn
   script.push('git -C "$root" commit -q -m seed')
   for (const branch of branches) script.push(`git -C "$root" branch ${shellQuote(branch)}`)
   script.push(`printf '%s\\n' "$root"`)
-  try {
-    runner(distro, ['bash', '-lc', script.join('\n')])
-  } catch (error) {
-    throw error
-  }
+  runner(distro, ['bash', '-lc', script.join('\n')])
   return {
     linuxCwd,
     cwd: `\\\\wsl.localhost\\${distro}${linuxCwd.replaceAll('/', '\\')}`,

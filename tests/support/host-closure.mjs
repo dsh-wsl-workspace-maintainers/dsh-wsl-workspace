@@ -11,6 +11,7 @@
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { DriverContractError } from './driver-contract.mjs'
 
 export const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 /** Both linked trees: the dev closure at the repo root and the pinned one under ci/deps. */
@@ -38,7 +39,11 @@ export function hostFile (name, { subpath = [], overrides = [] } = {}) {
 
 export function hostFileOrThrow (name, options = {}) {
   const file = hostFile(name, options)
-  if (file === null) throw new Error(`${name}: absent from both node_modules roots — run \`node ci/install-pinned.mjs\` against the pinned tree`)
+  // Named, not generic: an absent pinned closure is an absent machine (BLOCKED), and the unit bucket runs
+  // without `ci/deps`, so an arm that needs rows has to say that instead of failing like a product bug.
+  if (file === null) {
+    throw new DriverContractError('HOST_CLOSURE_MISSING', `${name}: absent from both node_modules roots — run \`node ci/install-pinned.mjs\` against the pinned tree`)
+  }
   return file
 }
 

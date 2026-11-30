@@ -48,7 +48,7 @@ export function generateWorldRows (modules, { mode = 'session' } = {}) {
   return lines.slice(worldAt).filter(line => line.trim() !== '').map(line => `    ${line}`)
 }
 
-export function productionProfileRows (modules, cwd, { mode = 'session', sandboxMode = 'danger-full-access' } = {}) {
+export function productionProfileRows (modules, cwd, { mode = 'session', sandboxMode = 'danger-full-access', withWorld = true, withPlugin = true } = {}) {
   const libPath = file => join(repoRoot, 'lib', file).replaceAll('\\', '/')
   return {
     profileRows: [
@@ -71,10 +71,9 @@ export function productionProfileRows (modules, cwd, { mode = 'session', sandbox
       '      config:',
       '        host: 127.0.0.1',
       '        port: 0',
-      '    - id: dsh-wsl-workspace',
-      `      name: '${libPath('index.js')}'`,
+      ...(withPlugin ? ['    - id: dsh-wsl-workspace', `      name: '${libPath('index.js')}'`] : []),
     ],
-    worldRows: generateWorldRows(modules, { mode }),
+    worldRows: withWorld ? generateWorldRows(modules, { mode }) : [],
   }
 }
 
