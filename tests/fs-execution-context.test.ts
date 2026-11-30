@@ -43,8 +43,9 @@ test('a Linux path carrying a backslash is refused rather than re-addressed thro
   await ctx.plugin(WslFileSystem, { distro: 'SpellingDistro' })
   const fs = ctx.fs as WslFileSystem
   const translate = (path: string) => (fs as unknown as { translate(path: string): { input: string } }).translate(path).input
-  for (const path of ['/tmp/back\\slash.txt', 'rel\\name.txt', '/mnt/d/back\\slash.txt']) {
-    assert.throws(() => translate(path), /backslash/, path)
+  const unspellable = ['/tmp/back\\slash.txt', 'rel\\name.txt', '/mnt/d/back\\slash.txt', '/tmp/a*b.txt', '/tmp/q"x.txt', '/tmp/space ']
+  for (const path of unspellable) {
+    assert.throws(() => translate(path), /backslash|share/, path)
   }
   assert.equal(translate('/tmp/plain.txt'), '\\\\wsl.localhost\\SpellingDistro\\tmp\\plain.txt')
 })

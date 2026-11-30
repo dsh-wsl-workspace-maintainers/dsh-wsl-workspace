@@ -27,6 +27,11 @@ test('path shapes round-trip without changing identity', () => {
   // different file, so the mapping refuses it instead (measured on a real share: read/write hit the
   // wrong file).
   assert.throws(() => joinUnc('Ubuntu', '/home/ruler/back\\slash.txt'), /backslash/)
+  // Win32's name grammar rejects these and drops a trailing space; the share would answer "not found"
+  // for a file that exists, so the mapping refuses by name instead.
+  for (const unspellable of ['/home/ruler/a*b.txt', '/home/ruler/q"x.txt', '/home/ruler/s ']) {
+    assert.throws(() => joinUnc('Ubuntu', unspellable), /share|bash/)
+  }
 })
 
 // @risk S-PATH/refuse-malformed rep=malformed:null role=assert
