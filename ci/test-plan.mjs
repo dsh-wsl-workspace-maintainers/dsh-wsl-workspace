@@ -11,6 +11,7 @@
  */
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
+import { cpus } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -19,6 +20,12 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const node = (...argv) => ['node', ...argv]
 const npm = (...argv) => ['npm', ...argv]
 const step = (id, argv, extra = {}) => ({ id, argv, ...extra })
+/**
+ * Test files spend most of their wall clock in per-file process startup, so a little oversubscription
+ * hides it: 1.5x the cores measured ~0.25 s faster than Node's 1x default on this 12-core box, and a
+ * 4-core CI runner gets 6 workers. One-off scripts keep the default.
+ */
+const testConcurrency = Math.max(4, Math.round(cpus().length * 1.5))
 
 const unitFiles = [
   'tests/mutation-gate.test.mjs',
@@ -39,7 +46,6 @@ const unitFiles = [
   'tests/support/fixture-recipes.test.mjs',
   'tests/support/drivers/in-process.test.mjs',
   'tests/support/drivers/backroom.test.mjs',
-  'tests/support/driver-equivalence.test.mjs',
   'tests/support/three-arm.test.mjs',
   'tests/risk-map.test.mjs',
   'tests/variant-message.test.ts',
@@ -175,11 +181,16 @@ export const TEST_PLAN = {
       script: 'test:unit', os: 'portable', wsl: '—', plane: [], timeout: 'lint-build 15m',
       owner: 'lint-build', gate: 'required',
       steps: [
-        step('unit-files', node('--experimental-strip-types', '--test', ...unitFiles)),
-        step('doc-paths', node('scripts/check-doc-paths.mjs')),
-        step('discoverability', node('scripts/check-discoverability.mjs')),
-        step('risk-map', node('scripts/risk-map.mjs', '--check')),
-        step('issue-matrix', node('ci/issue-matrix.mjs', '--check')),
+        // One step: the test files run while the four tree readers run beside them, and every file is
+        // still named here for the reachability registry.
+        step('unit-files', node('ci/unit-bucket.mjs',
+          '--gates',
+          'scripts/check-doc-paths.mjs',
+          'scripts/check-discoverability.mjs',
+          'scripts/risk-map.mjs',
+          'ci/issue-matrix.mjs',
+          '--',
+          'node', '--experimental-strip-types', `--test-concurrency=${testConcurrency}`, '--test', ...unitFiles)),
       ],
     },
     win32: {
@@ -193,10 +204,9 @@ export const TEST_PLAN = {
       owner: 'runtime-tests', gate: 'required',
       steps: [
         step('node-files', node('--experimental-strip-types', '--test', ...nodeFiles)),
-        step('host-materialize', node('tests/host-materialize.mjs')),
-        step('host-materialize-pty', node('tests/host-materialize.mjs', '--pty')),
-        step('host-declare', node('tests/host-declare.mjs')),
-        step('host-declare-pty', node('tests/host-declare.mjs', '--pty')),
+        // Both tiers of each probe run concurrently inside this step; they share only the built lib/.
+        step('host-materialize-pair', node('ci/host-shapes.mjs', 'tests/host-materialize.mjs')),
+        step('host-declare-pair', node('ci/host-shapes.mjs', 'tests/host-declare.mjs')),
         step('persistent-shell-fallback', node('tests/persistent-shell-fallback.mjs')),
         step('shell-execute-shape', node('tests/shell-execute-shape.mjs')),
         step('typecheck-gate-self-test', node('scripts/typecheck-gate.mjs', '--self-test')),

@@ -290,13 +290,47 @@ const connectionCalls = client => client.requests.filter(request => request.meth
 const connectionState = client => client.container.querySelector('.dww-connection-chip')?.getAttribute('data-state')
 
 
-test('the WSL light waits for a selected distribution and only becomes green after its command check answers', async () => {
+/**
+ * Arm one debounce timer without waiting for it. The dialog delays a username check by 300 ms; the timer
+ * is captured here, fired inside `act`, and the delay itself is asserted, so what the test proves is
+ * unchanged (nothing is sent before the timer fires, the check runs when it does) and the wall clock is
+ * not spent twice in real time.
+ */
+async function armDebounce (client, type) {
+  const real = globalThis.setTimeout
+  const pending = []
+  globalThis.setTimeout = (fn, ms, ...args) => (ms >= 300 ? (pending.push({ ms, fn: () => fn(...args) }), 0) : real(fn, ms, ...args))
+  try {
+    await type()
+    return {
+      pending,
+      async fire () { await client.act(() => { for (const timer of pending.splice(0)) timer.fn() }) },
+      restore () { globalThis.setTimeout = real },
+    }
+  } catch (error) {
+    globalThis.setTimeout = real
+    throw error
+  }
+}
+
+// One mounted dialog, four states it must tell apart: a pending selection, a failure (three readable
+// reasons) with its Check, a switched target whose late answer must not win, and a reopen that does not
+// inherit the earlier green. Four separate mounts re-rendered the same plugin tree per phase.
+test('WSL connection states through one mounted dialog: pending, failed, switched, reopened', { timeout: 20_000 }, async () => {
   const distributions = deferredReply()
-  const check = deferredReply()
-  await withClient(healthy({ listDistros: distributions.promise, wslConnectionCheck: check.promise }), async client => {
+  const checks = []
+  const scenario = healthy({
+    listDistros: distributions.promise,
+    wslConnectionCheck: params => {
+      const reply = deferredReply()
+      checks.push({ params, reply })
+      return reply.promise
+    },
+  })
+  await withClient(scenario, async client => {
     assert.equal(connectionCalls(client).length, 0, 'there is no target to check while the distribution list is pending')
     assert.notEqual(connectionState(client), 'connected')
-    distributions.release(['Ubuntu-24.04'])
+    distributions.release(['Ubuntu-24.04', 'Debian'])
     await client.act(flush)
     assert.deepEqual(connectionCalls(client).map(call => call.params), [{ distro: 'Ubuntu-24.04' }])
     assert.equal(connectionState(client), 'checking', 'pending command execution is never a success')
@@ -304,43 +338,44 @@ test('the WSL light waits for a selected distribution and only becomes green aft
     assert.match(text(client, '.dww-connection-status'), /检查/)
     assert.equal(client.container.querySelectorAll('[download]').length, 0, 'the connection panel does not download account overlays')
     assert.ok(!client.calls.some(name => /^headlessAuth/.test(name)), 'WSL connectivity does not query the DeepSeek account')
-    check.release({ status: 'connected', distro: 'Ubuntu-24.04' })
+    checks.at(-1).reply.release({ status: 'connected', distro: 'Ubuntu-24.04' })
     await client.act(flush)
     assert.equal(connectionState(client), 'connected')
     assert.match(text(client, '.dww-connection-status'), /WSL/)
     assert.equal(connectionCalls(client).length, 1, 'opening the panel does not perform a second check')
-  })
-})
 
-test('WSL connection failures have readable reasons and Check makes a fresh request', async () => {
-  for (const reason of ['timeout', 'unavailable', 'connection-failed']) {
-    const scenario = healthy({ wslConnectionCheck: { status: 'failed', reason, distro: 'Ubuntu-24.04' } })
-    await withClient(scenario, async client => {
-      await client.click('.dww-connection-chip')
+    await client.escape()
+    assert.equal(query(client, '.dww-card'), null)
+    scenario.wslConnectionCheck = { status: 'failed', reason: 'connection-failed', distro: 'Ubuntu-24.04' }
+    const reopened = connectionCalls(client).length
+    await client.click('.dww-action')
+    assert.equal(connectionCalls(client).length, reopened + 1, 'reopening checks again instead of retaining the earlier green')
+    assert.equal(connectionState(client), 'failed', 'the new open uses its own answer')
+    await client.click('.dww-connection-chip')
+
+    for (const reason of ['timeout', 'unavailable', 'connection-failed']) {
+      scenario.wslConnectionCheck = { status: 'failed', reason, distro: 'Ubuntu-24.04' }
+      const before = connectionCalls(client).length
+      await client.click('.dww-connection-check')
+      assert.equal(connectionCalls(client).length, before + 1, `Check must contact the host again (${reason})`)
       assert.equal(connectionState(client), 'failed', reason)
       const status = text(client, '.dww-connection-status').trim()
       assert.notEqual(status, '', `${reason} must carry a sentence`)
       assert.doesNotMatch(status, /connection\.status\./, 'a translation key is not a failure message')
       if (reason === 'timeout') assert.match(status, /超时/)
       if (reason === 'unavailable') assert.match(status, /不可用|无法|未安装|不可访问/)
-      scenario.wslConnectionCheck = { status: 'connected', distro: 'Ubuntu-24.04' }
-      await client.click('.dww-connection-check')
-      assert.equal(connectionCalls(client).length, 2, 'Check must contact the host again')
-      assert.equal(connectionState(client), 'connected', 'a successful retry replaces the failure')
-    })
-  }
-})
+    }
+    scenario.wslConnectionCheck = { status: 'connected', distro: 'Ubuntu-24.04' }
+    await client.click('.dww-connection-check')
+    assert.equal(connectionState(client), 'connected', 'a successful retry replaces the failure')
 
-test('switching distributions invalidates the old WSL check and ignores its late success', async () => {
-  const first = deferredReply()
-  const second = deferredReply()
-  await withClient(healthy({
-    listDistros: ['Ubuntu-24.04', 'Debian'],
-    wslConnectionCheck: params => params.distro === 'Debian' ? second.promise : first.promise,
-  }), async client => {
+    const first = deferredReply()
+    const second = deferredReply()
+    scenario.wslConnectionCheck = params => (params.distro === 'Debian' ? second.promise : first.promise)
+    await client.click('.dww-connection-check')
     await client.select('.dww-select', 'Debian')
     assert.notEqual(connectionState(client), 'connected', 'the previous target cannot supply a green state')
-    assert.deepEqual(connectionCalls(client).map(call => call.params.distro), ['Ubuntu-24.04', 'Debian'])
+    assert.equal(connectionCalls(client).at(-1).params.distro, 'Debian')
     first.release({ status: 'connected', distro: 'Ubuntu-24.04' })
     await client.act(flush)
     assert.equal(connectionState(client), 'checking', 'a late result for Ubuntu cannot mark Debian as connected')
@@ -356,35 +391,33 @@ test('editing the Linux user retires a green WSL result and ignores the prior us
   await withClient(healthy({ wslConnectionCheck: ({ distro, username }) => (
     username === 'alice' ? alice.promise : username === 'bob' ? bob.promise : { status: 'connected', distro }
   ) }), async client => {
-    const debounce = () => client.act(() => new Promise(resolve => setTimeout(resolve, 400)))
     assert.equal(connectionState(client), 'connected')
-    await client.input('#dww-username', 'alice')
-    assert.notEqual(connectionState(client), 'connected', 'typing a different user immediately retires the default user result')
-    await debounce()
+    const aliceTimer = await armDebounce(client, () => client.input('#dww-username', 'alice'))
+    try {
+      assert.equal(aliceTimer.pending.length, 1, 'typing a user arms one debounce timer')
+      assert.ok(aliceTimer.pending[0].ms >= 300, 'the username check is delayed, not immediate')
+      assert.equal(connectionState(client), 'checking', 'typing a different user immediately retires the default user result')
+      assert.equal(connectionCalls(client).length, 1, 'nothing is sent before the timer fires')
+      await aliceTimer.fire()
+    } finally { aliceTimer.restore() }
+    await client.act(flush)
     assert.equal(connectionCalls(client).at(-1).params.username, 'alice')
-    await client.input('#dww-username', 'bob')
-    assert.notEqual(connectionState(client), 'connected')
-    await debounce()
+
+    const bobTimer = await armDebounce(client, () => client.input('#dww-username', 'bob'))
+    try {
+      assert.equal(bobTimer.pending.length, 1)
+      assert.equal(connectionCalls(client).at(-1).params.username, 'alice', 'Bob is not sent before his timer fires')
+      await bobTimer.fire()
+    } finally { bobTimer.restore() }
+    await client.act(flush)
     assert.equal(connectionCalls(client).at(-1).params.username, 'bob')
+
     alice.release({ status: 'connected', distro: 'Ubuntu-24.04', username: 'alice' })
     await client.act(flush)
     assert.equal(connectionState(client), 'checking', 'Alice cannot turn Bob green')
     bob.release({ status: 'connected', distro: 'Ubuntu-24.04', username: 'bob' })
     await client.act(flush)
     assert.equal(connectionState(client), 'connected')
-  })
-})
-
-test('reopening the WSL dialog checks its connection again instead of retaining an earlier green state', async () => {
-  const scenario = healthy()
-  await withClient(scenario, async client => {
-    assert.equal(connectionState(client), 'connected')
-    await client.escape()
-    assert.equal(query(client, '.dww-card'), null)
-    scenario.wslConnectionCheck = { status: 'failed', reason: 'connection-failed', distro: 'Ubuntu-24.04' }
-    await client.click('.dww-action')
-    assert.equal(connectionCalls(client).length, 2)
-    assert.equal(connectionState(client), 'failed', 'the new open uses its own answer')
   })
 })
 

@@ -45,10 +45,3 @@ export async function isLibEntry(name) {
   const entries = await loadConfig()
   return entries.includes(name.endsWith('.js') ? name : `${name}.js`)
 }
-
-/** The entry key for a driver-facing module id such as `fs` or `wsl-search`. */
-export async function entryFor(key) {
-  const entries = await loadConfig()
-  const file = key.endsWith('.js') ? key : `${key}.js`
-  return entries.includes(file) ? file : undefined
-}

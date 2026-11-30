@@ -131,24 +131,28 @@ function stripDocComments (source) {
   return source.replace(/\/\*\*[\s\S]*?\*\//g, block => block.replace(/[^\n]/g, ' '))
 }
 
-/** The `lib/*.js` files of one host package, skipping vendored megabyte bundles. */
+/** The `lib/*.js` files of one host package, skipping vendored megabyte bundles. Walked once per tree. */
+const PACKAGE_SOURCES = new Map()
 function packageSources (pkg) {
+  if (PACKAGE_SOURCES.has(pkg)) return PACKAGE_SOURCES.get(pkg)
   const dir = join(HOST_ROOT, pkg, 'lib')
-  if (!existsSync(dir)) return []
   const found = []
-  const walk = current => {
-    for (const entry of readdirSync(current, { withFileTypes: true })) {
-      const full = join(current, entry.name)
-      if (entry.isDirectory()) {
-        walk(full)
-        continue
+  if (existsSync(dir)) {
+    const walk = current => {
+      for (const entry of readdirSync(current, { withFileTypes: true })) {
+        const full = join(current, entry.name)
+        if (entry.isDirectory()) {
+          walk(full)
+          continue
+        }
+        if (!entry.name.endsWith('.js')) continue
+        if (statSync(full).size > MAX_SOURCE_BYTES) continue
+        found.push(full)
       }
-      if (!entry.name.endsWith('.js')) continue
-      if (statSync(full).size > MAX_SOURCE_BYTES) continue
-      found.push(full)
     }
+    walk(dir)
   }
-  walk(dir)
+  PACKAGE_SOURCES.set(pkg, found)
   return found
 }
 
@@ -190,7 +194,25 @@ function inStringOnLine (line, index) {
   return quote !== null
 }
 
+/** One package file's text, read and doc-stripped once. The host tree is immutable during a run. */
+const SOURCE_TEXT = new Map()
+function sourceText (file) {
+  const cached = SOURCE_TEXT.get(file)
+  if (cached !== undefined) return cached
+  const text = stripDocComments(readFileSync(file, 'utf8'))
+  SOURCE_TEXT.set(file, text)
+  return text
+}
+
+/**
+ * `(package, service)` shapes are asked for once per ledger row and again by several tests; the answer
+ * only depends on the immutable host tree, so it is computed once per process.
+ */
+const MENTION_SHAPES = new Map()
 export function mentionShapes (pkg, id) {
+  const key = `${pkg}\0${id}`
+  const cached = MENTION_SHAPES.get(key)
+  if (cached !== undefined) return cached
   const quoted = [`"${id}"`, `'${id}'`, `\`${id}\``]
     .map(q => q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
   const builders = [
@@ -201,9 +223,9 @@ export function mentionShapes (pkg, id) {
   ]
   const totals = { lookup: 0, inject: 0, provider: 0, property: 0 }
   for (const file of packageSources(pkg)) {
-    const source = stripDocComments(readFileSync(file, 'utf8'))
-    for (const [key, pattern] of builders) {
-      if (key !== 'property') { totals[key] += (source.match(pattern) ?? []).length; continue }
+    const source = sourceText(file)
+    for (const [shape, pattern] of builders) {
+      if (shape !== 'property') { totals[shape] += (source.match(pattern) ?? []).length; continue }
       for (const match of source.matchAll(pattern)) {
         const start = match.index ?? 0
         const lineStart = source.lastIndexOf('\n', start - 1) + 1
@@ -213,6 +235,7 @@ export function mentionShapes (pkg, id) {
       }
     }
   }
+  MENTION_SHAPES.set(key, totals)
   return totals
 }
 

@@ -119,21 +119,3 @@ export function wslGitRepo ({ distro = 'Ubuntu', files = {}, branches = [], runn
     cleanup: async () => runner(distro, ['bash', '-lc', `root=${shellQuote(linuxCwd)}; case "$root" in /tmp/dsh-wsl-repo-*) rm -rf -- "$root";; *) exit 64;; esac`]),
   }
 }
-
-export function createManualClock (start = 0) {
-  let now = start
-  return {
-    now: () => now,
-    set: value => { now = value },
-    advance: milliseconds => { now += milliseconds },
-  }
-}
-
-export function createAbortScope () {
-  const controller = new AbortController()
-  return {
-    signal: controller.signal,
-    abort: reason => controller.abort(reason),
-    throwIfAborted: () => controller.signal.throwIfAborted(),
-  }
-}

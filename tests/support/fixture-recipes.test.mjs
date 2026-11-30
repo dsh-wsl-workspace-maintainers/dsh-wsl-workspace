@@ -4,8 +4,6 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import {
-  createAbortScope,
-  createManualClock,
   createTempDir,
   shellQuote,
   windowsGitRepo,
@@ -56,17 +54,4 @@ test('wslGitRepo builds a bounded Linux scratch repo through the injected runner
   assert.match(calls[0].at(-1), /nested\/probe\.txt/)
   await repo.cleanup()
   assert.match(calls[1].at(-1), /case "\$root" in \/tmp\/dsh-wsl-repo-\*/)
-})
-
-test('manual clock and abort scope expose deterministic state', () => {
-  const clock = createManualClock(10)
-  clock.advance(5)
-  assert.equal(clock.now(), 15)
-  clock.set(3)
-  assert.equal(clock.now(), 3)
-  const scope = createAbortScope()
-  assert.equal(scope.signal.aborted, false)
-  scope.abort('stop')
-  assert.equal(scope.signal.aborted, true)
-  assert.throws(() => scope.throwIfAborted(), /stop/)
 })

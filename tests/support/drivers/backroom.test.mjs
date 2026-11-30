@@ -1,7 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { assertTestDriver } from '../driver-contract.mjs'
+import { runThreeArms } from '../three-arm-runner.mjs'
 import { BackroomDriver } from './backroom.mjs'
+import { InProcessDriver } from './in-process.mjs'
 
 function response (value, status = 200) {
   return new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } })
@@ -130,6 +132,45 @@ test('BackroomDriver aborts the fetch signal when the caller cancels', async () 
   controller.abort()
   await assert.rejects(pending, error => error.code === 'ABORTED')
   assert.equal(observed.aborted, true)
+})
+
+test('the backroom transport runs a scenario through the four operations and declares its world', async () => {
+  const scenario = {
+    name: 'backroom-transport',
+    prepare: async () => ({ cwd: 'D:/Temp', preset: 'transport' }),
+    run: async ({ driver, session }) => {
+      const dispatched = await driver.dispatchTool({
+        sessionId: session.sessionId,
+        calls: [{ id: 'transport-call', name: 'bash', arguments: '{"command":"printf EQUIVALENT"}' }],
+      })
+      const cwd = await driver.callService({ sessionId: session.sessionId, service: 'workingDirectory', method: 'get', args: [] })
+      const value = dispatched.results[0].result.value
+      return { ok: value.exitCode === 0 && value.stdout.text === 'EQUIVALENT\n' && cwd === session.cwd, provider: 'transport-stub', realm: 'root', argv: ['bash'], exitCode: value.exitCode }
+    },
+  }
+  // A stub that answers the four-method contract and records what reached it. It is not a second world.
+  const ops = []
+  const fetch = async (_url, options) => {
+    const { op, params } = JSON.parse(options.body)
+    ops.push({ op, params })
+    if (op === 'createSession') return response({ ok: true, value: { sessionId: 'session-stub', cwd: params.cwd, preset: params.preset } })
+    if (op === 'dispatchTool') {
+      return response({ ok: true, value: { results: params.calls.map(call => ({ callId: call.id, result: { isError: false, value: { exitCode: 0, stdout: { text: 'EQUIVALENT\n' } } } })) } })
+    }
+    return response({ ok: true, value: op === 'callService' ? 'D:/Temp' : null })
+  }
+  const report = await runThreeArms({ scenario, driverFactory: ({ arm }) => new BackroomDriver({ arm, baseUrl: 'http://127.0.0.1:9999', key: 'test-key', fetch }) })
+
+  assert.equal(report.verdict, 'PASSED')
+  for (let arm = 0; arm < 3; arm += 1) {
+    assert.deepEqual(ops.slice(arm * 4, arm * 4 + 4).map(entry => entry.op), ['createSession', 'dispatchTool', 'callService', 'closeSession'])
+  }
+  assert.equal(typeof ops[0].params.cwd, 'string')
+  assert.equal(ops[0].params.preset, 'transport')
+  assert.equal(JSON.stringify(ops).includes('worldRows'), false, 'the local world must not be on the wire')
+  assert.deepEqual(report.arms[0].modelRequests, [])
+  assert.deepEqual(report.arms[0].driver.carried, { presetSource: 'remote-installed', worldRows: false, profileRows: false })
+  assert.deepEqual(new InProcessDriver({ arm: 'A' }).carried, { presetSource: 'local-declared', worldRows: true, profileRows: true })
 })
 
 test('BackroomDriver telemetry redacts the key and request bodies', () => {
