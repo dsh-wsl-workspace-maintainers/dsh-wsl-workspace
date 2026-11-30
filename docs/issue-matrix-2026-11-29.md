@@ -24,7 +24,7 @@ Cells: **48** — issue-covered **14**, covered with no issue **28**, N/A **6**,
 | `S-PROCESS` | `C` no apparatus on that surface (surface coverage) | — | 6 class(es) per-PR | **covered (no issue)** |
 | `S-PROCESS` | `D` real machine only (environment fidelity) | — | bash-session-real (per-PR), bash-session-real (per-PR) | **covered (no issue)** |
 | `S-PROTOCOL` | `A` fake kinder than host (fidelity) | — | protocol-measured (per-PR) | **covered (no issue)** |
-| `S-PROTOCOL` | `B` assertion cannot fail (kill power) | — | tests/wsl-bash-protocol.test.ts :: a complete frame settles with the exit code and the shell state | **covered (no issue)** |
+| `S-PROTOCOL` | `B` assertion cannot fail (kill power) | — | tests/wsl-bash-protocol.test.ts :: a complete frame settles with the exit code and the shell state; tests/wsl-bash-protocol.test.ts :: a long stdin payload keeps the frame on one line | **covered (no issue)** |
 | `S-PROTOCOL` | `C` no apparatus on that surface (surface coverage) | — | 14 class(es) per-PR | **covered (no issue)** |
 | `S-PROTOCOL` | `D` real machine only (environment fidelity) | — | protocol-measured (per-PR) | **covered (no issue)** |
 | `S-SEARCH` | `A` fake kinder than host (fidelity) | — | search-real (per-PR) | **covered (no issue)** |
@@ -44,7 +44,7 @@ Cells: **48** — issue-covered **14**, covered with no issue **28**, N/A **6**,
 | `S-PRESET` | `C` no apparatus on that surface (surface coverage) | — | 8 class(es) per-PR | **covered (no issue)** |
 | `S-PRESET` | `D` real machine only (environment fidelity) | — | host-declare (per-PR), host-profile-isolation (per-PR), host-declare (per-PR) | **covered (no issue)** |
 | `S-HOST` | `A` fake kinder than host (fidelity) | #20 presets-namespace, #35 execfile-result-shape, #105 duplicate-tool-name, #144 fail-closed-gate-detection | host-materialize (per-PR), host-declare (per-PR), host-probe (per-PR) | **covered** |
-| `S-HOST` | `B` assertion cannot fail (kill power) | — | tests/capabilities/client-apply.test.mjs :: a runtime without either preset service degrades without binding | **covered (no issue)** |
+| `S-HOST` | `B` assertion cannot fail (kill power) | — | tests/capabilities/client-apply.test.mjs :: a runtime without either preset service degrades without binding; tests/route-body.test.ts :: the ceiling is bytes: a multi-byte body under 1 MiB characters but over 1 MiB bytes is refused | **covered (no issue)** |
 | `S-HOST` | `C` no apparatus on that surface (surface coverage) | #54 image-row-unmounted, #78 run-code-guard-shape | 10 class(es) per-PR; consumer ledger: docs/CONSUMER-COVERAGE.md (ceiling pinned by test:node) | **covered** |
 | `S-HOST` | `D` real machine only (environment fidelity) | #36 wsl-exe-path-fallback, #40 fallback-interpreter-demotes, #50 shell-seam-and-tier | host-declare (per-PR), host-probe (per-PR), compat-window (scheduled), drift-radar (weekly) | **covered** |
 | `S-CLIENT` | `A` fake kinder than host (fidelity) | — | the client is a browser UI; the committed bundle is tested against a fake host and the real pass is manual (TESTING.md) | **N/A** |

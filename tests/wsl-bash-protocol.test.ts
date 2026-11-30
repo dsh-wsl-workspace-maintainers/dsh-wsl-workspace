@@ -167,6 +167,16 @@ test('an input over the frame ceiling is refused by name, never truncated', () =
   assert.notEqual(stdinRefusal(multi), undefined, 'three bytes per character, so this one is over')
 })
 
+// @risk S-PROTOCOL/stdin-cap rep=at:32768 role=control
+test('a long stdin payload keeps the frame on one line', () => {
+  // RFC 2045 wraps base64 at 76 characters. Correct for a MIME part, wrong inside a frame that a piped
+  // bash reads line by line: the wrapped tail becomes a second command. The composition lab's
+  // stdin-mime-wrap mutant is this test; the 6-11 byte stdin cases above never reach 76 columns.
+  const frame = encodeFrame('cat', undefined, 'x'.repeat(200))
+  assert.equal(frame.stdinPayload?.includes('\n'), false, 'the stdin payload is unwrapped base64')
+  assert.equal(frame.line.slice(0, -1).includes('\n'), false, 'the frame line has no interior newline')
+})
+
 // @risk S-PROTOCOL/frame-tail rep=above:20 role=assert
 test('every tail the line editor could deliver is recognised as protocol', () => {
   // Recorded from this machine: bash writes the echo of a frame to stderr as `\r` plus the **last 79
