@@ -768,7 +768,7 @@ export const UNITS = [
         file: 'src/shared/paths.ts',
         find: '  assertShareSpellable(linuxPath)\n',
         replace: '',
-        gates: ['unit'],
+        gates: ['capabilities'],
         note: 'the identity mapping stops refusing a name the share cannot spell',
       },
       {
