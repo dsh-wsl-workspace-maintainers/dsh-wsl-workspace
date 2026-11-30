@@ -748,6 +748,38 @@ export const UNITS = [
       note: 'a non-directory answer is taken as "not a directory", so the link never reaches the resolver',
     }],
   },
+  {
+    id: 'backslash-name-readdressed',
+    // Found by the 2026-11-30 three-arm follow-up: a Linux filename containing `\` is a different file
+    // from the same text with `/`, but every Win32 path reads `\` as a separator. The mapping turned
+    // `back\slash.txt` into `back/slash.txt`, so `read` returned the other file's content and `write`
+    // modified it — the file the path named was never touched. No user report carries this; FOUND.
+    issue: null,
+    escape: 'A',
+    klass: 'input-shape',
+    canonical: false,
+    risk: 'S-PATH/roundtrip',
+    symptom: 'a Linux filename containing a backslash is read from, or written to, a different file: the share re-spells it as a directory separator',
+    trigger: 'a path whose segment contains `\\` (legal in Linux) in a WSL session',
+    // Class property: identity is preserved only when the share can spell the name; where it cannot,
+    // the mapping must refuse, not re-address. The roundtrip class owns that claim.
+    plants: [
+      {
+        file: 'src/shared/paths.ts',
+        find: '  assertShareSpellable(linuxPath)\n',
+        replace: '',
+        gates: ['unit'],
+        note: 'the identity mapping stops refusing a name the share cannot spell',
+      },
+      {
+        file: 'src/fs.ts',
+        find: '    assertShareSpellable(path)\n',
+        replace: '',
+        gates: ['node'],
+        note: 'the file-tool translation stops refusing it, so the tools address another file',
+      },
+    ],
+  },
 ]
 
 /** The canonical denominator: the 20 experience-class defects issue #101 counted. */

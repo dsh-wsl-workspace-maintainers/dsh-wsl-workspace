@@ -36,3 +36,15 @@ test('agentless file calls retain the configured distribution fallback', async (
   const translated = (fs as unknown as { translate(path: string): { input: string } }).translate('/tmp/file')
   assert.equal(translated.input, '\\\\wsl.localhost\\ConfiguredDistro\\tmp\\file')
 })
+
+// @risk S-PATH/roundtrip rep=shape:unc role=control
+test('a Linux path carrying a backslash is refused rather than re-addressed through the share', async () => {
+  const ctx = new Context()
+  await ctx.plugin(WslFileSystem, { distro: 'SpellingDistro' })
+  const fs = ctx.fs as WslFileSystem
+  const translate = (path: string) => (fs as unknown as { translate(path: string): { input: string } }).translate(path).input
+  for (const path of ['/tmp/back\\slash.txt', 'rel\\name.txt', '/mnt/d/back\\slash.txt']) {
+    assert.throws(() => translate(path), /backslash/, path)
+  }
+  assert.equal(translate('/tmp/plain.txt'), '\\\\wsl.localhost\\SpellingDistro\\tmp\\plain.txt')
+})

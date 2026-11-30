@@ -107,7 +107,7 @@ One row is one **decision branch**, not one input value. The representative is a
 <!-- TEST-CLASS-MAP:START -->
 | Seam/Class | Representative | Expected | Coverage | Runs | Evidence |
 | --- | --- | --- | --- | --- | --- |
-| `S-PATH/roundtrip` | `shape:unc` | `UNC, drive and Linux spellings round-trip without changing identity.` | `test` | `per-PR` | `path-fs.test.mjs :: path shapes round-trip without changing identity; probe path-real :: scripts/compatibility/fs-real.mjs` |
+| `S-PATH/roundtrip` | `shape:unc` | `UNC, drive and Linux spellings round-trip without changing identity.` | `test` | `per-PR` | `path-fs.test.mjs :: path shapes round-trip without changing identity; probe path-real :: scripts/compatibility/fs-real.mjs; replay FOUND (backslash-name-readdressed)` |
 | `S-PATH/refuse-malformed` | `malformed:null` | `empty, relative, NUL and malformed distro inputs fail explicitly.` | `test` | `per-PR` | `path-fs.test.mjs :: empty, relative, NUL and malformed distro inputs fail explicitly` |
 | `S-PATH/long` | `above:260` | `a path past MAX_PATH is preserved rather than truncated.` | `test` | `per-PR` | `path-fs.test.mjs :: long path boundaries are preserved rather than truncated` |
 | `S-PATH/case-fold` | `shape:case` | `Windows keys unify case and separator spelling.` | `test` | `per-PR` | `path-fs.test.mjs :: canonical Windows keys unify case and separator spelling` |

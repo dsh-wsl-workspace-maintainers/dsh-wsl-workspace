@@ -23,6 +23,10 @@ test('path shapes round-trip without changing identity', () => {
     assert.equal(mntToWindowsPath(mnt), 'D:\\Temp\\workspace'.replace('Temp', drive.includes('Temp') ? 'Temp' : 'temp'))
   }
   assert.equal(normalizeLinuxPath('//home///ruler///'), '/home/ruler')
+  // A backslash is a Linux filename character and a Win32 separator. Re-addressing it would name a
+  // different file, so the mapping refuses it instead (measured on a real share: read/write hit the
+  // wrong file).
+  assert.throws(() => joinUnc('Ubuntu', '/home/ruler/back\\slash.txt'), /backslash/)
 })
 
 // @risk S-PATH/refuse-malformed rep=malformed:null role=assert

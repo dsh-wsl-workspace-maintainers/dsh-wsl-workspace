@@ -42,6 +42,7 @@ import type { SandboxMode } from '@deepseek-ai/dsh-sandbox'
 import type { ToolDispatchExecution, ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import { resolveLinuxSymlink } from './shared/links.ts'
 import {
+  assertShareSpellable,
   isAbsoluteLinuxPath,
   joinUnc,
   mntToWindowsPath,
@@ -161,6 +162,13 @@ export class WslFileSystem extends LocalFileSystem {
     if (unc !== null) {
       return { input: joinUnc(unc.distro, unc.linuxPath), cwd: this.cwdOr(cwd) }
     }
+    if (windowsToMntPath(path) !== null) {
+      // Windows drive paths open directly; the Linux world reaches them via /mnt.
+      return { input: path, cwd: this.cwdOr(cwd) }
+    }
+    // Everything below is Linux-shaped. A backslash in it is a filename character Linux allows and
+    // Win32 cannot spell, so it is refused here (mnt and UNC branches included) rather than re-addressed.
+    assertShareSpellable(path)
     if (isAbsoluteLinuxPath(path)) {
       // /mnt/<drive>/… names the Windows filesystem inside the Linux world
       // (the dual-access path for migration): open the drive path directly so
@@ -168,10 +176,6 @@ export class WslFileSystem extends LocalFileSystem {
       const win = mntToWindowsPath(path)
       if (win !== null) return { input: win, cwd: this.cwdOr(cwd) }
       return { input: joinUnc(this.distroFor(cwd), path), cwd: this.cwdOr(cwd) }
-    }
-    if (windowsToMntPath(path) !== null) {
-      // Windows drive paths open directly; the Linux world reaches them via /mnt.
-      return { input: path, cwd: this.cwdOr(cwd) }
     }
     // Relative: resolve against the caller cwd (or the configured base).
     const base = this.uncCwd(cwd)
