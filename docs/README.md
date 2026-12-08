@@ -8,6 +8,7 @@ Where each document lives, what language it is in, and whether it still describe
 |---|---|---|---|
 | [design.zh.md](./design.zh.md) | zh | Design decisions and round-by-round history (M1 → fifth round) | Background; two claims it makes were reversed later — see its header |
 | [standards.zh.md](./standards.zh.md) | zh | **提交之前必须成立的硬规则**（S1–S8）：假绿的三种形态、`node --check` 的边界、还债必须同提交改账本、`lib/` 与 `src/` 同步、类型基线、推送前的检查清单。每条都对应本项目真实发生过、且本可本地拦下的失败 | Active; read this before committing |
+| [requirements.zh.md](./requirements.zh.md) | zh | **长期要求清单**：R0 提高未知故障发现概率优先于证明证据可信；目标 A、成本序、接缝/矩阵、仪器自检、固定预算停止规则 | Active — 会话开始时读；不被闸门当判据 |
 | [lessons.zh.md](./lessons.zh.md) | zh | **按 tag 取用的经验库**：14 个 tag（假绿、运行时引用、账本、CI 红循环、CI 延迟、真机强度分级、本机环境、协作…）。顶部有索引表，`grep '<tag>'` 定位后**只读那一节** | Active; read on demand |
 | [patterns.zh.md](./patterns.zh.md) | zh | **三套对照装置**（故意红账本、故障可见性、差异账本）：每套的形状、规则本体住在哪个文件、被哪些真实帧逼成今天的样子，以及它治不了什么 | Active — 说明性文档，不被闸门当作判据读取；与它链接的文件冲突时以文件为准 |
 | [CHECK-CATALOG.md](./CHECK-CATALOG.md) | en | The single inventory of every test, gate and manual pass: command, prerequisites, CI home, and what still needs a human | Active — added by #41, and it lists this index's own gate in bucket A |
