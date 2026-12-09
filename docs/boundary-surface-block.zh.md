@@ -271,6 +271,9 @@
 | stderr 必须被持续排空 | `wsl-bash-session.ts:405` 监听器 | 有 |
 | 清理只杀带 token 的进程 | `wsl-bash-session.ts:965` | 有 |
 | 未知编码要解对 | `shared/wsl.ts:146` `decodeWslOutput` | 有 |
+| stdin 上限（一次性 exec 那条路） | `shell.ts:369` 把 `spec.stdin` 直接交给 stdio，**从不调用** `stdinRefusal` | **无 → bug 候选**（上限只在 `wsl-bash-tool.ts:553` 那条路上） |
+| `--cd` 目录存在性 | 无前置校验，也没有收到 `/nope` 回退的检查 | **无 → bug 候选**（实测：不存在的目录会静默在 `/` 里执行） |
+| 取消与超时的归因 | `shell.ts:565-566` | 有，但对调用顺序敏感（见 §20 #4） |
 
 **处置结果**：一条 bug（`webServer` 缺席）已修；一条性质（禁止含 LF）被证伪后**删掉**；一条（帧一行）判「由构造保证、无可红输入」，不设断言，只留变异测试。这就是「点不红」的三种归宿，一条都没留成空话。
 
@@ -290,3 +293,17 @@
 **判构造（写不出必红样本）**：帧恰好一行。行由 base64（字母表无 LF）加固定文本拼成，除非 Node 改掉 `toString('base64')` 的行为，否则红不了。记 `none: 由构造保证`，只留一条变异测试备查。
 
 **环境事故（如实记）**：22:20 起 WSL 拒绝启动（`CreateVm/HCS/ERROR_NO_SYSTEM_RESOURCES`），`probes/session-internals.mjs` 的重跑失败，产物改名 `session-internals.out.FAILED.txt` 留在原处。§5 的 B3 读数取自 22:14 那次成功运行，未复验。
+
+## 20. 取消（`AbortSignal`）：夹具已建
+
+夹具 `probes/cancel.mjs` 分两层：第一层只碰 `@deepseek-ai/dsh-timeout`（产品真正 import 的那个包），第二层要 WSL。第一层已跑，第二层在 WSL 起不来时**报 skipped，不报 pass**。
+
+| # | 货形 | 条款 | 性质 | 读数（测于 2026-12-09，0.2.2-rc.5） | 边界 | 必红样本 | 状态 |
+|---|---|---|---|---|---|---|---|
+| 1 | 纯超时 | 时序 | 超时以 `TimeoutReason` 结束，code 可辨 | `reason=TimeoutReason`、`code=WSL_BASH_TIMEOUT`；换别的 code 认不出 | 60 ms 与 120 ms 都如期 | 用普通 `Error` 判超时 → 红 | 【测】 |
+| 2 | 调用方取消 | 错误 | 取消不带超时码 → 归类为 `aborted` | reason 是调用方给的 `Error`，`timeoutOf` 认不出 | 同步生效 | 把取消记成 `timedOut` → 红 | 【测】 |
+| 3 | 上游已取消 | 时序 | 建 deadline 时即已 aborted，不等超时 | `immediate=true`、0 ms | 时长不参与 | 等满 `timeoutMs` 才返回 → 红 | 【测】 |
+| 4 | 超时后取消 | 错误 | 归因不翻转 | **先读 `.signal`** 的形态：reason 保持 `TimeoutReason`；**不先读**的形态：读到调用方 reason | 顺序敏感，触发条件未定位 | 归因翻转 → 红 | 【未定】 |
+| 5 | 飞行中取消 | 时序 | 杀掉后不留前台残留，已产生的输出保留 | 待 WSL | — | 有残留或丢输出 → 红 | 【待跑】 |
+
+**#4 记的是真事**：同一段判据，在「先读 signal 再取消」的进程里 3/3 给出超时归因，在「先取消再读 signal」的进程里 3/3 给出取消归因。产品的真实形态是前者（`shell.ts:442` 在 spawn 时立刻读 `armed.signal`），所以**没有复现到产品路径上**；但这条判据对环境顺序敏感这件事本身，是没法靠读代码看出来的。

@@ -1,0 +1,3 @@
+{"id":"timeout-then-cancel","afterTimeout":{"aborted":true,"reason":"TimeoutReason","code":"WSL_BASH_TIMEOUT","isTimeoutReason":true},"afterLateAbort":{"aborted":true,"reason":"TimeoutReason","code":"WSL_BASH_TIMEOUT","isTimeoutReason":true},"relabelled":false}
+{"id":"cancel-then-timeout","aborted":true,"reason":"Error","code":null,"isTimeoutReason":false}
+{"id":"flags","afterTimeoutOnly":{"timedOut":true,"aborted":false},"afterLateCancelIfRelabelled":{"timedOut":false,"aborted":true}}
