@@ -87,6 +87,18 @@ const aborted = (signal, ms = 2_000) => new Promise(resolve => {
 
 // ---------------------------------------------------------------- layer 2
 
+// 5. The same race without touching `.signal` before the abort: this is the shape that reported the
+//    caller's reason instead of the timeout's (see docs §20 #4).
+{
+  const upstream = new AbortController()
+  const d = deadline(upstream.signal, 100, 'WSL_BASH_TIMEOUT')
+  await new Promise(r => setTimeout(r, 150))
+  upstream.abort(new Error('late cancel, no prior read'))
+  const timedOut = timeoutOf(d.signal, 'WSL_BASH_TIMEOUT') !== undefined
+  say('deadline-both-no-read', { timedOut, reason: d.signal.reason?.constructor?.name ?? null, msg: d.signal.reason?.message ?? null })
+  d[Symbol.dispose]()
+}
+
 if (LAYER1_ONLY) process.exit(0)
 
 const probe = spawn('wsl.exe', ['-d', DISTRO, '-e', 'echo', 'alive'], { stdio: 'ignore', windowsHide: true })

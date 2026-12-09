@@ -1,5 +1,5 @@
 {"id":"deadline-timeout","when":"aborted","aborted":true,"reason":"TimeoutReason","code":"WSL_BASH_TIMEOUT","classified":true,"asOtherCode":false}
 {"id":"deadline-caller-abort","when":"already","reason":"user cancelled","classifiedAsTimeout":false}
 {"id":"deadline-pre-aborted","immediate":true,"ms":0,"classifiedAsTimeout":false}
-{"id":"deadline-both","timedOut":false,"abortedFlagWouldBe":true,"note":"timeout fired first, so a later caller abort is invisible in the two flags"}
+{"id":"deadline-both","firedFirst":{"aborted":true,"reason":"TimeoutReason"},"reason":"TimeoutReason","msg":"WSL_BASH_TIMEOUT after 100ms","timedOut":true,"abortedFlagWouldBe":false,"note":"timeout fired first, so a later caller abort is invisible in the two flags"}
 {"id":"wsl","skipped":true,"reason":"wsl.exe cannot start on this machine right now"}

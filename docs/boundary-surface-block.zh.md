@@ -303,7 +303,7 @@
 | 1 | 纯超时 | 时序 | 超时以 `TimeoutReason` 结束，code 可辨 | `reason=TimeoutReason`、`code=WSL_BASH_TIMEOUT`；换别的 code 认不出 | 60 ms 与 120 ms 都如期 | 用普通 `Error` 判超时 → 红 | 【测】 |
 | 2 | 调用方取消 | 错误 | 取消不带超时码 → 归类为 `aborted` | reason 是调用方给的 `Error`，`timeoutOf` 认不出 | 同步生效 | 把取消记成 `timedOut` → 红 | 【测】 |
 | 3 | 上游已取消 | 时序 | 建 deadline 时即已 aborted，不等超时 | `immediate=true`、0 ms | 时长不参与 | 等满 `timeoutMs` 才返回 → 红 | 【测】 |
-| 4 | 超时后取消 | 错误 | 归因不翻转 | **先读 `.signal`** 的形态：reason 保持 `TimeoutReason`；**不先读**的形态：读到调用方 reason | 顺序敏感，触发条件未定位 | 归因翻转 → 红 | 【未定】 |
+| 4 | 超时后取消 | 错误 | 归因取决于 `.signal` 首次被读的时刻 | 同一进程两种形态各测一次：**先读**（spawn 前）→ `TimeoutReason`、`timedOut=true`；**后读**（取消之后才读）→ 调用方 reason、`timedOut=false` | 条件已定位：首次读在 abort 前还是后 | 延迟读 `.signal` → 归因翻转（已复现） | 【测】 |
 | 5 | 飞行中取消 | 时序 | 杀掉后不留前台残留，已产生的输出保留 | 待 WSL | — | 有残留或丢输出 → 红 | 【待跑】 |
 
-**#4 记的是真事**：同一段判据，在「先读 signal 再取消」的进程里 3/3 给出超时归因，在「先取消再读 signal」的进程里 3/3 给出取消归因。产品的真实形态是前者（`shell.ts:442` 在 spawn 时立刻读 `armed.signal`），所以**没有复现到产品路径上**；但这条判据对环境顺序敏感这件事本身，是没法靠读代码看出来的。
+**#4 的机制**：`.signal` 第一次被读时才把上游信号与超时信号合成；若那一刻上游已经 abort，合成结果带着调用方的 reason，库自己的定时器再响也改不回来。产品在 spawn 时立刻读（`shell.ts:442`），所以**产品路径不受影响**；但任何“先建 deadline、晚点才用 signal”的调用方，都会把超时记成取消。两个变体都留在 `probes/cancel.mjs` 里，可复现。
