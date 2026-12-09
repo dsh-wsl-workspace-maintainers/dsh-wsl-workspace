@@ -1,0 +1,3 @@
+{"id":"session-user","bootStatus":0,"who":"root 0"}
+{"id":"execfile-env","named":"[bar]","bare":"[]"}
+{"id":"argv-lf","code":0,"out":"\"[a\\nb]\"","preserved":true}
