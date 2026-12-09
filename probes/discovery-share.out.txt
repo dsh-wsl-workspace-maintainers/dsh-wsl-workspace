@@ -1,0 +1,15 @@
+{"id":"list-distros","code":0,"ms":217,"bytes":48,"headHex":"5500620075006e00","utf16":true}
+{"id":"reg-default","code":0,"ms":48,"bytes":147,"headHex":"0d0a484b45595f43"}
+{"id":"missing-distro","code":4294967295,"ms":208,"bytes":258,"onStdout":true,"stderrBytes":0,"headHex":"0d4e585b2857775109674062"}
+{"id":"execfile-timeout","code":0,"killed":true,"signal":"SIGTERM","ms":569}
+{"id":"execfile-enoent","code":"ENOENT","ms":5}
+{"id":"execfile-maxbuffer","code":"ERR_CHILD_PROCESS_STDIO_MAXBUFFER","bytes":1024,"ms":230}
+{"id":"share-plain","code":0,"out":"A"}
+{"id":"share-backslash-name","code":1,"out":""}
+{"id":"share-trailing-space","code":0,"out":"C"}
+{"id":"share-newline-name","code":1,"out":""}
+{"id":"share-case-fold","code":1,"out":""}
+{"id":"share-absent","code":1,"stderrBytes":24}
+{"id":"node-fs","label":"nul","ok":false,"code":"ERR_INVALID_ARG_VALUE","message":"The argument 'path' must be a string, Uint8Array, or URL wit"}
+{"id":"node-fs","label":"backslash","ok":false,"code":"ENOENT","message":"ENOENT: no such file or directory, open '\\\\wsl.localhost\\Ubu"}
+{"id":"node-fs","label":"trailing","ok":true,"bytes":1}

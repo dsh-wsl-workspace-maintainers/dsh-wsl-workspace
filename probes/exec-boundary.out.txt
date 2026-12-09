@@ -1,10 +1,10 @@
-{"probe":"exec-boundary","distro":"Ubuntu","at":"2026-12-09T13:27:50.425Z"}
+{"probe":"exec-boundary","distro":"Ubuntu","at":"2026-12-09T13:45:15.238Z"}
 {"id":"argv","sent":["a b","\"q\"","$HOME","back\\slash","trail ","","中文","it's","ends\\","\"","tab\there"],"code":0,"out":"[a b][\"q\"][$HOME][back\\slash][trail ][][中文][it's][ends\\][\"][tab\there]","stderr":""}
 {"id":"newline","code":7,"out":"one\ntwo\n","lines":2}
-{"id":"stdin","size":32768,"code":0,"counted":"32768","ms":357}
-{"id":"stdin","size":32769,"code":0,"counted":"32769","ms":349}
-{"id":"stdin","size":65536,"code":0,"counted":"65536","ms":355}
-{"id":"stdin","size":262144,"code":0,"counted":"262144","ms":349}
+{"id":"stdin","size":32768,"code":0,"counted":"32768","ms":448}
+{"id":"stdin","size":32769,"code":0,"counted":"32769","ms":394}
+{"id":"stdin","size":65536,"code":0,"counted":"65536","ms":322}
+{"id":"stdin","size":262144,"code":0,"counted":"262144","ms":343}
 {"id":"exit","script":"exit 9","code":9,"signal":null}
 {"id":"exit","script":"exit 137","code":137,"signal":null}
 {"id":"exit","script":"exit 1","code":1,"signal":null}
@@ -17,7 +17,7 @@
 {"id":"cd","dir":"/tmp","code":0,"out":"/tmp","stderr":""}
 {"id":"cd","dir":"C:\\Windows","code":0,"out":"/mnt/c/Windows","stderr":""}
 {"id":"cd","dir":"\\\\wsl.localhost\\Ubuntu\\tmp","code":0,"out":"/tmp","stderr":""}
-{"id":"cd","dir":"/nope","code":0,"out":"/","stderr":"<3>WSL (205 - Relay) ERROR: CreateProcessCommon:873: chdir(/nope) failed 2"}
+{"id":"cd","dir":"/nope","code":0,"out":"/","stderr":"<3>WSL (74 - Relay) ERROR: CreateProcessCommon:873: chdir(/nope) failed 2"}
 {"id":"cd","dir":"C:\\nope","code":4294967295,"out":"�|�~~b\rN0R\u0007c�[�v�e�N\u00020 \u0000\r\u0000\n\u0000\u0019���N\u0001x\u001a� \u0000W\u0000s\u0000l\u0000/\u0000E\u0000R\u0000R\u0000O\u0000R\u0000_\u0000F\u0000I\u0000L\u0000E\u0000_\u0000N\u0000O\u0000T\u0000_\u0000F\u0000O\u0000U\u0000N\u0000D\u0000\r\u0000\n\u0000�Y�gdk\u0019��/f\u000fa\u0016Y\u0019��\f���\u0003�Q�\u001cd\"}�s\tg�\u0016b(W \u0000h\u0000t\u0000t\u0000p\u0000s\u0000:\u0000/\u0000/\u0000g\u0000i\u0000t\u0000h\u0000u\u0000b\u0000.\u0000c\u0000o\u0000m\u0000/\u0000m\u0000i\u0000c\u0000r\u0000o\u0000s\u0000o\u0000f\u0000t\u0000/\u0000W\u0000S\u0000L\u0000/\u0000i\u0000s\u0000s\u0000u\u0000e\u0000s\u0000 \u0000�c�N�e�\u00020\r\u0000\n\u0000","stderr":""}
-{"id":"timeout","killed":true,"code":null,"signal":"SIGKILL","ms":1073,"out":"","survivors":"0"}
+{"id":"timeout","killed":true,"code":null,"signal":"SIGKILL","ms":1074,"out":"","survivors":"0"}
 {"id":"timeout-detached","killed":false,"out":"started","survivors":"0"}

@@ -438,6 +438,7 @@ export class WslShellExecutor extends ShellExecutor {
     const release = (): void => armed?.[Symbol.dispose]()
     let running: SubprocessHandle
     try {
+      // @boundary B1 一次性 exec 与后台共用这一个原语（见 docs/boundary-surface-block.zh.md §3）。
       running = this.ctx.subprocess.spawn(
         this.spawnSpec(plan, spec, spec.stdoutMaxBytes, armed?.signal ?? spec.signal),
       )

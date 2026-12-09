@@ -43,6 +43,7 @@ export interface ExecFileResult {
  * @param options - `execFile` options, including the requested encoding.
  * @returns both streams; the caller narrows them by the encoding it asked for.
  */
+// @boundary B4 execFile 探测：9 处触发都经这里或直接调 execFile（见 docs §6）。
 export function execFileResult(
   file: string,
   args: readonly string[],
@@ -159,6 +160,7 @@ export function decodeWslOutput(buffer: Buffer | string, encoding?: 'utf8' | 'ut
  * @param wslPath - the `wsl.exe` executable (absolute or PATH name).
  * @returns distribution names, blank lines dropped.
  */
+// @boundary B5 发行版查询：wsl.exe -l -q 与 reg.exe 是两跳，编码也不同（见 docs §7）。
 export async function listDistros(wslPath = 'wsl.exe'): Promise<string[]> {
   const candidates = wslExecutableCandidates(wslPath)
   let stdout: Buffer | string | undefined

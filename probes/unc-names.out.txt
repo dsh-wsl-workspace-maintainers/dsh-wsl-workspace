@@ -1,0 +1,9 @@
+{"id":"created","code":0,"listing":["back\\\\slash.txt","hash#name.txt","multi\\nline.txt","plain.txt","tab\\there.txt","trail\\ .txt"],"err":""}
+{"id":"read","label":"plain","ok":true,"data":"A"}
+{"id":"read","label":"trailing-space","ok":true,"data":"S"}
+{"id":"read","label":"one-backslash","ok":false,"code":"ENOENT"}
+{"id":"read","label":"real-newline","ok":true,"data":"N"}
+{"id":"read","label":"tab","ok":true,"data":"T"}
+{"id":"read","label":"hash","ok":true,"data":"H"}
+{"id":"read","label":"file-case-flipped","ok":false,"code":"ENOENT"}
+{"id":"distro-case-upper","ok":true,"data":"A"}

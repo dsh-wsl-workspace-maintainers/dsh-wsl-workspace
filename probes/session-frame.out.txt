@@ -1,0 +1,10 @@
+{"id":"bootstrap","status":0,"ms":272,"stateBytes":4614,"recordBytes":6271}
+{"id":"echo","status":0,"stdout":"hi\n","lineBytes":688,"stderrBytes":689,"echoKept":true}
+{"id":"echo-shape","bytes":689,"head":"eval \"$(printf %s 'ZWNob","tail":"\"\\\" # __DSH_WSL_BASH_REC\\n\\u0000\""}
+{"id":"split","status":0,"stdout":"a","stderrTail":"\"\\nb\\u0000\"","separate":false}
+{"id":"stdin","status":0,"stdout":"hello\nworld\n"}
+{"id":"multiline","status":1,"stdout":"one\ntwo\n"}
+{"id":"long-command","status":0,"stdout":"200000","lineBytes":267372,"ms":564}
+{"id":"cjk","status":0,"chars":1000,"bytes":3000}
+{"id":"nul","status":0,"stdoutBytes":3,"nulSurvived":true}
+{"id":"exit-shell","status":null,"exited":{"code":3,"signal":null},"timeout":false}

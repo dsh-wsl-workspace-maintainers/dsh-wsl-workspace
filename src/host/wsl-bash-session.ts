@@ -378,6 +378,7 @@ export class WslBashSession {
     // `readers` belongs to that dead reader and must not be resolved by this child's first bytes.
     this.pendingState = undefined
     this.readers = []
+    // @boundary B2 持久管道 shell：帧协议只活在这三根 stdio 上（见 docs/boundary-surface-block.zh.md §4）。
     const handle = this.ctx.subprocess.spawn({
       argv: [...this.spec.argv],
       cwd: this.spec.cwd,
@@ -823,6 +824,7 @@ export class WslBashSession {
     delete env.DSH_WSL_SESSION
     let text = ''
     try {
+      // @boundary B3 会话自带的短命 wsl.exe（探测/清理）；本文件另有 3 处同类，见 docs §5。
       const handle = this.ctx.subprocess.spawn({
         argv: [...argv, probeScript(this.shellPid)],
         cwd: this.spec.cwd,

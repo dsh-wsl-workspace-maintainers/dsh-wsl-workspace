@@ -102,6 +102,7 @@ export function isAbsoluteLinuxPath(path: string): boolean {
  * @param linuxPath - absolute Linux path (leading `/`).
  * @returns the UNC path.
  */
+// @boundary B6 UNC 文件共享的拼写往返；`\` 名不可达、文件名区分大小写（见 docs §8）。
 export function joinUnc(distro: string, linuxPath: string): string {
   if (!isAbsoluteLinuxPath(linuxPath)) {
     throw new Error(`wsl-workspace: cannot map a non-absolute Linux path "${linuxPath}" to UNC`)

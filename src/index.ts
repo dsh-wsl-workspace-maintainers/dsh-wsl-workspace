@@ -947,6 +947,7 @@ interface SubprocessProbeFace {
  * @param ctx - plugin context.
  * @returns the service, or undefined when this deployment has none yet.
  */
+// @boundary B7 DSH 服务查找：本文件 13 处 ctx.get，每个缺席分支都要有名字（见 docs §9）。
 async function waitForSubprocess(ctx: Context): Promise<SubprocessProbeFace | undefined> {
   for (let attempt = 0; attempt < 20; attempt += 1) {
     const service = ctx.get('subprocess') as unknown as SubprocessProbeFace | undefined
