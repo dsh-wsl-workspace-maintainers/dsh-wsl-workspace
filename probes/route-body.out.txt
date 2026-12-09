@@ -1,0 +1,5 @@
+{"id":"extract","ok":true,"cap":1048576,"fnBytes":628}
+{"id":"body-boundary","exactBytes":1048576,"atCap":true,"overCap":{"ok":false,"message":"request body is too large"}}
+{"id":"body-cjk","chars":349526,"bytes":1048629,"refused":{"ok":false,"message":"request body is too large"}}
+{"id":"body-shape","array":{"ok":false,"message":"request body must be a JSON object"},"null":{"ok":false,"message":"request body must be a JSON object"},"broken":{"ok":false,"message":"Unexpected end of JSON input"},"empty":{"ok":false,"message":"Unexpected end of JSON input"}}
+{"id":"body-chunked","half":{"ok":true,"keys":2}}

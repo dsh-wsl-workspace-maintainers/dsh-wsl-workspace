@@ -1415,7 +1415,12 @@ export function apply(ctx: Context, config: Config): void {
     }), 'dsh-wsl-workspace: per-session distro env fact')
   }
 
-  const webServer = ctx.get('webServer') as unknown as WebServerService
+  // @boundary B8 宿主 HTTP 路由：全局只答 loopback，body 上限 1 MiB 按字节（见 docs §9.5）。
+  const webServer = ctx.get('webServer') as unknown as WebServerService | undefined
+  // A host that mounts no web router gets no dialog route. This is an enhancement, never a
+  // load-time requirement — the same rule every other optional service follows; before this
+  // guard the plugin threw on such a host (found by the usage-surface table, §9 row 8).
+  if (webServer === undefined) return
   ctx.effect(() => webServer.register({
     kind: 'exact',
     path: resolved.route,

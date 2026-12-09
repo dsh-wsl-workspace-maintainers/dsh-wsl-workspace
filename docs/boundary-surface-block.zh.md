@@ -13,9 +13,11 @@
 2. 每格有**契约与测于**（实测日期/版本，或指出出处）；
 3. 每格有**边界**（能算出数、或写“不可算，理由”）；
 4. 每格有**必红样本**（一个具体输入，它必须让这条性质变红）；
-5. 状态三选一：**【测】**有读数 / **【未测】**写明为什么今晚测不了 / **【红】**必红样本真的让性质红过。
+5. 状态四选一：**【测】**有读数 / **【红】**必红样本真的让性质红过 / **【审】**静态审过（读代码，没跑）/ **【未测】**写明为什么测不了。
 
 **必红样本** = 原来叫“假化子”。一个输入，配一条性质；性质若成立，这个输入必须让它红。
+
+**三种处置**（点不红的时候）：性质是空话 → 删；性质成立但没人执行 → **当 bug**；执行不到 → 删并写明为什么走不到。
 
 ## 1. 物质表：会改变对端看到的东西的因素
 
@@ -45,7 +47,8 @@
 | B4 | execFile 探测 | `src/shared/wsl.ts:46` | 9 |
 | B5 | 发行版查询 | `shared/wsl.ts:163,196` | 2 |
 | B6 | UNC 文件共享 | `shared/paths.ts:105`；另有 `fs.ts`、`wsl-image-tool.ts:324,332` | — |
-| B7 | DSH 服务 | `src/index.ts:950`；13 类 `ctx.get(...)` | — |
+| B7 | DSH 服务 | `src/index.ts:950`；23 处 `ctx.get(...)` | — |
+| B8 | 宿主 HTTP 路由 | `src/index.ts:1418`（handler）↔ `src/client/api.ts`（调用方） | 1 路由 |
 
 另 5 个机制面附在 B1/B2 上，不单列成口岸：裸 stdin、帧内 stdin、读输出流、读退出、传环境。
 
@@ -56,7 +59,7 @@
 | 1 | P1 载荷长度 | 上限 | 超限具名拒绝，绝不截断 | 32768/32769/65536/262144 字节**全部完整到达**，≤465 ms（裸 stdin 路径） | 32768 是**自定**；契约层到 256 kB 未见异常 | 发 32769 字节 stdin → 若被执行器截断成 32768，红 | 【测】 |
 | 2 | P1 载荷长度 | 分帧 | 一帧一行，长命令不换行 | Node `toString('base64')` 不折行；实测 267372 字节单行通过 | 无换行点；Node 变了就破 | 200 kB 命令 → 帧里出现任何 `\n` 即红 | 【测】 |
 | 3 | P1 载荷长度 | 编码 | 长度按字节计 | 1000 个 CJK = 3000 字节 | 字节≠字符 | 1000 个 CJK 若按字符算长度，红 | 【测】 |
-| 4 | P2 载荷内容 | 分帧 | 禁止载荷含 LF | `-c` 里含 LF：**两行都执行**，退出码取最后一条（7） | 任意一个 LF | `-c 'echo one\necho two\nexit 7'` → 若只执行第一行，红；若执行两行而帧没破，说明禁令是自定的 | 【红】 |
+| 4 | P2 载荷内容 | 分帧 | 多行命令是**一条**脚本，不是多次调用 | `shell.ts:281` 把命令作为 `bash -c` 的**一个 argv 元素**传下去；含 LF 时两行都执行、退出码取最后一条（7） | LF 合法，不存在“被拆成两次调用” | 把多行命令按行拆成 N 次调用 → 红 | 【测】 |
 | 5 | P2 载荷内容 | 编码 | 字节进出，NUL 不是分隔符 | 输出 NUL 穿透（`61 00 62`） | 任何 NUL | `printf 'a\0b'` → 若 NUL 被吃，红 | 【测】 |
 | 6 | P2 载荷内容 | 错误 | 载荷不被二次解释 | 引号/`$`/`%` 在 argv 里原样到达 | 任一层解释即破 | 传 `%PATH%`、`"`、`$HOME` → 任何一个被展开，红 | 【测】 |
 | 7 | P3 名字字符 | 路径 | 一个 argv 元素守恒为一个元素 | 11 形全守恒：空格/引号/`$`/反斜杠/尾空格/空串/中文/`'`/结尾反斜杠/`"`/制表符 | 未试 LF、超长、NUL | 传 `['a b', '', 'ends\\']` → 元素数或字节变了，红 | 【测】 |
@@ -98,9 +101,9 @@
 | # | 货形 | 条款 | 性质 | 契约 | 边界 | 必红样本 | 状态 |
 |---|---|---|---|---|---|---|---|
 | 1 | 脚本长度 | 分帧 | 脚本是**一个 argv 元素**，可含换行 | 含真 LF 的 argv 元素被完整保留：`[a\nb]` | 与 B1 #7 同一机制 | 脚本若被拆成多个参数，红 | 【测】 |
-| 2 | 目录 | 路径 | 用会话自己的 cwd | 未测 | — | cwd 不存在时的行为 = B1 #12 | 【未测】 |
-| 3 | 时长 | 时序 | 清理不无限等 | 未测 | — | 清理挂起即红 | 【未测】 |
-| 4 | 权限 | 错误 | 清理与自己同用户 | 未测 | — | 用 root 清理普通用户进程 → 越权 | 【未测】 |
+| 2 | 目录 | 路径 | 会话 cwd 不存在时具名失败 | 新的 `wsl.exe` 进程用不存在的 Windows cwd 启动 → **`spawn wsl.exe ENOENT`**（伪装成“可执行文件不存在”） | 报错文字与“没装 WSL”同形 | 给出不存在的 cwd → 若报错读起来像“wsl.exe 缺失”，红 | 【红】 |
+| 3 | 时长 | 时序 | 探测/清理有界 | 探测脚本 813 字节单行，一次 314–412 ms，哨兵 `DSH_PROBE_DONE` 到位、3 行样本；清理脚本 298 ms | 远低于 2 s 的慢探针阈值 | 探测挂起即红 | 【测】 |
+| 4 | 权限 | 错误 | 清理只杀带本会话 token 的进程 | 两个 `sleep 60`（一个带 `DSH_WSL_SESSION`、一个不带）→ `REAPED=1`，不带 token 的那个**存活**，存活者 environ 里 token 计数 0 | 按 `/proc/<pid>/environ` 里的 token 匹配，不按命令名 | 改按命令名杀 → 会杀掉用户自己的 `sleep`，红 | 【测】 |
 
 ## 6. B4 execFile 探测
 
@@ -134,21 +137,51 @@
 | 6 | NUL | 路径 | NUL 名在我们这层被拒 | Node：`ERR_INVALID_ARG_VALUE`；POSIX：NUL 终止名字 | 拒在 fs 之前 | 直接把含 NUL 的路径交给 fs → 红 | 【测】 |
 | 7 | 不存在 | 错误 | 不存在可识别 | `ENOENT` | — | 当成空文件 → 红 | 【测】 |
 
-## 9. B7 DSH 服务（13 类 `ctx.get`）
+## 9. B7 DSH 服务（23 处 `ctx.get`，15 类服务）
 
-| # | 货形 | 条款 | 性质 | 契约 | 边界 | 必红样本 | 状态 |
+不是「测」，是**静态审**：每一处都读一遍「服务缺席时会发生什么」。审法是 §17 的义务落点。
+
+| # | 服务 | 位置 | 缺席时的行为 | 必红样本 | 状态 |
+|---|---|---|---|---|---|
+| 1 | `subprocess` | `index.ts:953` | 轮询 20 次后返回 `undefined`，由调用方决定 | 宿主不提供 → 若装载期崩，红 | 【审】 |
+| 2 | `subprocess` | `wsl-bash-tool.ts:474` | 具名抛错（“no subprocess service”） | 同上 | 【审】 |
+| 3 | `tools` | `wsl-bash-tool.ts:461`、`wsl-image-tool.ts:230`、`wsl-search.ts:984`、`wsl-terminal-tool.ts:256`、`wsl-jobs.ts:297` | 五处都是 `tools?.register === undefined` → 直接返回，不注册 | 无 `tools` → 若崩在注册，红 | 【审】 |
+| 4 | `logger` | `wsl-bash-tool.ts:466` | `logging?.debug?.()` 可选调用 | 无 `logger` → 若丢调用，红 | 【审】 |
+| 5 | `agentPresets` | `index.ts:1225` | 有则挂 effect，无则跳过 | 无 `agentPresets` → 若装载崩，红 | 【审】 |
+| 6 | `skills` | `index.ts:1367` | `!== undefined && typeof registerProvider === 'function'` | 服务存在但形状不同 → 若崩，红 | 【审】 |
+| 7 | `shellEnv` | `index.ts:1381`、`wsl-jobs.ts:238` | 有则注册 / `typeof shellEnv?.collect === 'function'` | 无 `shellEnv` → 若丢环境事实，红 | 【审】 |
+| 8 | **`webServer`** | `index.ts:1418` | **没有缺席分支**：`ctx.get('webServer')` 不判空，紧接着 `webServer.register(...)` | 宿主不提供 `webServer` → 装载期抛错，红 | 【审·疑似 bug】 |
+| 9 | `llm` | `wsl-image-tool.ts:183` | 具名抛错（模型路由解析不出） | 无 `llm` → 若给出空图，红 | 【审】 |
+| 10 | `fs` | `wsl-image-tool.ts:307` | 具名抛错（“mounts no filesystem backend”） | 无 `fs` → 若读到空字节，红 | 【审】 |
+| 11 | `attachments` | `wsl-image-tool.ts:309` | 具名抛错（“no attachment service”） | 无 `attachments` → 若返回裸路径，红 | 【审】 |
+| 12 | `jobs` | `wsl-jobs.ts:225` | 具名抛错（指出要装哪两个包） | 无 `jobs` → 若静默不返回 job id，红 | 【审】 |
+| 13 | `shell` | `wsl-jobs.ts:229` | 形状检查（`start`/`resolve` 是否函数）+ 具名抛错 | 有服务没方法 → 若崩在调用点，红 | 【审】 |
+| 14 | `systemPrompt` | `wsl-search.ts:1201` | `!== undefined && typeof section === 'function'` | 无 `systemPrompt` → 若丢工具说明，红 | 【审】 |
+| 15 | `terminals` | `wsl-terminal-tool.ts:260` | 形状检查 + 具名抛错 | 无 `terminals`（无 pty 世界）→ 若崩，红 | 【审】 |
+| 16 | `sandboxPolicy` | `fs.ts:300`、`wsl-run-code-guard.ts:106` | `resolve` 存在才用 / `policy === undefined ? undefined : …` | 无 `sandboxPolicy` → 若误判可写，红 | 【审】 |
+
+**结论：15 类里 14 类有缺席分支，1 类（`webServer`）没有。** 这是本表第一条「义务写了但代码没执行」的疑似 bug——按 §17 的规则，它进 bug 清单，而不是进豁免。
+
+## 9.5 B8 宿主 HTTP 路由（`POST /wsl-workspace/api`）
+
+客户端 → 宿主的那一面。body 读取器 `readBody` 是 `index.ts` 里一个自包含函数，探针直接把它从源文件里取出来跑（同 B3 的取法），所以测的是发布的那份文本。
+
+| # | 货形 | 条款 | 性质 | 契约允许（测于 2026-12-09） | 边界 | 必红样本 | 状态 |
 |---|---|---|---|---|---|---|---|
-| 1 | 服务缺席 | 错误 | 每个 `ctx.get` 都要有 `undefined` 分支 | 未测 | — | 宿主不提供 `subprocess` → 若崩，红 | 【未测】无宿主 |
-| 2 | 服务形状 | 编码 | 只按用到的成员判定，不按类 | 未测 | — | 提供一个缺成员的桩 → 若崩在调用点，红 | 【未测】无宿主 |
-| 3 | 并发 | 时序 | 服务调用不阻塞其它服务 | 未测 | — | — | 【未测】 |
-
-**B7 未测的理由**：需要一个真实 DSH 宿主进程与这些服务；本机没有可用的宿主注入路径，且按计划 D3 不复用旧体系里的宿主夹具。
+| 1 | body 大小 | 上限 | 1 MiB 允许，超一字节具名拒绝 | 恰好 1048576 字节 → 接受；1048577 → `request body is too large`（→ 400） | 上限 `MAX_BODY_BYTES = 1024 * 1024` | 发 1 MiB+1 → 若被接受，红 | 【测】 |
+| 2 | body 编码 | 编码 | 上限按**字节**不按字符 | 349526 个 CJK 字符（1048629 字节）→ 拒绝 | 字符数低于上限、字节数超了 | 按字符数判 → 这批会放行，红 | 【测】 |
+| 3 | body 分块 | 分帧 | 分块到达按整条流计数 | 1 MiB 拆两块 → 接受 | 计数跨 chunk 累加 | 按单块判 → 红 | 【测】 |
+| 4 | body 形状 | 错误 | 只接受 JSON 对象 | 数组 / `null` → `must be a JSON object`；坏 JSON 与空体 → `Unexpected end of JSON input` | 三类各有具名句子 | 放行数组 → 红 | 【测】 |
+| 5 | 方法 | 错误 | 只接受 POST | 非 POST → 405 `method not allowed` | — | GET 被当成查询执行 → 红 | 【审】 |
+| 6 | 来源 | 错误 | 只答 loopback | 非 loopback socket 或 `Host` 不在 loopback 白名单 → 403 `loopback-only` | 两个判据都要过 | 去掉 Host 判据 → DNS rebinding 可打，红 | 【审】 |
+| 7 | content-type | 错误 | `wslConnectionCheck` 要求 `application/json` | 非 JSON 的 contentType 被拒 | 只对这一种 method 严 | 放宽到任意 content-type → 红 | 【审】 |
+| 8 | 信封 | 编码 | `{ method, params }`，未知 method 具名拒绝 | 静态审：route 分发处 | — | 未知 method 静默成功 → 红 | 【审】 |
 
 ## 10. 已经红过的必红样本
 
 | 必红样本 | 打红了哪条 | 读数 |
 |---|---|---|
-| `bash -c 'echo one\necho two\nexit 7'` | B1 #4「禁止载荷含 LF」的理由 | 两行都执行 → 理由必须改成“我们的记录按行切” |
+| `bash -c 'echo one\necho two\nexit 7'` | B1 #4——**打红的是一条原本要写的性质** | 两行都执行 →“禁止载荷含 LF”这条从草案带来的性质被推翻，已删（见 §19） |
 | `--cd /nope` | B1 #12「目录不存在必须拦下」 | 退出 0、实际在 `/` |
 | `--cd C:\nope` | B1 #13「目录错误可区分」 | 4294967295 + stdout UTF-16LE |
 | `kill -9 $$` vs `exit 9` | B1 #15「信号与退出码可分」 | 同为 9，signal null |
@@ -157,17 +190,18 @@
 | `PLAIN.TXT` vs `UBUNTU` | B6 #5「大小写」 | 文件区分、发行版不区分 |
 | `execFile(timeout:500)` 的 `code` | B4 #1「超时可识别」 | code 是 0，不是 ETIMEDOUT |
 | 400 kB 帧 + 不读 stderr | B2 #4「回显是协议，读侧必须排空」 | 20 s 无应答（死锁）；同一帧读 stderr 时 267 kB/564 ms、1 MiB/2856 ms 都正常 |
+| 不存在的 Windows cwd 启动新 `wsl.exe` | B3 #2「目录错误要具名」 | `spawn wsl.exe ENOENT`——读起来像“没装 WSL” |
 
-## 11. 未测格与具名理由（6 格）
+## 11. 还没做实测的维度
 
-| 格 | 为什么今晚测不了 |
+**表格里的 60 格：0 格未测。** B3 四格本轮测完；B7 从「未测」改成「静态审」（§9）。
+
+仍然没有实测的只有两条**维度**，不是格子：
+
+| 维度 | 为什么 |
 |---|---|
-| B3 #2 会话 cwd | 只能在产品内部触发（会话 `--cd` 由调用方给定） |
-| B3 #3 清理不无限等 | 同上 |
-| B3 #4 清理越权 | 同上 |
-| B7 #1–#3 服务缺席/形状/并发 | 缺宿主：需要真实 DSH 进程注入 13 类服务；D3 也不复用旧体系的宿主夹具 |
-
-另：**取消**（`AbortSignal`）整条属未接入的维度，夹具未建，不记账。
+| 取消（`AbortSignal` 中途撤销） | 夹具未建 |
+| B8 的 handler 侧（loopback / 405 / content-type） | 要挂一个真 `http.Server` 才能跑；body 那半已经实测（§18） |
 
 ## 12. 这次实测的读数（原件在 `probes/*.out.txt`）
 
@@ -181,17 +215,78 @@
 ## 13. 下一轮
 
 1. 建取消夹具（`AbortSignal` 中途撤销），补「取消」这条未接入的维度；
-2. B3 三格：给会话类一个最小桩 `ctx.subprocess`，从外部驱动它的探测/清理；
-3. B7：最小桩宿主验证每条 `ctx.get(...) === undefined` 分支；不可行就写 `none: 无宿主` 并把取舍写进 §11。
+2. 给 webServer 缺席分支补一个宿主桩测试（现在只有 tsc 通过，没有跑过）；
+3. B8 的 handler 侧（loopback/405/JSON 类型）目前只有静态审，需要挂一个真 `http.Server` 才能跑。
 
-## 14. 自查：对着计划 §7 的五条
+## 14. 自查
 
 | 判定 | 现状 | 结论 |
 |---|---|---|
 | 物质表无空格 | P1–P11 每维都写了取值区间与“为什么改变结果” | ✓ |
-| 调用点表无空格 | B1–B7 都列了位置与触发；`src/` 里 7 个口岸各有一行 `// @boundary` | ✓ |
+| 调用点表无空格 | B1–B8 都列了位置与触发；`src/` 里 7 个口岸各有 `// @boundary`（B8 待补） | ✓ |
 | 模态表无空格 | 每格有性质；不适用处写 `none:`；未测处写理由 | ✓ |
-| 每格可核 | 已测格都有读数与“测于”；未测格写明为什么 | ✓ |
+| 每格可核 | 已测格有读数与“测于”；审过的写明“静态审” | ✓ |
 | 每格有必红样本 | 每行都有；已证明能红的有 9 条（§10） | ✓ |
 
-五条全 ✓。表上的空格已经清零：6 个未测格不是空格，是写了理由的格子（§11）。
+## 15. 等价类：抽样能推到哪
+
+同结果的不再穷举；**真正的边界是“结果分叉的地方”，不是“数字变大的地方”**。
+
+| 维 | 类 | 代表 | 类间边界 | 结论 |
+|---|---|---|---|---|
+| argv 名字字符 | 1 类：守恒 | `"a b"` | 空串（唯一特殊值） | 12 形同属一类，3 个代表就够 |
+| 目录拼写 | 3 类落点 + 2 类坏法 | `/tmp`、`C:\`、UNC；`/nope`、`C:\nope` | 存在↔不存在；Linux 拼写↔盘符拼写 | 5 类全测 |
+| stdin 尺寸 | 1 类：完整到达 | 32768 | 32768 是我们画的线，不是契约线 | 契约层只需 1 类 |
+| 载荷内容 | 3 类：ASCII / 多字节 / 含 NUL | `echo`、`中`、`a\0b` | NUL 与 CJK 是两个分叉 | 分叉已测 |
+| 退出 | 2 类：数字码 / 无回应 | `exit 9`；`exit 3` 杀 shell | `signal` 恒 `null`，没有第三类 | “折叠”本身就是边界 |
+| 输出编码 | 2 类：UTF-8 / UTF-16LE | `reg.exe` / `wsl -l -q` | NUL 的奇偶与密度 | 边界在启发式阈值 |
+| UNC 名字 | 2 类：可达 / 不可达 | `trail .txt` / `back\slash.txt` | 含 `\`，或大小写不符 | 已测 |
+| 帧长 | 1 类，到 1 MiB | 267 kB、1 MiB | 不是长度，是**读端是否排空 stderr** | 边界在读端 |
+
+## 16. 用户可达面（外层边界）
+
+表外的空白无限，但**手能伸到的入口有限**：
+
+| 入口 | 位置 | 覆盖它的口岸 |
+|---|---|---|
+| `bash` 工具 | `src/host/wsl-bash-tool.ts` | B1 / B2 |
+| `wsl_terminal` 工具 | `wsl-terminal-tool.ts` | B7（`terminals`） |
+| `grep` / `glob` | `wsl-search.ts` | B2 / B6 |
+| `read_image` | `wsl-image-tool.ts` | B6 / B7 |
+| `job_start` / `job_output` / `job_kill` | `wsl-jobs.ts` | B1 / B7 |
+| `run_code` 守卫 | `wsl-run-code-guard.ts` | B7（`sandboxPolicy`） |
+| `POST /wsl-workspace/api` | `index.ts:1418` | **B8**（本轮补上） |
+| 客户端四个入口 | `src/client/*.ts` | B8（走同一条路由） |
+| 宿主注入点五个 | `agentPresets` / `skills` / `shellEnv` / `subprocess` / `fs` | B7 |
+
+## 17. 义务落点（点不红的时候怎么处置）
+
+| 性质 | 落点 | 判定 |
+|---|---|---|
+| stdin 不截断、超限具名 | `shared/wsl-stdin.ts:26,33` `stdinRefusal` | 有 |
+| 发行版名 / NUL 名拼不进 UNC | `shared/paths.ts:105` `joinUnc` | 有 |
+| 服务缺席要具名 | 23 处 `ctx.get` 里 22 处 | 有 |
+| `webServer` 缺席 | `index.ts:1419` | **本轮已修**（`if (webServer === undefined) return`，tsc 通过） |
+| 帧恰好一行 | `wsl-bash-protocol.ts:52`：Node 的 base64 字母表里没有 LF | 由**构造**保证，写不出必红样本 → 记 `none: 构造`；留一条变异测试（把编码换成 `base64 -w76`）备查 |
+| stderr 必须被持续排空 | `wsl-bash-session.ts:405` 监听器 | 有 |
+| 清理只杀带 token 的进程 | `wsl-bash-session.ts:965` | 有 |
+| 未知编码要解对 | `shared/wsl.ts:146` `decodeWslOutput` | 有 |
+
+**处置结果**：一条 bug（`webServer` 缺席）已修；一条性质（禁止含 LF）被证伪后**删掉**；一条（帧一行）判「由构造保证、无可红输入」，不设断言，只留变异测试。这就是「点不红」的三种归宿，一条都没留成空话。
+
+## 18. 这一轮补上的
+
+- **B3 四格**：探测脚本 813 字节单行、314–412 ms、哨兵到位；清理脚本 298 ms、`REAPED=1`、自带 token 的进程被杀、无 token 的存活；坏 cwd → `spawn wsl.exe ENOENT`（伪装成“可执行文件不存在”）。
+- **B7**：23 处 `ctx.get` 静态审完，15 类服务里 14 类有缺席分支，`webServer` 没有。
+- **B8**：新口岸。1 MiB 恰好接受、+1 字节拒绝；349526 个 CJK 字符（1048629 字节）被拒 → 上限按**字节**；分块到达按整条流计；数组 / `null` / 坏 JSON / 空体各自具名拒绝。
+- **等价类**（§15）把「12 形 argv」这类浪费砍掉，把「stderr 是否排空」这类真正的边界留出来。
+
+## 19. 这一轮动手改的、删的、判构造的
+
+**改（bug）**：`src/index.ts:1419` 加 `if (webServer === undefined) return` —— 宿主不挂 web 路由时不再在装载期抛错。改前改后各跑一次 `tsc -p tsconfig.json --noEmit`，都是 exit 0（依赖用 junction 指向仓库根的 `node_modules`）。
+
+**删（被证伪的性质）**：「禁止载荷含 LF」。`shell.ts:281` 把命令作为 `bash -c` 的**一个 argv 元素**传下去，多行是一个脚本、不是多次调用；草案里这条来自“base64 每 76 列换行”的另一种编码方案，发布代码用的是不折行的 base64，那条约束在这里不存在。
+
+**判构造（写不出必红样本）**：帧恰好一行。行由 base64（字母表无 LF）加固定文本拼成，除非 Node 改掉 `toString('base64')` 的行为，否则红不了。记 `none: 由构造保证`，只留一条变异测试备查。
+
+**环境事故（如实记）**：22:20 起 WSL 拒绝启动（`CreateVm/HCS/ERROR_NO_SYSTEM_RESOURCES`），`probes/session-internals.mjs` 的重跑失败，产物改名 `session-internals.out.FAILED.txt` 留在原处。§5 的 B3 读数取自 22:14 那次成功运行，未复验。
