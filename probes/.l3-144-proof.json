@@ -1,0 +1,19 @@
+{
+  "at": "2026-12-10T08:40:45.660Z",
+  "port": "3586",
+  "appliedAt": "2026-12-10T08:33:29.991Z",
+  "worktreeVersion": "0.7.13",
+  "deployedVersion": "0.7.13",
+  "describeMatchesWorktree": true,
+  "verdictLine": "dsh-wsl-workspace: host unidentified host; WSL variants drop their copied delegation row (upstream gate absent, see #60)",
+  "namedHost": false,
+  "kept": false,
+  "delegationRows": {
+    "wsl-standard": 0,
+    "wsl-ptc": 0,
+    "wsl-minimal": 0,
+    "wsl-cordis": 0
+  },
+  "allThree": false,
+  "ok": false
+}

@@ -30,9 +30,33 @@
  * @module dsh-wsl-workspace/host/host-version
  */
 
-import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+/**
+ * Electron's patched `node:fs` treats `app.asar` as a virtual **directory**: `statSync(archive).isFile()`
+ * is false and `openSync(archive)` answers `ENOENT`. The archive is still a real file on disk, and
+ * Electron ships `original-fs` for exactly this. Plain node has no `original-fs`, so it keeps using
+ * `node:fs` (and the split is invisible there).
+ *
+ * This is the second half of #144's production failure: the argv fix found the archive, but every
+ * read still failed the `isFile()` gate, so the host stayed "unidentified" even after a restart.
+ * @returns the fs face that can open the archive itself.
+ */
+function archiveFs() {
+  try {
+    const require = createRequire(import.meta.url)
+    // A variable specifier keeps the bundler from trying to resolve an Electron-only module.
+    const name = ['original', 'fs'].join('-')
+    const original = require(name) as typeof import('node:fs')
+    if (typeof original.openSync === 'function') return original
+  } catch {
+    // Not Electron (or an Electron without original-fs): the plain face is correct here.
+  }
+  return { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, statSync }
+}
 
 /** The package whose manifest names the host family's release. */
 const FAMILY_PACKAGE = '@deepseek-ai/dsh-tools'
@@ -63,17 +87,21 @@ function align4(value: number): number {
  * @returns the member's text, or `undefined` when it is absent, unpacked, or unreadable.
  */
 export function readArchiveMember(archive: string, member: string): string | undefined {
+  const fs = archiveFs()
   let fd: number | undefined
   try {
-    if (!existsSync(archive) || !statSync(archive).isFile()) return undefined
-    fd = openSync(archive, 'r')
+    if (!fs.existsSync(archive)) return undefined
+    // Do not require `isFile()`: Electron reports the archive as a directory. `openSync` is the
+    // real test, and `fstatSync` gives the size without going through the virtual directory view.
+    fd = fs.openSync(archive, 'r')
+    const archiveSize = fs.fstatSync(fd).size
     const head = Buffer.alloc(PICKLE_HEADER_BYTES)
-    if (readSync(fd, head, 0, PICKLE_HEADER_BYTES, 0) < PICKLE_HEADER_BYTES) return undefined
+    if (fs.readSync(fd, head, 0, PICKLE_HEADER_BYTES, 0) < PICKLE_HEADER_BYTES) return undefined
     const directorySize = head.readUInt32LE(12)
     // A directory larger than the archive itself is a malformed header, not a big archive.
-    if (directorySize === 0 || directorySize > statSync(archive).size) return undefined
+    if (directorySize === 0 || directorySize > archiveSize) return undefined
     const directoryText = Buffer.alloc(directorySize)
-    if (readSync(fd, directoryText, 0, directorySize, PICKLE_HEADER_BYTES) < directorySize) return undefined
+    if (fs.readSync(fd, directoryText, 0, directorySize, PICKLE_HEADER_BYTES) < directorySize) return undefined
     const directory = JSON.parse(directoryText.toString('utf8')) as { files?: Record<string, unknown> }
     let node: unknown = directory
     for (const part of member.split('/')) {
@@ -88,15 +116,14 @@ export function readArchiveMember(archive: string, member: string): string | und
     const offset = Number(entry.offset)
     if (!Number.isSafeInteger(size) || !Number.isSafeInteger(offset) || size <= 0 || offset < 0) return undefined
     const start = align4(PICKLE_HEADER_BYTES + directorySize) + offset
-    const fileSize = statSync(archive).size
-    if (!Number.isSafeInteger(start) || start < 0 || start > fileSize || size > fileSize - start) return undefined
+    if (!Number.isSafeInteger(start) || start < 0 || start > archiveSize || size > archiveSize - start) return undefined
     const bytes = Buffer.alloc(size)
-    if (readSync(fd, bytes, 0, size, start) < size) return undefined
+    if (fs.readSync(fd, bytes, 0, size, start) < size) return undefined
     return bytes.toString('utf8')
   } catch {
     return undefined
   } finally {
-    if (fd !== undefined) closeSync(fd)
+    if (fd !== undefined) fs.closeSync(fd)
   }
 }
 
