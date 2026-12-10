@@ -20,6 +20,15 @@ const say = (id, fields) => console.log(JSON.stringify({ id, ...fields }))
 
 const { WslShellExecutor } = await import('../src/shell.ts')
 
+// The host calls these four methods by name (`ctx.shell.execute(spec)` on 0.2.x). A rename is
+// invisible to every behaviour probe that drives `run()` directly, so assert the seam shape.
+say('shell-seam-shape', {
+  execute: typeof WslShellExecutor.prototype.execute,
+  resolve: typeof WslShellExecutor.prototype.resolve,
+  run: typeof WslShellExecutor.prototype.run,
+  start: typeof WslShellExecutor.prototype.start,
+})
+
 function makeExecutor(overrides) {
   const ctx = new Context()
   // The subprocess service is a marker: if a spawn is reached, this throws and the reading says so.

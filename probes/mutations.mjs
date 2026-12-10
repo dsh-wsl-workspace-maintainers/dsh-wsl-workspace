@@ -71,7 +71,7 @@ export const MUTATIONS = [
     file: 'src/shell.ts',
     find: '  async execute(spec: ShellExecSpec): Promise<ShellExecution> {',
     replace: '  async executeRenamed(spec: ShellExecSpec): Promise<ShellExecution> {',
-    probe: 'L3-tools',
+    probe: 'integration',
     note: 'the host seam the 0.2.x tool dispatch calls disappears',
   },
   {

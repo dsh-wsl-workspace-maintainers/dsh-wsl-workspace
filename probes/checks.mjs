@@ -67,6 +67,7 @@ export const CHECKS = {
   ],
 
   'integration.mjs': [
+    { id: 'shell-seam-shape', expect: { execute: 'function', resolve: 'function', run: 'function', start: 'function' } },
     { id: 'guard-missing', expect: { outcome: 'refused' } },
     { id: 'guard-existing', expect: { outcome: 'spawn reached' } },
     { id: 'guard-login-shell-skipped', expect: { outcome: 'spawn reached' } },
