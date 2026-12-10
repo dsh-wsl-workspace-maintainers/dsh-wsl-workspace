@@ -683,7 +683,7 @@ dsh-wsl-workspace: host unidentified host; WSL variants drop their copied delega
 | FOUND | skills-linked-project-ignored | `skills-surface.linked-project-*` | 直接 |
 | FOUND | backslash-name-readdressed | `unc-names.read`（one-backslash ENOENT） | 直接 |
 
-**28/29 有锁，1 条（#40）明确无锁**；#95 是部分（版本面），不冒充全锁。
+**29/29 都有锁**：#40 在本轮补上（`relay-surface` 的纯函数锁），#95 从“只锁版本”扩到“版本 + `lib/` 内容”。#95 仍不比对整份产物的每个字节（那是 `verify-artifact-identity` 的重建职责）。
 
 ## 34. 变异测试台：每条新锁都真的咬人
 
@@ -716,7 +716,7 @@ dsh-wsl-workspace: host unidentified host; WSL variants drop their copied delega
 
 ## 35. 剩余风险
 
-1. **#40 无锁**（理由见 §33.3）；**#95 只锁版本**，不锁 `lib/` 与 `src/` 内容。
+1. **#40 / #95 已在本轮补锁**（§37）：#40 是纯函数锁，#95 是“版本 + 5 个源码常量在 `lib/` 里逐字比对”；仍不比对产物的每一个字节（重建比对是 `verify-artifact-identity` 的职责）。
 2. **P11 产品 pty** 仍未在探针里构造：`none: 缺宿主 terminals/node-pty/owner`；只有 `wrapForTty` 层与 §27.1 真会话。
 3. **真机客户端点击**：已补按需的 `probes/browser-smoke.mjs`（真 Chromium + CDP，见 §37），它不是 `run-all` 的一格，因为要一个带 token 的 `dsh web` 实例。
 4. **#144 已真机验证，但只验过 0.2.2-rc.5 这一台**：重启后的日志、四变体 `delegationRows`、`describe.version` 都对上了（§32.3）。别的宿主版本仍走同一个纯函数谓词，版本窗口有锁，但“另一台 Desktop 也能读到 asar”没有第二台机器可验。
