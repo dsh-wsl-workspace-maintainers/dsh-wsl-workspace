@@ -183,6 +183,51 @@ const wsl = args => runWsl(['-e', 'bash', '-c', ...args])
   })
 }
 
+// ---- 4b. dispose × detached child: a `setsid` command outlives the shell, so dispose must reap it.
+{
+  const { WslBashSession } = await import('../src/host/wsl-bash-session.ts')
+  const token = 'probe-3way-dispose'
+  const host = {
+    subprocess: {
+      spawn({ argv, cwd, env, stdio }) {
+        const modeOf = entry => (typeof entry === 'object' && entry !== null ? 'pipe' : (entry ?? 'ignore'))
+        const modes = [modeOf(stdio?.stdin), modeOf(stdio?.stdout), modeOf(stdio?.stderr)]
+        const child = spawn(argv[0], argv.slice(1), { cwd, env, windowsHide: true, stdio: modes })
+        return {
+          stdin: modes[0] === 'pipe' ? { write: text => child.stdin.write(text), end: () => child.stdin.end() } : undefined,
+          stdout: modes[1] === 'pipe' ? child.stdout : undefined,
+          stderr: modes[2] === 'pipe' ? child.stderr : undefined,
+          done: new Promise(resolve => child.on('close', (exitCode, signal) => resolve({ exitCode, signal }))),
+          terminate: () => { try { child.kill('SIGKILL') } catch { /* gone */ } },
+          kill: () => { try { child.kill('SIGKILL') } catch { /* gone */ } },
+        }
+      },
+    },
+  }
+  const spec = {
+    argv: ['wsl.exe', '-d', DISTRO, '-e', 'bash', '--norc', '-i'],
+    cwd: process.env.SystemRoot ?? process.cwd(),
+    env: { ...process.env, DSH_WSL_SESSION: token, WSLENV: 'DSH_WSL_SESSION' },
+    graceMs: 2_000,
+    bootTimeoutMs: 30_000,
+    maxOutputBytes: 64_000,
+    sessionToken: token,
+    reaperArgv: ['wsl.exe', '-d', DISTRO, '-e', 'bash', '-c'],
+    witnessArgv: [],
+  }
+  const session = new WslBashSession(host, spec)
+  await session.start()
+  const spawned = await session.run("setsid bash -c 'sleep 20 # dsh3w-dispose-token' >/dev/null 2>&1 & echo spawned", 15_000)
+  await session.dispose()
+  await sleep(800)
+  const survivors = (await wsl(["pgrep -f '[d]sh3w-dispose-token' | wc -l"])).out.toString().trim()
+  say('dispose-detached-child', {
+    spawned: String(spawned.stdout ?? '').trim() === 'spawned',
+    survivors,
+    cleaned: survivors === '0',
+  })
+}
+
 // ---- 5. path × env × child lookup: cwd in the distro, one named env var, empty PATH.
 {
   // Keep the Windows PATH so `spawn('wsl.exe')` can resolve; clear PATH *inside* the distribution.

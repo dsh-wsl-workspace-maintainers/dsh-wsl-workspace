@@ -237,6 +237,7 @@ export const CHECKS = {
     { id: 'stdin-encoding-chunk', expect: { code: 0, bytes: '11', expectedBytes: 11, nulPresent: true, complete: true } },
     { id: 'concurrency-permission-cleanup', expect: { rootCode: 0, rootOut: 'secret', userCode: 1, userDenied: true, noNewStaged: true } },
     { id: 'pty-stdin-cancel', expect: { cancelled: true, survivors: '0', cleaned: true } },
+    { id: 'dispose-detached-child', expect: { spawned: true, survivors: '0', cleaned: true } },
     { id: 'path-env-child', expect: { code: 0, envVisible: true, cwd: true, lookupEmpty: true } },
     { id: 'encoding-output-chunk', expect: { stdout: '中好', matches: true, status: 0 } },
   ],
