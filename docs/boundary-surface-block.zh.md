@@ -729,10 +729,10 @@ dsh-wsl-workspace: host unidentified host; WSL variants drop their copied delega
 | 指标 | 本轮之前 | 现在 |
 |---|---|---|
 | 探针运行 | 19 | **30** |
-| 断言 | 114 | **221** |
-| 全跑 | ~50 s | **170 s**（30/30 绿） |
+| 断言 | 114 | **222** |
+| 全跑 | ~50 s | **166 s**（30/30 绿） |
 | 前置 `P-` | 4 | **6**（+`P-ARGV-LIMIT`、`P-DECODE-NOBOM`） |
-| 变异测试 | 3 条手测 | **22 条自动**（`node probes/mutate.mjs`，135 s，22/22 CAUGHT） |
+| 变异测试 | 3 条手测 | **23 条自动**（`node probes/mutate.mjs`，96 s，23/23 CAUGHT） |
 | CI | — | `npm run test:probes:pure`（9 个无需 WSL/宿主的探针） |
 | `none` 格 | 2 | **2**（B1 stdin 没有失败侧；P11 产品 pty 缺宿主服务） |
 
@@ -871,3 +871,7 @@ npm run test:probes:pure      # node probes/run-all.mjs --pure
 **这一轮的一个“未采纳”**：曾给 `dispose()` 加 `await this.reapDetached()`，想清掉 pty 的 `script` 残留。变异测试删掉这行后，锁**仍然绿**——说明在这个路径上 `kill()` 已经带走了 `script`；`WSLENV` 里没有 `DSH_WSL_SESSION` 时的残留是探针没按生产 env 桥接造成的假象。**改动已回滚**，只保留 3-way 读数；不把“没被变异咬住”的代码留在产品里。
 
 **CI 收窄**：`test:probes:pure` 从 9 个收窄到 **4 个**（install/relay/skills/client）。chain2/4/5/8/10 虽然逻辑是桩驱动，但 import 了 `@deepseek-ai/cordis`，裸 `npm ci` 的 CI profile 不装这个宿主包；把它们放进 CI 会在 runner 上以模块解析失败告红，属于假红。4 个纯探针本地 **4/4 绿、约 4 s**。
+
+## 41. 更新记录 → 测试体系的检测矩阵
+
+见 [changelog-detection.zh.md](changelog-detection.zh.md)：从 CHANGELOG 取有 issue 编号的修复，逐条映射到锁；新种了 #51 的接缝（已 CAUGHT）、#35 与 #86 的最小还原（**MISSED**，两条真缺口）。同时修掉一处 review 发现：`looksUtf16Le` 用 4 KiB 采样长度判断奇偶，>4096 的奇数长度 buffer 会漏过守卫；已改为 `buffer.length % 2` 并加 4097 字节回归。
