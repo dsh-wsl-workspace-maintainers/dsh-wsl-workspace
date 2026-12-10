@@ -18,7 +18,8 @@ const say = (id, fields) => console.log(JSON.stringify({ id, ...fields }))
 const manifest = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
 
 // 1. The published `files` list must carry everything a profile runs, and nothing it cannot load.
-const required = ['lib/index.js', 'lib/client.js', 'cordis.patch.yml']
+// #83/#95 class: a release that drops one lib entry (the image tool, the shell) still "has lib/".
+const required = ['lib/index.js', 'lib/client.js', 'lib/wsl-image-tool.js', 'lib/shell.js', 'cordis.patch.yml']
 const files = Array.isArray(manifest.files) ? manifest.files : []
 // `files` may name a directory (`lib`) instead of each member; that covers every path under it.
 const covered = entry => files.some(item => entry === item || entry.startsWith(`${item}/`))

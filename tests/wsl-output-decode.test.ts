@@ -43,6 +43,14 @@ test('a UTF-8 capture with one embedded NUL is not mistaken for UTF-16LE', () =>
   assert.equal(decodeWslOutput(buffer), 'a\0b')
 })
 
+test('a long odd-length UTF-16LE-shaped capture is not silently truncated', () => {
+  // 4096 bytes of ASCII UTF-16LE plus one stray byte: the sampled prefix is even, the buffer is not.
+  // The guard must use the buffer length, not the 4 KiB sample, or the last byte is dropped.
+  const buffer = Buffer.concat([Buffer.from('a'.repeat(2048), 'utf16le'), Buffer.from([0x41])])
+  assert.equal(buffer.length, 4097)
+  assert.notEqual(decodeWslOutput(buffer), 'a'.repeat(2048))
+})
+
 test('an empty capture decodes to an empty string and never throws', () => {
   assert.equal(decodeWslOutput(Buffer.alloc(0)), '')
 })

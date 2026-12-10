@@ -114,7 +114,7 @@ function looksUtf16Le(buffer: Buffer): boolean {
   // one NUL at an odd offset) used to pass the parity/density guard and come back as `"a"`.
   // Prefer UTF-8 for the odd-length shape; a genuinely truncated UTF-16LE answer is lossy either
   // way, and this is the shape a UTF-8 stream with one embedded NUL actually has.
-  if (sample < 2 || sample % 2 !== 0) return false
+  if (buffer.length < 2 || buffer.length % 2 !== 0) return false
   let even = 0
   let odd = 0
   for (let index = 0; index < sample; index += 1) {
