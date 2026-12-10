@@ -15,6 +15,7 @@
  */
 
 import { Context } from '@deepseek-ai/cordis'
+import { statSync } from 'node:fs'
 import z from '@deepseek-ai/schemastery'
 import { ShellExecutor } from '@deepseek-ai/dsh-shell'
 import type {
@@ -150,6 +151,40 @@ interface WslPlan {
 }
 
 /**
+ * Refuse a Linux working directory that is definitely not there.
+ *
+ * `wsl.exe --cd <missing>` does not fail: measured 2026-12-09 on WSL 3.0.5.0, it writes
+ * `WSL (…- Relay) ERROR: CreateProcessCommon: chdir(/nope) failed 2` to stderr and then runs the
+ * command in `/` with exit code 0. A command that meant "inside the workspace" would run at the
+ * root of the distribution instead. The check is deliberately one-sided: only a definite "no such
+ * file" refuses. A share that is not answering, or a permission the host cannot see past, lets the
+ * call proceed — turning an unreadable share into "your workspace does not exist" would break every
+ * command on a host whose 9P is slow, which is a worse failure than the one being prevented.
+ *
+ * Cost: one `stat` on the UNC share, and only on the non-login-shell path (a login shell already
+ * carries an explicit `cd … &&` that fails loudly).
+ * @param distro - the distribution the command will run in.
+ * @param linuxCwd - the absolute Linux working directory.
+ */
+function assertLinuxCwdExists(distro: string, linuxCwd: string): void {
+  let unc: string
+  try {
+    unc = joinUnc(distro, linuxCwd)
+  } catch {
+    // A path that cannot be spelled as UNC is not this check's business: the spawn will say so.
+    return
+  }
+  try {
+    statSync(unc)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return
+    throw new Error(
+      `wsl-shell: the working directory "${linuxCwd}" does not exist in "${distro}", and \`wsl.exe --cd\` would silently have run the command in / instead. Nothing was run.`,
+    )
+  }
+}
+
+/**
  * WSL bash executor over the LOCAL subprocess service: `wsl.exe` is a Windows
  * executable, so the Windows-side spawn, bounded output, spill files, and
  * process-group termination are the local subprocess seam's mechanics; this
@@ -273,8 +308,14 @@ export class WslShellExecutor extends ShellExecutor {
     // a zsh user default: `wsl.exe --cd <dir> -e bash -lc 'pwd'` prints the
     // home directory, while `-c` honors `--cd`). The model-facing cwd must
     // be the resolved workdir in both modes, so prefix an explicit `cd`
-    // when the login shell runs. `cd` into a deleted directory fails the
-    // command exactly like `--cd` would; the failure text is unchanged.
+    // when the login shell runs.
+    //
+    // Correction (measured 2026-12-09, WSL 3.0.5.0): `--cd` into a missing
+    // directory does NOT fail — it reports a relay error on stderr and runs the
+    // command in `/` with exit code 0. So the `cd` prefix above is the only
+    // thing that makes a missing directory loud, and it exists only on the
+    // login-shell path. The bare `-c` path gets an explicit check instead.
+    if (!this.config.loginShell) assertLinuxCwdExists(distro, linuxCwd)
     const command = this.config.loginShell
       ? `cd '${linuxCwd.replace(/'/g, `'\\''`)}' && ${spec.command}`
       : spec.command
@@ -366,6 +407,12 @@ export class WslShellExecutor extends ShellExecutor {
       argv: plan.argv,
       cwd: plan.windowsCwd,
       stdio: {
+        // No byte ceiling here, by decision (2026-12-10): this executor hands `stdin` to the
+        // subprocess service as a plain pipe and measures 320–370 ms for 256 kB unread and for
+        // 256 kB read (docs/boundary-surface-block.zh.md §3 row 10). The 32768-byte ceiling in
+        // `wsl-bash-tool.ts` exists because *that* path carries stdin inside one frame line, and
+        // its cost is the frame's. Applying the frame's ceiling here would refuse input this path
+        // delivers comfortably; the caller of this executor is responsible for its own size.
         stdin: spec.stdin !== undefined ? { data: spec.stdin } : 'ignore',
         stdout: collect(stdoutMaxBytes),
         stderr: collect(this.config.maxOutputBytes),

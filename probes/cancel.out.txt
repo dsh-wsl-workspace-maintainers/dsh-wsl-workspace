@@ -2,4 +2,6 @@
 {"id":"deadline-caller-abort","when":"already","reason":"user cancelled","classifiedAsTimeout":false}
 {"id":"deadline-pre-aborted","immediate":true,"ms":0,"classifiedAsTimeout":false}
 {"id":"deadline-both","firedFirst":{"aborted":true,"reason":"TimeoutReason"},"reason":"TimeoutReason","msg":"WSL_BASH_TIMEOUT after 100ms","timedOut":true,"abortedFlagWouldBe":false,"note":"timeout fired first, so a later caller abort is invisible in the two flags"}
-{"id":"wsl","skipped":true,"reason":"wsl.exe cannot start on this machine right now"}
+{"id":"deadline-both-no-read","timedOut":false,"reason":"Error","msg":"late cancel, no prior read"}
+{"id":"cancel-in-flight","exit":{"c":null,"s":"SIGKILL"},"keptStdout":"before","survivors":"0"}
+{"id":"cancel-before-spawn","alreadyAborted":true,"note":"the seam must not spawn; a spawn here is the red sample"}

@@ -1,0 +1,4 @@
+{"id":"probe-script-shape","bytes":812,"hasNewline":false}
+{"id":"probe-pass","code":0,"ms":365,"sentinel":true,"rows":3,"comms":["bash","sleep"],"errorBytes":0}
+{"id":"spawn-bad-cwd","code":null,"error":"spawn wsl.exe ENOENT","ms":4}
+{"id":"reaper","before":"2","after":"1","reported":"REAPED=1","ms":354,"survivorsCarryToken":"0"}

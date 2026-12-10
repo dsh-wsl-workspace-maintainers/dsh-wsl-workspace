@@ -56,7 +56,7 @@
 
 | # | 货形 | 条款 | 性质 | 契约允许（测于） | 边界 | 必红样本 | 状态 |
 |---|---|---|---|---|---|---|---|
-| 1 | P1 载荷长度 | 上限 | 超限具名拒绝，绝不截断 | 32768/32769/65536/262144 字节**全部完整到达**，≤465 ms（裸 stdin 路径） | 32768 是**自定**；契约层到 256 kB 未见异常 | 发 32769 字节 stdin → 若被执行器截断成 32768，红 | 【测】 |
+| 1 | P1 载荷长度 | 上限 | 一次性 exec **不设上限**，大小由调用方负责 | 32768/32769/65536/262144 字节全部完整到达，≤465 ms；未读也一样（320–394 ms） | 32768 是 `bash` 工具那条路（帧内 stdin）的**自定**值，不适用于这里 | 给这条路径加 32768 上限 → 会拒掉它本来能送的输入，红 | 【测】 |
 | 2 | P1 载荷长度 | 分帧 | 一帧一行，长命令不换行 | Node `toString('base64')` 不折行；实测 267372 字节单行通过 | 无换行点；Node 变了就破 | 200 kB 命令 → 帧里出现任何 `\n` 即红 | 【测】 |
 | 3 | P1 载荷长度 | 编码 | 长度按字节计 | 1000 个 CJK = 3000 字节 | 字节≠字符 | 1000 个 CJK 若按字符算长度，红 | 【测】 |
 | 4 | P2 载荷内容 | 分帧 | 多行命令是**一条**脚本，不是多次调用 | `shell.ts:281` 把命令作为 `bash -c` 的**一个 argv 元素**传下去；含 LF 时两行都执行、退出码取最后一条（7） | LF 合法，不存在“被拆成两次调用” | 把多行命令按行拆成 N 次调用 → 红 | 【测】 |
@@ -172,10 +172,10 @@
 | 2 | body 编码 | 编码 | 上限按**字节**不按字符 | 349526 个 CJK 字符（1048629 字节）→ 拒绝 | 字符数低于上限、字节数超了 | 按字符数判 → 这批会放行，红 | 【测】 |
 | 3 | body 分块 | 分帧 | 分块到达按整条流计数 | 1 MiB 拆两块 → 接受 | 计数跨 chunk 累加 | 按单块判 → 红 | 【测】 |
 | 4 | body 形状 | 错误 | 只接受 JSON 对象 | 数组 / `null` → `must be a JSON object`；坏 JSON 与空体 → `Unexpected end of JSON input` | 三类各有具名句子 | 放行数组 → 红 | 【测】 |
-| 5 | 方法 | 错误 | 只接受 POST | 非 POST → 405 `method not allowed` | — | GET 被当成查询执行 → 红 | 【审】 |
-| 6 | 来源 | 错误 | 只答 loopback | 非 loopback socket 或 `Host` 不在 loopback 白名单 → 403 `loopback-only` | 两个判据都要过 | 去掉 Host 判据 → DNS rebinding 可打，红 | 【审】 |
-| 7 | content-type | 错误 | `wslConnectionCheck` 要求 `application/json` | 非 JSON 的 contentType 被拒 | 只对这一种 method 严 | 放宽到任意 content-type → 红 | 【审】 |
-| 8 | 信封 | 编码 | `{ method, params }`，未知 method 具名拒绝 | 静态审：route 分发处 | — | 未知 method 静默成功 → 红 | 【审】 |
+| 5 | 方法 | 错误 | 只接受 POST | 真 handler 跑 GET → **405** `method not allowed` | — | GET 被当成查询执行 → 红 | 【测】 |
+| 6 | 来源 | 错误 | 只答 loopback，两条判据都要过 | socket `10.0.0.7` → 403；`Host: evil.example.com` → 403；`Host: [::1]:3586` → 200 | 地址与 Host 分开判 | 去掉 Host 判据 → DNS rebinding 可打，红 | 【测】 |
+| 7 | content-type | 错误 | `wslConnectionCheck` 要求 `application/json` | `text/plain` + `wslConnectionCheck` → **403** `application/json required` | 只对这一种 method 严 | 放宽到任意 content-type → 红 | 【测】 |
+| 8 | 信封 | 编码 | `{ method, params }`；未知 method 交给 `dispatch` | `params` 为数组 → 400 `params must be an object`；`method:"nope"` 原样到达 `dispatch` | 未知名的拒绝属于 `dispatch`，不在这段 | 未知 method 静默成功 → 红 | 【测】 |
 
 ## 10. 已经红过的必红样本
 
@@ -192,16 +192,13 @@
 | 400 kB 帧 + 不读 stderr | B2 #4「回显是协议，读侧必须排空」 | 20 s 无应答（死锁）；同一帧读 stderr 时 267 kB/564 ms、1 MiB/2856 ms 都正常 |
 | 不存在的 Windows cwd 启动新 `wsl.exe` | B3 #2「目录错误要具名」 | `spawn wsl.exe ENOENT`——读起来像“没装 WSL” |
 
-## 11. 还没做实测的维度
+## 11. 还没做实测的部分
 
-**表格里的 60 格：0 格未测。** B3 四格本轮测完；B7 从「未测」改成「静态审」（§9）。
-
-仍然没有实测的只有两条**维度**，不是格子：
-
-| 维度 | 为什么 |
+| 部分 | 现状 |
 |---|---|
-| 取消（`AbortSignal` 中途撤销） | 夹具未建 |
-| B8 的 handler 侧（loopback / 405 / content-type） | 要挂一个真 `http.Server` 才能跑；body 那半已经实测（§18） |
+| 取消（§20） | 2026-12-10 补测完：4 格实测，飞行中取消也测了 |
+| B8 handler 侧（§9.5 5–8） | 用请求/响应替身驱动真 handler 文本，5–8 已从“审”变“测” |
+| **B7 的服务缺席** | **仍只有静态审**：要一个真宿主进程，本机没有注入路径 |
 
 ## 12. 这次实测的读数（原件在 `probes/*.out.txt`）
 
@@ -271,8 +268,8 @@
 | stderr 必须被持续排空 | `wsl-bash-session.ts:405` 监听器 | 有 |
 | 清理只杀带 token 的进程 | `wsl-bash-session.ts:965` | 有 |
 | 未知编码要解对 | `shared/wsl.ts:146` `decodeWslOutput` | 有 |
-| stdin 上限（一次性 exec 那条路） | `shell.ts:369` 把 `spec.stdin` 直接交给 stdio，**从不调用** `stdinRefusal` | **无 → bug 候选**（上限只在 `wsl-bash-tool.ts:553` 那条路上） |
-| `--cd` 目录存在性 | 无前置校验，也没有收到 `/nope` 回退的检查 | **无 → bug 候选**（实测：不存在的目录会静默在 `/` 里执行） |
+| stdin 上限（一次性 exec 那条路） | `shell.ts:369` 处写明的**产品约束**：这条路径不设上限，大小由调用方负责 | 按约束处理（2026-12-10 决定），并写进注释 |
+| `--cd` 目录存在性 | `shell.ts` `assertLinuxCwdExists`（仅 `loginShell: false` 那条路） | **本轮已修**（登录 shell 那条路本来就有 `cd … &&` 兜底；两条路现在都会响） |
 | 取消与超时的归因 | `shell.ts:565-566` | 有，但对调用顺序敏感（见 §20 #4） |
 
 **处置结果**：一条 bug（`webServer` 缺席）已修；一条性质（禁止含 LF）被证伪后**删掉**；一条（帧一行）判「由构造保证、无可红输入」，不设断言，只留变异测试。这就是「点不红」的三种归宿，一条都没留成空话。
@@ -292,7 +289,7 @@
 
 **判构造（写不出必红样本）**：帧恰好一行。行由 base64（字母表无 LF）加固定文本拼成，除非 Node 改掉 `toString('base64')` 的行为，否则红不了。记 `none: 由构造保证`，只留一条变异测试备查。
 
-**环境事故（如实记）**：22:20 起 WSL 拒绝启动（`CreateVm/HCS/ERROR_NO_SYSTEM_RESOURCES`），`probes/session-internals.mjs` 的重跑失败，产物改名 `session-internals.out.FAILED.txt` 留在原处。§5 的 B3 读数取自 22:14 那次成功运行，未复验。
+**环境事故（如实记）**：2026-12-09 22:20 起 WSL 拒绝启动（`CreateVm/HCS/ERROR_NO_SYSTEM_RESOURCES`），`session-internals` 的重跑失败。**2026-12-10 上午 WSL 恢复后已复验**：探测 812 B / 365 ms / 3 行样本 / 哨兵到位；清理 `REAPED=1`、无 token 者存活；坏 cwd 仍是 `spawn wsl.exe ENOENT`。失败产物已删除，成功读数在 `probes/session-internals.out.txt`。
 
 ## 20. 取消（`AbortSignal`）：夹具已建
 
@@ -304,6 +301,14 @@
 | 2 | 调用方取消 | 错误 | 取消不带超时码 → 归类为 `aborted` | reason 是调用方给的 `Error`，`timeoutOf` 认不出 | 同步生效 | 把取消记成 `timedOut` → 红 | 【测】 |
 | 3 | 上游已取消 | 时序 | 建 deadline 时即已 aborted，不等超时 | `immediate=true`、0 ms | 时长不参与 | 等满 `timeoutMs` 才返回 → 红 | 【测】 |
 | 4 | 超时后取消 | 错误 | 归因取决于 `.signal` 首次被读的时刻 | 同一进程两种形态各测一次：**先读**（spawn 前）→ `TimeoutReason`、`timedOut=true`；**后读**（取消之后才读）→ 调用方 reason、`timedOut=false` | 条件已定位：首次读在 abort 前还是后 | 延迟读 `.signal` → 归因翻转（已复现） | 【测】 |
-| 5 | 飞行中取消 | 时序 | 杀掉后不留前台残留，已产生的输出保留 | 待 WSL | — | 有残留或丢输出 → 红 | 【待跑】 |
+| 5 | 飞行中取消 | 时序 | 杀掉后不留前台残留，已产生的输出保留 | 运行到 800 ms 时 SIGKILL → 退出 `SIGKILL`、stdout 保留 `before`、`ps` 里 0 个 `sleep` | 前台子进程随客户端死 | 有残留或丢输出 → 红 | 【测】 |
 
 **#4 的机制**：`.signal` 第一次被读时才把上游信号与超时信号合成；若那一刻上游已经 abort，合成结果带着调用方的 reason，库自己的定时器再响也改不回来。产品在 spawn 时立刻读（`shell.ts:442`），所以**产品路径不受影响**；但任何“先建 deadline、晚点才用 signal”的调用方，都会把超时记成取消。两个变体都留在 `probes/cancel.mjs` 里，可复现。
+
+## 21. 2026-12-10：收尾这一轮
+
+1. **`--cd` 守卫**（`shell.ts` 新增 `assertLinuxCwdExists`）：只加在 `loginShell: false` 那条路上，因为默认的 `-lc` 路径本来就有 `cd '…' &&` 兜底。判定是单边的——只有确定 `ENOENT` 才拒，分享不可达等其它错误一律放行，免得把“9P 慢”误报成“工作区不存在”。改后 `tsc --noEmit` exit 0。
+2. **stdin 按产品约束处理**：一次性 exec 不设上限，理由与责任写进 `shell.ts` 的 stdio 注释；`bash` 工具那条路的 32768 保留（它承载在帧里）。
+3. **B3 复验**：WSL 恢复后重跑，读数与 12-09 一致（812 B / 365 ms / 3 行 / `REAPED=1` / 无 token 者存活）。
+4. **取消飞行中**：800 ms 处 SIGKILL → 退出信号 `SIGKILL`、stdout 保留 `before`、0 个残留 `sleep`。
+5. **B8 handler 侧**：把 `isLoopback`/`isLoopbackHost`/`json`/`readBody` 与 handler 文本从 `index.ts` 取出，用 Node 的 `stripTypeScriptTypes` 去类型后挂在请求/响应替身上跑：GET→405、非 loopback→403、`Host` 重绑定→403、`[::1]`→200、错 content-type→403、`params` 非对象→400、`method:"nope"` 原样到达 `dispatch`。

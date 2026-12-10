@@ -1,0 +1,11 @@
+{"id":"extract","ok":true,"handlerBytes":1304,"sourceBytes":2886}
+{"id":"get","status":405,"body":{"ok":false,"error":"method not allowed"}}
+{"id":"non-loopback-socket","status":403,"body":{"ok":false,"error":"loopback-only"}}
+{"id":"host-header-rebinding","status":403,"body":{"ok":false,"error":"loopback-only"}}
+{"id":"ipv6-host","status":200,"body":{"ok":true,"value":{"method":"","params":{}}}}
+{"id":"wrong-content-type","status":403,"body":{"ok":false,"error":"application/json required"}}
+{"id":"params-not-object","status":400,"body":{"ok":false,"error":"params must be an object"}}
+{"id":"ok","status":200,"body":{"ok":true,"value":{"method":"wslConnectionCheck","params":{"distro":"Ubuntu"}}}}
+{"id":"unknown-method","status":200,"body":{"ok":true,"value":{"method":"nope","params":{}}}}
+(node:1708) ExperimentalWarning: stripTypeScriptTypes is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
