@@ -175,6 +175,7 @@ export const CHECKS = {
     { id: 'host-identify', expect: { identified: true, fromArgv: true } },
     { id: 'bare-imports', expect: { unknown: [] } },
     { id: 'package-deps', expect: { jsYaml: '^4.3.2', pinnedTo4: true } },
+    { id: 'lib-source-sync', expect: { ok: true, pairs: { 'persona-append': true, 'gate-release': true, 'visited-cap': true, 'truncation-warn': true, 'archive-fs': true } } },
     { id: 'jobs-producer', expect: { withJobs: true, withoutJobs: false } },
     { id: 'declarations', expect: { ok: true, wslPresent: 4 } },
     { id: 'wsl-variant', where: { variant: 'wsl-standard' }, expect: { present: true, duplicateEntries: 0, personaRow: true, personaSentence: 1, cwdPlaceholder: false, imageRows: 1 } },
@@ -230,6 +231,23 @@ export const CHECKS = {
     { id: 'p10.decode', expect: { dim: 'P10', left: { utf8: { correct: true }, utf8Cjk: { correct: true } }, at: { utf16NoBom: { correct: true } }, right: { utf8OneNul: { correct: false, decoded: 'a' } } } },
     { id: 'p10.real', expect: { dim: 'P10', left: { error: null }, at: { decodedHasKey: true } } },
     { id: 'p11.tty-wrap', expect: { dim: 'P11', left: { pty: false, tty: 'not a tty' }, at: { pty: true, tty: { match: '^/dev/pts/' }, crlf: true, echo: true }, right: { lineEditing: { eraseApplied: false } } } },
+  ],
+
+  'pairwise.mjs': [
+    { id: 'payload-stdin', expect: { code: 0, stdinCounted: '1048576', complete: true } },
+    { id: 'payload-timeout', expect: { early: { killed: true, output: '' }, late: { code: 0, output: 'done' } } },
+    { id: 'bom-stdin', expect: { code: 127, hung: false, stderrHasNotFound: true } },
+    { id: 'nul-both', expect: { code: 0, stdoutHex: '61 00 62', nulSurvived: true, stdinCounted: '3' } },
+    { id: 'env-stdin', expect: { code: 0, envVisible: true, stdinCounted: '262144' } },
+    { id: 'multiline-stdin', expect: { code: 0, bothLines: true, stdinCounted: '131072' } },
+    { id: 'concurrent-cancel', expect: { a: 'A', b: 'B', cancelled: true, eachOwn: true } },
+  ],
+
+  'relay-surface.mjs': [
+    { id: 'classify', expect: { nodeOk: true, electronOk: false, oldOk: false, garbageOk: false }, contains: ['Electron 44.7.0'] },
+    { id: 'candidates', expect: { count: 2, firstFromArgv: true, desktopNodeLast: true, unique: true } },
+    { id: 'persistent-shell', expect: { 'probe-yes/real-node': true, 'probe-yes/fallback': false, 'probe-no/real-node': false, 'probe-yes/no-resolution': false } },
+    { id: 'host-kind', expect: { electron: false } },
   ],
 
   'skills-surface.mjs': [

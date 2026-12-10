@@ -1,0 +1,5 @@
+{"id":"sidebar","opened":true,"text":"WWSL工作区","label":"添加 WSL 工作区…","className":"dww-action dww-action--wide","width":0,"height":0}
+{"id":"dialog","opened":true,"visible":true,"hasCheck":true,"hasCreate":true,"text":"添加 WSL 工作区WSL 连接▾?✕发行版正在加载…路径检查用户名/此目录没有子文件夹取消创建并打开"}
+{"id":"beforeinput","before":"/home/","notCancelled":true,"afterBeforeinput":"/home/","appliedByBrowser":false,"after":"/tmp"}
+{"id":"check","clicked":true,"after":{"text":"添加 WSL 工作区WSL 连接▾?✕发行版Ubuntudocker-desktop路径检查用户名/tmp..（返回上级）.5fdfeff7dfe47ce3-00000001.zod.989eeff7578a6e2f-00000002.plugin.dotnet.dsh-wsl-smoke.txt.8968.732e7978-06b0-4bef-9c45-4765fe5ea862.tmpdir.dsh-wsl-smoke.txt.8968.83f737b8-e133-4f13-8ed4-2780a0323b6f.tmpdir.font-unix.ICE-unix.Test-unix.X11-unix.XIM-unix带 空格 与中文 目录bbshapecheckpck51-speedck51repocodex-ipcdsh-boundary-9c1fdsh-boundary-fsdsh-boundary-uncdsh-domains-uncdsh-exec-probedsh-sr-cleandsh-wsl-compatdsh-wsl-compat-mergecheckdsh-wsl-compat-mergecheck2dsh-wsl-libdsh-wsl-night-leaf2dsh-wsl-night-libsearchdsh-wsl-night-srcsearchdsh-wsl","errors":[],"path":"/tmp"}}
+{"id":"error-strip","drawn":false,"text":null}

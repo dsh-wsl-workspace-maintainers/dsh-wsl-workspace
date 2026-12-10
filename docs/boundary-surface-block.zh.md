@@ -671,9 +671,9 @@ dsh-wsl-workspace: host unidentified host; WSL variants drop their copied delega
 | #86 | drive-cwd-refused | `chain3-9.guard-allow-drive` / `guard-root` | 直接 |
 | #99 | empty-error-strip | `client-surface.error-strip-healthy` / `error-strip-blank` | 直接 |
 | #36 | wsl-exe-path-fallback | `gaps.path-fallback` + `domains.p10.real` | 间接 |
-| #40 | fallback-interpreter-demotes | 无独立锁 | **无**：需要“probe 说 PTY 可用、但解释器是 Electron”的真实宿主姿态；探针进程构造不出 relay 的 fallback 分支，`L3-tools.bash` 只能证明当前宿主能跑 |
+| #40 | fallback-interpreter-demotes | `relay-surface.classify` / `persistent-shell` | 直接（纯函数：Electron 可执行被识别、`fallback:true` 必须降级） |
 | #50 | shell-seam-and-tier | `session-frame` + `L3-tools.bash` | 间接（pipe 层 + 真宿主工具层） |
-| #95 | stale-bundle-ships | `L3-host.describe.versionMatchesWorktree` | **部分**：版本一致；不比对 `lib/` 与 `src/` 的内容差异（那是 `verify-lib-sync` 的职责） |
+| #95 | stale-bundle-ships | `L3-host.describe.versionMatchesWorktree` + `preset-surface.lib-source-sync` | 直接（版本 + 5 个源码常量在 `lib/` 里逐字比对） |
 | #96 | rail-letter-blank | `client-surface.sidebar-wide` / `sidebar-rail` | 直接（宽形态必须有字；rail 有可访问名） |
 | #105 | duplicate-tool-name | `preset-surface.wsl-variant.duplicateEntries` / `imageRows` | 直接 |
 | FOUND | silent-catalog-truncation | `skills-surface.truncation-*` | 直接（已修） |
@@ -710,7 +710,7 @@ dsh-wsl-workspace: host unidentified host; WSL variants drop their copied delega
 | #49 | 引用不翻译 | `client-surface` | CAUGHT |
 | #36 | `decodeWslOutput` 恒 UTF-8 | `equivalence` | CAUGHT |
 
-**18/18 CAUGHT**，88 秒，每次还原后 `git diff` 为空。变异台默认不进 `run-all`（它要改源码，不能和全跑并发），单独 `node probes/mutate.mjs`。
+**20/20 CAUGHT**，96 秒，每次还原后 `git diff` 为空。变异台默认不进 `run-all`（它要改源码，不能和全跑并发），单独 `node probes/mutate.mjs`。
 
 **边界不是每一条都能“删实现”**：P1 的 `ENAMETOOLONG`、P2 的 NUL 拒绝、P6 的 timer 语义、P10 的奇偶阈值里，前三类是 Node/Windows/WSL 的边界，产品代码里没有一行可以删；这类锁用“读数在边界两侧分叉”固定，变异测试只适用于产品自己写的那一段（编码 sniff、`joinUnc`、stdin 护栏、cwd 守卫）。所以 18 条变异覆盖的是**每个新探针里由本仓实现决定的锁**，不是 81 条新断言逐一各有一条变异。
 
@@ -718,7 +718,7 @@ dsh-wsl-workspace: host unidentified host; WSL variants drop their copied delega
 
 1. **#40 无锁**（理由见 §33.3）；**#95 只锁版本**，不锁 `lib/` 与 `src/` 内容。
 2. **P11 产品 pty** 仍未在探针里构造：`none: 缺宿主 terminals/node-pty/owner`；只有 `wrapForTty` 层与 §27.1 真会话。
-3. **真机客户端点击**：jsdom 覆盖了渲染与事件链，真浏览器点击是视觉/交互债，复现命令在 `probes/client-surface.out.txt` 同目录。
+3. **真机客户端点击**：已补按需的 `probes/browser-smoke.mjs`（真 Chromium + CDP，见 §37），它不是 `run-all` 的一格，因为要一个带 token 的 `dsh web` 实例。
 4. **#144 已真机验证，但只验过 0.2.2-rc.5 这一台**：重启后的日志、四变体 `delegationRows`、`describe.version` 都对上了（§32.3）。别的宿主版本仍走同一个纯函数谓词，版本窗口有锁，但“另一台 Desktop 也能读到 asar”没有第二台机器可验。
 5. **契约漂移**：`run-all` 仍会在 WSL/内核变了时打 exit 2，旧读数要重读；本轮新增的日期/版本读数都带“测于”。
 
@@ -726,13 +726,40 @@ dsh-wsl-workspace: host unidentified host; WSL variants drop their copied delega
 
 | 指标 | 本轮之前 | 现在 |
 |---|---|---|
-| 探针运行 | 19 | **25** |
-| 断言 | 114 | **195** |
-| 全跑 | ~50 s | **155 s**（25/25 绿） |
+| 探针运行 | 19 | **27** |
+| 断言 | 114 | **207** |
+| 全跑 | ~50 s | **170 s**（27/27 绿） |
 | 前置 `P-` | 4 | **6**（+`P-ARGV-LIMIT`、`P-DECODE-NOBOM`） |
-| 变异测试 | 3 条手测 | **18 条自动**（`node probes/mutate.mjs`，88 s，18/18 CAUGHT） |
+| 变异测试 | 3 条手测 | **20 条自动**（`node probes/mutate.mjs`，96 s，20/20 CAUGHT） |
 | `none` 格 | 2 | **2**（B1 stdin 没有失败侧；P11 产品 pty 缺宿主服务） |
 
 **四块各自的新章节**：§30 输入域（任务 1）、§31 等价类反证（任务 2）、§32 L3 补完（任务 3）、§33 过程控制（任务 4）。四块的新锁分别是 18 / 24 / 14+9+14 / 2+18 条，全部在 §34 的变异台里逐条咬过。
 
 **一条真 bug、一条真缺口**：`silent-catalog-truncation` 已修（有 `console.warn` 痕迹）；`#144` 的 host 识别分两半修完（argv 候选 + `original-fs`），重启后真机日志与四个变体的委派行都已实测对上（`probes/.l3-144-proof.json`）。
+
+## 37. 只做必要的：这一轮闭合的四格（2026-12-10）
+
+按“先闭合可闭合的、不做防御性台账”的原则，这一轮只补了**有现实缺陷对应**的锁，没有新增风险表、没有加校验层。
+
+| 闭合 | 探针 / 读数 | 变异 |
+|---|---|---|
+| **#40** relay fallback 把 Electron 当 PTY 解释器 | `relay-surface.classify`：`["24.21.0","44.7.0"]` 必须被判成 Electron；`persistent-shell`：`fallback:true` + probe 说 PTY 可用 → **false**（降级） | 删掉 `fallback !== true` → `persistent-shell` 红（CAUGHT） |
+| **#95** 源码改了、`lib/` 还是旧字节 | `preset-surface.lib-source-sync`：从 `src/` 抽取 persona 句子、gate 版本、visited 预算、截断 warn 前缀、`archiveFs`，逐字在 `lib/index.js` 里找 | 给 `PERSONA_APPEND` 追加 `DRIFT` → `lib-source-sync` 红（CAUGHT） |
+| **边界×边界**（不是新缺陷，是原来只有单维读数） | `pairwise.mjs` 7 对：32700 B argv × 1 MiB stdin、32700 B × 早/晚超时、BOM × 256 KiB stdin、NUL 输出 × NUL stdin、WSLENV × 256 KiB stdin、多行命令 × 128 KiB stdin、3 并发 × 取消中间一路 | 这一组量的是 Node/WSL/Windows 的接缝，产品代码里没有可删的一行；用“两侧读数都必须成立”固定 |
+| **真浏览器点击**（按需，不进套件） | `browser-smoke.mjs`：真 Edge headless + CDP，点 `.dww-action` → 对话框 → `#dww-path` 的 `beforeinput` → 点“检查” → 宿主真的列出 `/tmp`（Ubuntu/docker-desktop、几十个目录），`.dww-error` 0 条 | 不适用（它是对已提交 `lib/client.js` 的端到端冒烟） |
+
+**真浏览器冒烟怎么跑**（一次性，不常驻）：`dsh web` 实例必须带 token，且 profile 里要挂本插件。本轮的做法是给 web-debug 的临时 profile 加一个 `node_modules\dsh-wsl-workspace` junction，并把 `dsh-wsl-workspace` 加进 `dsh.profile.bundles`；然后 Edge `--headless=new --remote-debugging-port=9223`，最后
+
+```
+node probes/browser-smoke.mjs --url='http://127.0.0.1:3982/?token=…' --cdp=http://127.0.0.1:9223
+```
+
+**一条真实读数**：`beforeinput` 在真 Chromium 的普通 `<input>` 上**也不会**执行默认插入（`notCancelled:true`，值仍 `/home/`），所以 `client-surface` 里“客户端不消费 beforeinput”不是 jsdom 的假象；真实键盘输入会走默认动作，但这个客户端确实没有 beforeinput 处理器。随后用 native setter + `input` 把值改成 `/tmp`，点“检查”，对话框列出真实 `/tmp` 目录，无错误条。
+
+**没做的，以及为什么**：
+
+- **时序/状态的“全空间”**：仍然只能压预算（170 s 套件里 domains 44 s、equivalence 37 s 已经是最大两块），不做全调度枚举。
+- **oracle/规范错**：不做台账，不假装能测；这条只能靠真实用户任务验收。
+- **安装/升级/回滚面**：仍是 `tests/` 的 `install-shapes` 在管，`probes/` 没有对应探针；这一轮没开，因为它的验证需要打包/装 profile，成本高于当前收益。
+
+套件现在是 **27 个探针运行、207 条断言、170 秒、27/27 绿；变异 20/20**；另有一个**按需**的真浏览器冒烟（`browser-smoke.mjs`）。这一轮没有新增风险表、没有新增校验层，新增的代码只有三个探针、一个读取器函数和两条变异。
