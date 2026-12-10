@@ -110,7 +110,7 @@ export function readArchiveMember(archive: string, member: string): string | und
  * @param input - the facts to derive candidates from.
  * @returns candidate archive paths, without duplicates, most likely first.
  */
-export function archiveCandidates(input: { resourcesPath?: string | undefined, execPath?: string | undefined, platform?: string | undefined }): string[] {
+export function archiveCandidates(input: { resourcesPath?: string | undefined, execPath?: string | undefined, platform?: string | undefined, argv?: readonly string[] | undefined, execArgv?: readonly string[] | undefined }): string[] {
   const found: string[] = []
   const add = (value: string | undefined): void => {
     if (value === undefined || value === '') return
@@ -122,6 +122,15 @@ export function archiveCandidates(input: { resourcesPath?: string | undefined, e
     add(join(dir, 'resources', 'app.asar'))
     // A macOS bundle keeps its resources one level deeper, beside `Contents/MacOS`.
     if (input.platform === 'darwin' || dir.includes('Contents')) add(join(dir, '..', 'Resources', 'app.asar'))
+  }
+  // A Desktop backend that runs as plain `node` (ELECTRON_RUN_AS_NODE, or the
+  // bundled runtime) has neither `resourcesPath` nor the Desktop executable as
+  // its `execPath`. Its argv still names the install: the CLI entry is
+  // `<resources>\app.asar\dsh\node_modules\...`. This is the shape that made
+  // every such boot read "unidentified host" and drop the delegation row.
+  for (const argument of [...(input.argv ?? []), ...(input.execArgv ?? [])]) {
+    const match = /^(.*?[\\/])app\.asar(?:[\\/]|$)/i.exec(argument)
+    if (match !== null) add(join(match[1] ?? '', 'app.asar'))
   }
   return found
 }
@@ -166,6 +175,10 @@ export interface HostVersionProbe {
   platform?: string | undefined
   /** Whether the running host is Electron/Desktop, whose archive is authoritative. */
   electron?: boolean | undefined
+  /** The runtime's argv, whose packaged CLI entry names the install directory. */
+  argv?: readonly string[] | undefined
+  /** The runtime's execArgv, for a host started with the CLI entry there. */
+  execArgv?: readonly string[] | undefined
 }
 
 /**
@@ -179,6 +192,8 @@ export function hostFamilyVersion(probe: HostVersionProbe = {}): string | undefi
     resourcesPath: probe.resourcesPath ?? (process as { resourcesPath?: string }).resourcesPath,
     execPath: probe.execPath ?? process.execPath,
     platform: probe.platform ?? process.platform,
+    argv: probe.argv ?? process.argv,
+    execArgv: probe.execArgv ?? process.execArgv,
   })
   const versionFromArchive = (archive: string): string | undefined => {
     for (const member of ARCHIVE_MEMBER_CANDIDATES) {

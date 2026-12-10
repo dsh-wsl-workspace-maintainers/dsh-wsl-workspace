@@ -348,6 +348,10 @@ async function probeDirectory(distro: string, dir: string, depth: number, io: Ws
 async function discoverSkillRoots(distro: string, linuxRoot: string, io: WslSkillIo): Promise<SkillRoot[]> {
   const roots: SkillRoot[] = []
   const visited = new Set<string>()
+  // Every cap below bounds a real walk, so a hit is a *view* of the tree, not the tree. The signal
+  // exists because a silently pruned catalog is indistinguishable from "that project has no skills"
+  // (found defect `silent-catalog-truncation`); one line per walk, never per directory.
+  const truncated = new Set<string>()
   let linksResolved = 0
   // BFS layers so the budget prunes the widest, most redundant levels first
   // (shallow skill dirs matter most): [path, depth] pairs.
@@ -355,12 +359,15 @@ async function discoverSkillRoots(distro: string, linuxRoot: string, io: WslSkil
   while (frontier.length > 0 && roots.length < MAX_SKILL_ROOTS) {
     const layer: [string, number][] = []
     for (const item of frontier) {
-      if (visited.size >= MAX_VISITED_DIRECTORIES) break
+      if (visited.size >= MAX_VISITED_DIRECTORIES) {
+        truncated.add('visited')
+        break
+      }
       if (visited.has(item[0])) continue
       visited.add(item[0])
       layer.push(item)
     }
-    if (layer.length === 0) return roots
+    if (layer.length === 0) break
     const probes = new Array<DirectoryProbe | undefined>(layer.length)
     let next = 0
     await Promise.all(Array.from({ length: Math.min(WALK_CONCURRENCY, layer.length) }, async () => {
@@ -377,14 +384,24 @@ async function discoverSkillRoots(distro: string, linuxRoot: string, io: WslSkil
     for (const probe of probes) {
       if (probe === undefined) continue
       if (roots.length < MAX_SKILL_ROOTS) {
-        roots.push(...probe.roots.slice(0, MAX_SKILL_ROOTS - roots.length))
+        const room = MAX_SKILL_ROOTS - roots.length
+        if (probe.roots.length > room) truncated.add('roots')
+        roots.push(...probe.roots.slice(0, room))
+      } else if (probe.roots.length > 0) {
+        truncated.add('roots')
       }
       nextLayer.push(...probe.children)
       links.push(...probe.links)
     }
     // The budget ran out inside this layer: stop where the walk stops, without
     // paying for this layer's link resolution either.
-    if (visited.size >= MAX_VISITED_DIRECTORIES) return roots
+    if (visited.size >= MAX_VISITED_DIRECTORIES) {
+      truncated.add('visited')
+      break
+    }
+    // A directory at the depth cap is probed for markers but never listed, so its children are
+    // out of view even though the walk continues one level further.
+    if (nextLayer.some(([, depth]) => depth >= MAX_SCAN_DEPTH)) truncated.add('depth')
     if (links.length > 0 && io.resolveLinks !== undefined && linksResolved < MAX_LINK_RESOLUTIONS) {
       const batch = links.slice(0, MAX_LINK_RESOLUTIONS - linksResolved)
       linksResolved += batch.length
@@ -403,6 +420,10 @@ async function discoverSkillRoots(distro: string, linuxRoot: string, io: WslSkil
       }
     }
     frontier = nextLayer
+  }
+  if (frontier.length > 0 && roots.length >= MAX_SKILL_ROOTS) truncated.add('roots')
+  if (truncated.size > 0) {
+    console.warn(`dsh-wsl-workspace: WSL skill catalog truncated (${[...truncated].sort().join(', ')}) — the catalog is a bounded view of the tree, not the whole tree`)
   }
   return roots
 }

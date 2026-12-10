@@ -34,6 +34,7 @@ const TIMEOUTS = {
   'L2-stdin-cleanup.mjs': 180_000,
   'integration.mjs': 180_000,
   'session-frame.mjs': 180_000,
+  'state-accumulation.mjs': 300_000,
   default: 150_000,
 }
 
@@ -59,6 +60,8 @@ const REQUIRES = {
   'L3-tools.mjs': 'P-HOST-UP',
   'L3-session-tools.mjs': 'P-HOST-UP',
   'L2-extended.mjs': 'P-WSL-UP',
+  'state-accumulation.mjs': 'P-WSL-UP',
+  'preset-surface.mjs': 'P-HOST-UP',
 }
 
 /** How one expectation reads an actual value. */

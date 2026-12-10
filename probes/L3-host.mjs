@@ -16,6 +16,7 @@ import { existsSync, readFileSync } from 'node:fs'
 
 const arg = name => process.argv.find(value => value.startsWith(`--${name}=`))?.split('=').slice(1).join('=')
 const PORT = arg('port') ?? '3586'
+const WORKTREE_VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
 const KEY = arg('key') ?? process.env.DSH_BACKROOM_SESSION_KEY ?? (existsSync('D:\\Temp\\dsh-backroom-key.txt') ? readFileSync('D:\\Temp\\dsh-backroom-key.txt', 'utf8').trim() : undefined)
 const BASE = `http://127.0.0.1:${PORT}`
 const say = (id, fields) => console.log(JSON.stringify({ id, ...fields }))
@@ -48,10 +49,14 @@ say('host', { ok: probe.status === 200 && probe.body?.ok === true, port: PORT, a
 
 // 2. The plugin's own route, on the deployed build.
 const describe = await call('describe', {})
+const deployedVersion = describe.body?.value?.version ?? null
 say('describe', {
   status: describe.status,
   ok: describe.body?.ok === true,
-  version: describe.body?.value?.version ?? null,
+  version: deployedVersion,
+  worktreeVersion: WORKTREE_VERSION,
+  // The host runs `lib/` from this worktree; a mismatch means the deployed build is stale.
+  versionMatchesWorktree: deployedVersion === WORKTREE_VERSION,
   methods: Array.isArray(describe.body?.value?.methods) ? describe.body.value.methods.length : null,
 })
 
