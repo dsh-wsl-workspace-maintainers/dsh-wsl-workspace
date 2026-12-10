@@ -52,7 +52,11 @@ const LEDGER = join(repoRoot, 'docs', 'CONSUMER-COVERAGE.md')
  * the service and have no consume path), so 42 consumer rows, of which thirteen declare an
  * environment this apparatus does not provide (`不可达`) and four are providers, leaving 29 reachable
  * consumers with 5 uncovered. 0.2.3-alpha.2 adds four ACP/SDK/Timeline/PTC-executor pairs, three of
- * which still need extra environments, so its ceiling is 9 of 33 reachable consumers. Rows may declare `since <version> —` in their evidence cell: they are
+ * which still need extra environments, so its ceiling is 9 of 33 reachable consumers. 0.2.3-alpha.4
+ * adds four more on the `fs` service and retires two from the rc.5/alpha.2 table (they were renamed) —
+ * two of the new ones name an environment this apparatus does not provide (`client-web`,
+ * `absent-closure`) and two need an arm not written yet — so its ceiling is 5 of 32.
+ * Rows may declare `since <version> —` in their evidence cell: they are
  * documented ahead of the pin but do not make the stable closure look stale.
  *
  * Both ceilings came down by ten on 2026-11-29 when the extractor learned to skip JSDoc blocks: a
@@ -76,6 +80,7 @@ const UNREACHABLE_KINDS = new Set([
 const NOT_COVERED_CEILINGS = [
   { since: '0.2.2-rc.5', value: 0 },
   { since: '0.2.3-alpha.2', value: 4 },
+  { since: '0.2.3-alpha.4', value: 5 },
 ]
 
 function compareVersions (left, right) {
@@ -121,12 +126,39 @@ test('a future since cannot hide a consumer present in the current closure', () 
   assert.equal(rowApplicable({ ...futureCurrent, pkg: 'dsh-not-in-closure' }), false)
 })
 
+test('a past until cannot hide a consumer present in the current closure', () => {
+  // The other direction: a renamed package retires its old row, but the bound is only believed when
+  // the derivation agrees the pair left the closure.
+  const current = derived[0]
+  const retired = { ...current, status: '未挂载', evidence: 'until 0.0.1 — `-`' }
+  assert.equal(rowApplicable(retired), true)
+  assert.equal(rowApplicable({ ...retired, pkg: 'dsh-not-in-closure' }), false)
+})
+
 const hostRelease = closureRelease() ?? '0.0.0'
-const sinceOf = row => /^since (\S+) — /.exec(row.evidence)?.[1]
+// Both bounds may sit anywhere in the cell, and either may be absent; a row that lived only inside a
+// window carries both (`since 0.2.3-alpha.2 — until 0.2.3-alpha.4 — `).
+const sinceOf = row => /(?:^|\s)since (\S+) —/.exec(row.evidence)?.[1]
+const untilOf = row => /(?:^|\s)until (\S+) —/.exec(row.evidence)?.[1]
+/**
+ * Whether a row speaks about the closure currently installed.
+ *
+ * `since` and `until` are the two directions a host upgrade moves a pair, and **neither may hide a
+ * pair that is still there**: the version window only exempts a row when the derivation agrees the
+ * pair is gone (0.2.3-alpha.4 renamed `dsh-tool-office` to `dsh-tool-document` and
+ * `dsh-tool-executor-ptc` to `dsh-tool-registry-ptc`, so the old rows are `until`-bounded, not
+ * deleted). A bound that lied would red immediate on whichever closure disagrees.
+ */
 const rowApplicable = (row) => {
   const since = sinceOf(row)
-  if (since === undefined || compareVersions(hostRelease, since) >= 0) return true
-  return derived.some(consumer => keyOf(consumer) === keyOf(row))
+  if (since !== undefined && compareVersions(hostRelease, since) < 0) {
+    return derived.some(consumer => keyOf(consumer) === keyOf(row))
+  }
+  const until = untilOf(row)
+  if (until !== undefined && compareVersions(hostRelease, until) >= 0) {
+    return derived.some(consumer => keyOf(consumer) === keyOf(row))
+  }
+  return true
 }
 const applicableRows = () => rows.filter(rowApplicable)
 /**
@@ -219,7 +251,12 @@ test('every pair the code asks for has a ledger row, and no row is left behind',
 
 test('each row\'s status is supported by its own evidence', () => {
   const bad = []
-  for (const row of rows) {
+  // Only rows that speak about the installed closure: a `since`-future or `until`-past row names a
+  // package this closure does not carry, and holding it to a manifest or anchor that cannot exist
+  // here would make the window mechanism unusable by construction. `applicableRows` still asks the
+  // derivation before exempting a row, so an out-of-window row whose pair is really present is
+  // checked like any other.
+  for (const row of applicableRows()) {
     const mentions = harnessMentions(row.pkg)
     const anchor = anchorOf(row.evidence)
     if (row.status === '已调用') {
