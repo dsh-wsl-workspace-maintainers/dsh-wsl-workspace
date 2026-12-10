@@ -236,6 +236,7 @@ function wslWorldGroup(
   jobsPath?: string,
   sawJobs = false,
   imagePath?: string,
+  subprocessPath?: string,
 ): string {
   return [
     '# ── WSL execution world (dsh-wsl-workspace variant) ─────────────────────',
@@ -251,11 +252,23 @@ function wslWorldGroup(
     // world owns the capability (see the sandbox row below) whenever it mounts
     // a shell that would otherwise call it.
     ...(persistent === undefined ? [] : ['    sandbox: true']),
+    // Opt-in (DSH_WSL_SUBPROCESS=1): the world also answers for `subprocess`, so a tool that
+    // executes a program against this workspace runs it inside the distribution instead of
+    // spawning a Windows process on a Linux path (issue #146). Terminal allocation is delegated
+    // back to the host runtime by the provider itself, because this world's PTY door is the
+    // host's terminal registry driving our relay on the Windows side.
+    ...(subprocessPath === undefined ? [] : ['    subprocess: true']),
     '  config:',
     `    - id: shell-wsl`,
     `      name: '${shellPath.replace(/'/g, "''")}'`,
     '    - id: fs-wsl',
     `      name: '${fsPath.replace(/'/g, "''")}'`,
+    ...(subprocessPath === undefined
+      ? []
+      : [
+          '    - id: subprocess-wsl',
+          `      name: '${subprocessPath.replace(/'/g, "''")}'`,
+        ]),
     ...(persistent === undefined
       ? []
       : [
@@ -638,7 +651,7 @@ export function transformPresetForWsl(
   searchPath?: string,
   jobsPath?: string,
   imagePath?: string,
-  options?: { dropSubagentDelegation?: boolean },
+  options?: { dropSubagentDelegation?: boolean; subprocessPath?: string | undefined },
 ): string {
   const lines = source.split('\n')
   const spans = topLevelSpans(lines)
@@ -687,7 +700,7 @@ export function transformPresetForWsl(
   if (source.includes('tool-jobs')) sawJobs = true
   const result = [...kept]
   if (result.length > 0 && result[result.length - 1] !== '') result.push('')
-  result.push(wslWorldGroup(shellPath, fsPath, sawEditor, persistent, sawSearch ? searchPath : undefined, jobsPath, sawJobs, imagePath))
+  result.push(wslWorldGroup(shellPath, fsPath, sawEditor, persistent, sawSearch ? searchPath : undefined, jobsPath, sawJobs, imagePath, options?.subprocessPath))
   return result.join('\n').replace(/\n{3,}/g, '\n\n').replace(/\n+$/, '\n')
 }
 
@@ -792,3 +805,4 @@ export function hostLacksSubagentGate(version: string | undefined): boolean {
 export function variantIdFor(sourceId: string): string {
   return `wsl-${sourceId.toLowerCase()}`
 }
+

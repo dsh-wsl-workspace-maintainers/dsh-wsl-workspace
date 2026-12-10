@@ -351,6 +351,13 @@ const WORLD_REGISTRY = [
     why: 'uses parseWslUnc only to word a diagnostic about an unverified UNC startup shape; it decides no world',
   },
   {
+    file: 'src/host/wsl-subprocess.ts',
+    why: 'the world\'s own subprocess runtime (issue #146): its pure mapping half — which distribution a cwd '
+      + 'names, the wsl.exe argv, the scrubbed child environment, the collected tail — is driven by '
+      + 'tests/wsl-subprocess.test.ts, but the decision it makes about the *world* is a spawn, which only a real '
+      + 'distribution answers; that case is a named skip wherever wsl.exe does not run',
+  },
+  {
     file: 'src/index.ts',
     why: 'the host mount: the variant pass, the data route and the per-session `DSH_WSL_DISTRO` contributor '
       + '(the branch #1238-1249 reads the same store the drive cells do). Exercised by tests/host-declare.mjs / host-materialize.mjs and, end to end, by the G5 session probe this issue defers',

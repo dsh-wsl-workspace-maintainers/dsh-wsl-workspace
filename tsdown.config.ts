@@ -51,6 +51,9 @@ export default defineConfig([
       // And the world's own image read, mounted beside the `tool-fs` row whose `read_image`
       // registration cannot reach this realm (issue #54).
       'wsl-image-tool': 'src/host/wsl-image-tool.ts',
+      // And the world's own subprocess runtime (issue #146), opt-in: it executes a tool's program
+      // inside the distribution and delegates terminal allocation back to the host runtime.
+      'wsl-subprocess': 'src/host/wsl-subprocess.ts',
     },
     outDir: 'lib',
     format: ['esm'],
