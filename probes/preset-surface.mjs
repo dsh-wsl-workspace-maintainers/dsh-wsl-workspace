@@ -252,14 +252,21 @@ const standard = byId.get('standard')
 const sourceDelegation = Array.isArray(standard?.rows)
   ? standard.rows.filter(entry => String(entry.moduleName ?? '').includes('dsh-tool-subagent')).length
   : -1
-const liveDelegation = wslIds.map(id => {
+const delegationOf = id => {
   const row = byId.get(id)
   return Array.isArray(row?.rows)
     ? row.rows.filter(entry => String(entry.moduleName ?? '').includes('dsh-tool-subagent')).length
     : -1
-})
+}
+const liveDelegation = Object.fromEntries(wslIds.map(id => [id, delegationOf(id)]))
+// Each variant copies its OWN source: `minimal` has no delegation rows, the other three have the
+// subagent/fork/control trio. "All four equal" is only correct while every variant drops them.
+const expectedDelegation = Object.fromEntries(wslIds.map(id => [id, delegationOf(id.slice('wsl-'.length))]))
+const matchesSource = Object.fromEntries(wslIds.map(id => [id, liveDelegation[id] === expectedDelegation[id]]))
 say('delegation-live', {
   sourceRows: sourceDelegation,
   variantRows: liveDelegation,
-  uniform: new Set(liveDelegation).size === 1,
+  expectedRows: expectedDelegation,
+  matchesSource,
+  allMatch: Object.values(matchesSource).every(Boolean),
 })

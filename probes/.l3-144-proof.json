@@ -1,19 +1,31 @@
 {
-  "at": "2026-12-10T08:40:45.660Z",
+  "at": "2026-12-10T08:45:19.789Z",
   "port": "3586",
-  "appliedAt": "2026-12-10T08:33:29.991Z",
+  "appliedAt": "2026-12-10T08:44:08.930Z",
   "worktreeVersion": "0.7.13",
   "deployedVersion": "0.7.13",
   "describeMatchesWorktree": true,
-  "verdictLine": "dsh-wsl-workspace: host unidentified host; WSL variants drop their copied delegation row (upstream gate absent, see #60)",
-  "namedHost": false,
-  "kept": false,
+  "verdictLine": "dsh-wsl-workspace: host 0.2.2-rc.5; WSL variants keep their copied delegation row (upstream gate present, see #144)",
+  "namedHost": true,
+  "kept": true,
   "delegationRows": {
-    "wsl-standard": 0,
-    "wsl-ptc": 0,
+    "wsl-standard": 3,
+    "wsl-ptc": 3,
     "wsl-minimal": 0,
-    "wsl-cordis": 0
+    "wsl-cordis": 3
   },
-  "allThree": false,
-  "ok": false
+  "expectedDelegation": {
+    "wsl-standard": 3,
+    "wsl-ptc": 3,
+    "wsl-minimal": 0,
+    "wsl-cordis": 3
+  },
+  "delegationMatchesSource": {
+    "wsl-standard": true,
+    "wsl-ptc": true,
+    "wsl-minimal": true,
+    "wsl-cordis": true
+  },
+  "allMatch": true,
+  "ok": true
 }

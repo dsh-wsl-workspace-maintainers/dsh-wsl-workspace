@@ -181,7 +181,7 @@ export const CHECKS = {
     { id: 'wsl-variant', where: { variant: 'wsl-ptc' }, expect: { present: true, duplicateEntries: 0, personaRow: true, personaSentence: 1, cwdPlaceholder: false, imageRows: 1 } },
     { id: 'wsl-variant', where: { variant: 'wsl-minimal' }, expect: { present: true, duplicateEntries: 0, personaRow: true, personaSentence: 0, personaComplete: true, imageRows: 1 } },
     { id: 'wsl-variant', where: { variant: 'wsl-cordis' }, expect: { present: true, duplicateEntries: 0, personaRow: true, personaSentence: 1, cwdPlaceholder: false, imageRows: 1 } },
-    { id: 'delegation-live', expect: { uniform: true } },
+    { id: 'delegation-live', expect: { allMatch: true, variantRows: { 'wsl-standard': 3, 'wsl-ptc': 3, 'wsl-minimal': 0, 'wsl-cordis': 3 } } },
   ],
 
   'equivalence.mjs': [

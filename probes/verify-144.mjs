@@ -63,7 +63,17 @@ const verdictLine = lines.at(-1) ?? ''
 
 const namedHost = /host 0\.2\.2-(?:alpha|rc)\.\d+|host 0\.2\.2\b/.test(verdictLine) && !/unidentified host/.test(verdictLine)
 const kept = /keep their copied delegation row/.test(verdictLine)
-const allThree = Object.values(delegationRows).every(count => count === 3)
+// The expected count is the source preset's own: `minimal` carries no delegation rows, the other
+// three carry the subagent / fork / control trio. "3 everywhere" would be wrong for wsl-minimal.
+const countDelegation = id => {
+  const row = byId.get(id)
+  return Array.isArray(row?.rows)
+    ? row.rows.filter(entry => String(entry.moduleName ?? '').includes('dsh-tool-subagent')).length
+    : -1
+}
+const expectedDelegation = Object.fromEntries(wslIds.map(id => [id, countDelegation(id.slice('wsl-'.length))]))
+const delegationMatchesSource = Object.fromEntries(wslIds.map(id => [id, delegationRows[id] === expectedDelegation[id]]))
+const allMatch = Object.values(delegationMatchesSource).every(Boolean)
 
 const proof = {
   at: new Date().toISOString(),
@@ -76,8 +86,10 @@ const proof = {
   namedHost,
   kept,
   delegationRows,
-  allThree,
-  ok: deployedVersion === worktreeVersion && namedHost && kept && allThree,
+  expectedDelegation,
+  delegationMatchesSource,
+  allMatch,
+  ok: deployedVersion === worktreeVersion && namedHost && kept && allMatch,
 }
 writeFileSync(join(HERE, '.l3-144-proof.json'), `${JSON.stringify(proof, null, 2)}\n`, 'utf8')
 say('deployment-144', proof)

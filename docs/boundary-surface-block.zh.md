@@ -579,19 +579,30 @@ L2 原来只问「叠在一起时会不会坏」，这一轮补了三个**恢复
 - **#22 三个 target 字段**：`prefix`/`text`/`suffix` 都能被追加；`complete: true` 的 minimal persona **按设计跳过**（`completeSkipped:true`，不是漏测）。
 - **#87 占位符**：追加句子里 `{{…}}` = false；宿主的 `{{model}}` 原样保留。
 - **#143 委派行窗口**：`hostLacksSubagentGate` 在 `0.2.1-rc.5`/`0.2.2-alpha.1` 为 true，在 `0.2.2-alpha.2`/`0.2.2-rc.5` 为 false；`transformPresetForWsl` 的 `drop` 开关对应保留/丢弃。
-- **#144 发包宿主的识别**：`archiveCandidates` 从 argv 里认出 `…\app.asar\…`；`hostFamilyVersion` 用这条候选从真安装的 `app.asar` 读出 `0.2.2-rc.5`。
+- **#144 发包宿主的识别**：`archiveCandidates` 从 argv 里认出 `…\app.asar\…`，`readArchiveMember` 在 Electron 里改用 `original-fs` 读档案；`hostFamilyVersion` 从真安装的 `app.asar` 读出 `0.2.2-rc.5`。
 - **#89 裸导入**：`lib/*.js` 的 bare specifier 全在宿主闭包白名单里，`unknown: []`。
 - **#47 依赖范围**：`js-yaml: ^4.3.2`，`pinnedTo4:true`。
 - **#5 producer**：源里有 `tool-jobs` 才挂 `/x/jobs.js`，没有就不挂。
 - **#105 重名**：四个 `wsl-*` 的 `duplicateEntries` 全 0、`read-image-wsl` 各 1。
 
-**一个真机发现（#144 在 Desktop 上是活的）**：宿主日志本轮仍打
+**一个真机发现（#144 在 Desktop 上是活的），分两次才修完**：宿主日志本轮先打
 
 ```
 dsh-wsl-workspace: host unidentified host; WSL variants drop their copied delegation row
 ```
 
-而 `app.asar` 里的宿主是 **0.2.2-rc.5**（`>= 0.2.2-alpha.2`，应该保留委派行）。`declarations` 也显示四个 `wsl-*` 都丢了 `tool-subagent`（源 `standard` 有 3 行）。根因：Desktop 后端以 **plain node** 形态跑时 `process.execPath` 是 runtime node、没有 `resourcesPath`，旧探针只从这两处找 `app.asar`，于是 fail-closed。**已修**：`archiveCandidates` 现在也扫 `argv`/`execArgv` 里的 `…\app.asar\…`；纯函数 fixture 与真 asar 读取都验证到 `0.2.2-rc.5`。**但运行中的宿主加载的是旧 `lib/`，本轮不重启（重启会中止这轮对话），所以真机日志要等下一次启动才会变。** 这是“已实现、未在真机验证”的一格，不写成通过。
+而 `app.asar` 里的宿主是 **0.2.2-rc.5**（`>= 0.2.2-alpha.2`，应该保留委派行），`declarations` 显示四个 `wsl-*` 都丢了 `tool-subagent`。**第一半**：旧探针只从 `process.resourcesPath`/`execPath` 找 `app.asar`，plain-node 后端这两处都不指向安装目录；改成也扫 `argv`/`execArgv` 里的 `…\app.asar\…`。重启后**仍是 `unidentified`**——**第二半**：Electron 把 `app.asar` 当**虚拟目录**，`statSync(archive).isFile()` 为 false、`openSync(archive)` 报 `ENOENT`（在真 Electron 里实测：`stat false/true`、`open fail ENOENT`），只有 `original-fs` 能看到真实文件。于是 `readArchiveMember` 改用 `original-fs`，并去掉 `isFile()` 门、用 `fstatSync(fd).size`。
+
+**部署后实测（2026-12-10 16:44:08 重启，`probes/verify-144.mjs`，证据 `probes/.l3-144-proof.json`）**：
+
+| 读数 | 值 |
+|---|---|
+| 日志 | `host 0.2.2-rc.5; WSL variants keep their copied delegation row (upstream gate present, see #144)` |
+| `describe.version` | `0.7.13 == package.json 0.7.13` |
+| `delegationRows` | `wsl-standard:3`、`wsl-ptc:3`、`wsl-minimal:0`、`wsl-cordis:3` |
+| 与各 source 对比 | 四条全部相等（`delegationMatchesSource` 全 true） |
+
+`wsl-minimal` 的 0 是**正确**的：源 `minimal` 本身没有委派行；不能把“四个都 3”当断言。
 
 ### 32.4 版本断言
 
@@ -708,7 +719,7 @@ dsh-wsl-workspace: host unidentified host; WSL variants drop their copied delega
 1. **#40 无锁**（理由见 §33.3）；**#95 只锁版本**，不锁 `lib/` 与 `src/` 内容。
 2. **P11 产品 pty** 仍未在探针里构造：`none: 缺宿主 terminals/node-pty/owner`；只有 `wrapForTty` 层与 §27.1 真会话。
 3. **真机客户端点击**：jsdom 覆盖了渲染与事件链，真浏览器点击是视觉/交互债，复现命令在 `probes/client-surface.out.txt` 同目录。
-4. **#144 的修复未在运行中的宿主验证**：源码与纯函数已绿，真机日志仍是 `unidentified host`，下一次启动才生效。
+4. **#144 已真机验证，但只验过 0.2.2-rc.5 这一台**：重启后的日志、四变体 `delegationRows`、`describe.version` 都对上了（§32.3）。别的宿主版本仍走同一个纯函数谓词，版本窗口有锁，但“另一台 Desktop 也能读到 asar”没有第二台机器可验。
 5. **契约漂移**：`run-all` 仍会在 WSL/内核变了时打 exit 2，旧读数要重读；本轮新增的日期/版本读数都带“测于”。
 
 ## 36. 这一轮的锁总量
@@ -724,4 +735,4 @@ dsh-wsl-workspace: host unidentified host; WSL variants drop their copied delega
 
 **四块各自的新章节**：§30 输入域（任务 1）、§31 等价类反证（任务 2）、§32 L3 补完（任务 3）、§33 过程控制（任务 4）。四块的新锁分别是 18 / 24 / 14+9+14 / 2+18 条，全部在 §34 的变异台里逐条咬过。
 
-**一条真 bug、一条真缺口**：`silent-catalog-truncation` 已修（有 `console.warn` 痕迹）；`#144` 的 host 识别已在源码修好，但运行中的宿主还加载旧 `lib/`，真机日志要下一次启动才会变。
+**一条真 bug、一条真缺口**：`silent-catalog-truncation` 已修（有 `console.warn` 痕迹）；`#144` 的 host 识别分两半修完（argv 候选 + `original-fs`），重启后真机日志与四个变体的委派行都已实测对上（`probes/.l3-144-proof.json`）。
