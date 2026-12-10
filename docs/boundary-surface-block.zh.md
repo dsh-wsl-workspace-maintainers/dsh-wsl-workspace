@@ -399,3 +399,29 @@
 **顺带补上的断言**：`encodeFrame` 出口检查 `line.slice(0,-1)` 不含 LF——这行本来是“由构造保证、无断言”，现在有断言兜未来改动。
 
 **最后一条落点（后台 `start()` 的 cwd）**：`start()` 仍然同步；新增 `WslShellExecutor.checkWorkdir(workdir, dshEnv)`，`startBackgroundJob` 改成 async，在 `shell.start()` 之前 `await` 它（服务上没有这个方法时跳过，向后兼容）。实测：缺目录 → 抛具名句子、`jobsCreated:0`；存在目录 → 放行；对真 executor 直接调 `checkWorkdir('/tmp')` 通过、`checkWorkdir('/dsh-boundary-missing-9c1f')` 抛。
+
+## 26. 回归锁：探针不再只打印
+
+之前的 21 个探针只打印读数，**一条都不会失败**——那是体检报告，不是机器。现在：
+
+- `probes/checks.mjs`：每个探针的每条读数该是什么，写成断言（精确值 / 正则 / 范围 / 必须存在）；
+- `probes/run-all.mjs`：一条命令跑完，逐条判定，**红一条就 exit 1**；
+- `probes/contract.json`：记录判定时的契约版本（`wsl --version` 第一行 + 内核 + node）。下次跑若版本变了，先打一行 `WARN contract drift`，提醒“所有在旧契约下测的格要重读”。
+
+**规模**：15 个探针、**87 条断言**、全跑 **37 秒**、15/15 绿。
+
+```
+node probes/run-all.mjs            # 全跑
+node probes/run-all.mjs --only=chain2
+node probes/run-all.mjs --from-files   # 只判已录读数，不重跑
+```
+
+**锁真的会咬人吗——变异测试**：
+
+| 拔掉的东西 | 结果 |
+|---|---|
+| `guardCwd` 里的 cwd 检查 | `integration` 红：`guard-missing.outcome: expected "refused", got "spawn reached"` ✅ |
+| `kill()` 里的 `removeStagedStdin` | `L2-stdin-cleanup` 红：`killed-stdin.leaked: expected false, got true` ✅ |
+| `webServer` 的缺席守卫 | **仍然绿** ❌ —— 失败发生在 `ctx.effect` 的回调里，被 Cordis 兜住，探针看不见 |
+
+最后一条是**已知弱锁**：`webServer` 那条守卫目前没有能咬住它的断言。要么给 mount 探针加一个“effect 里不许有错”的观测，要么承认它只有代码审。记在这里，不装作它已锁上。

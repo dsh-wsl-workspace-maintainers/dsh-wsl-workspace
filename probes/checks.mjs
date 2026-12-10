@@ -1,0 +1,143 @@
+/**
+ * The regression locks: what each probe's readings are supposed to say.
+ *
+ * Every entry names the probe, the JSON line id it checks, and the fields that must hold. A field can
+ * be an exact value, a `{ match }` regular expression, a `{ oneOf }` set, or `'truthy'`. The runner
+ * turns a mismatch into a failure, so this file is what makes the measurements below into locks
+ * rather than a report.
+ *
+ * Timing fields are deliberately ranges: a measurement that must be "under a second" is a contract;
+ * "564 ms" is a reading on one machine.
+ */
+export const CHECKS = {
+  'exec-boundary.mjs': [
+    { id: 'argv', expect: { code: 0 }, contains: ['[a b]', '[$HOME]', '[]', '[trail ]'] },
+    { id: 'newline', expect: { code: 7, lines: 2 } },
+    { id: 'stdin', expect: { code: 0 } },
+    { id: 'exit', expect: { signal: null }, where: { script: 'kill -9 $$' }, fields: { code: 9 } },
+    { id: 'exit', expect: { code: 9 }, where: { script: 'exit 9' } },
+    { id: 'exit', expect: { code: 137 }, where: { script: 'exit 137' } },
+    { id: 'cjk', expect: { chars: 1000, bytes: 3000 } },
+    { id: 'nul', expect: { bytes: 3, hex: '610062' } },
+    { id: 'env', expect: { bare: '[]', named: '[bar]', translated: '[/mnt/c/Temp]' } },
+    { id: 'cd', expect: { code: 0, out: '/tmp' }, where: { dir: '/tmp' } },
+    { id: 'cd', expect: { code: 0, out: '/mnt/c/Windows' }, where: { dir: 'C:\\Windows' } },
+    { id: 'cd', expect: { code: 0, out: '/' }, where: { dir: '/nope' } },
+    { id: 'cd', expect: { code: 4294967295 }, where: { dir: 'C:\\nope' } },
+    { id: 'timeout', expect: { killed: true, survivors: '0' } },
+  ],
+
+  'session-frame.mjs': [
+    { id: 'bootstrap', expect: { status: 0 } },
+    { id: 'echo', expect: { status: 0, stdout: 'hi\n' } },
+    { id: 'stdin', expect: { status: 0, stdout: 'hello\nworld\n' } },
+    { id: 'multiline', expect: { status: 1, stdout: 'one\ntwo\n' } },
+    { id: 'long-command', expect: { status: 0, stdout: '200000' } },
+    { id: 'cjk', expect: { chars: 1000, bytes: 3000 } },
+    { id: 'exit-shell', expect: { status: null }, notNull: ['exited'] },
+  ],
+
+  'discovery-share.mjs': [
+    { id: 'list-distros', expect: { code: 0, utf16: true } },
+    { id: 'missing-distro', expect: { code: 4294967295, onStdout: true, stderrBytes: 0 } },
+    { id: 'execfile-enoent', expect: { code: 'ENOENT' } },
+    { id: 'execfile-maxbuffer', expect: { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' } },
+    { id: 'share-trailing-space', expect: { code: 0, out: 'C' } },
+    { id: 'node-fs', expect: { ok: false, code: 'ERR_INVALID_ARG_VALUE' }, where: { label: 'nul' } },
+  ],
+
+  'unc-names.mjs': [
+    { id: 'read', expect: { ok: true }, where: { label: 'plain' } },
+    { id: 'read', expect: { ok: true }, where: { label: 'trailing-space' } },
+    { id: 'read', expect: { ok: false, code: 'ENOENT' }, where: { label: 'one-backslash' } },
+    { id: 'read', expect: { ok: true }, where: { label: 'real-newline' } },
+    { id: 'read', expect: { ok: false, code: 'ENOENT' }, where: { label: 'file-case-flipped' } },
+    { id: 'distro-case-upper', expect: { ok: true } },
+  ],
+
+  'gaps.mjs': [
+    { id: 'concurrent-exec', expect: { a: 'A', b: 'B' } },
+    { id: 'double-frame', expect: { first: { status: 0, out: 'one\n' }, second: { status: 0, out: 'two\n' } } },
+    { id: 'user', expect: { code: 0, out: 'root 0' }, where: { user: 'root' } },
+    { id: 'user', expect: { code: 4294967295 }, where: { user: 'nope_9c1f' } },
+    { id: 'cwd-unc', expect: { code: 0, out: 'ok' } },
+    { id: 'path-fallback', expect: { ok: true } },
+    { id: 'distro-guard', expect: { threw: true }, where: { name: '../x' } },
+    { id: 'distro-guard', expect: { threw: false }, where: { name: 'a b' } },
+  ],
+
+  'integration.mjs': [
+    { id: 'guard-missing', expect: { outcome: 'refused' } },
+    { id: 'guard-existing', expect: { outcome: 'spawn reached' } },
+    { id: 'guard-login-shell-skipped', expect: { outcome: 'spawn reached' } },
+    { id: 'mount-as-shipped', expect: { ok: true, applyRan: false } },
+    { id: 'mount-inject-dropped', expect: { ok: true, applyRan: true } },
+  ],
+
+  'chain2-jobs.mjs': [
+    { id: 'job-request', expect: { onExpiry: 'none', started: 1, sources: 2 } },
+    { id: 'job-cancel', expect: { killed: true } },
+    { id: 'job-explicit-workdir', expect: { workdir: '/tmp' } },
+    { id: 'job-stdin', expect: { stdin: 'hello' } },
+    { id: 'job-no-jobs', expect: { threw: true } },
+    { id: 'job-no-shell', expect: { threw: true } },
+    { id: 'job-pre-aborted', expect: { threw: true, name: 'AbortError' } },
+    { id: 'job-cwd-guard', expect: { threw: true, jobsCreated: 0 } },
+  ],
+
+  'chain3-9.mjs': [
+    { id: 'guard-root', expect: { '9p-unc': true, '9p-legacy': true, smb: false, drive: false } },
+    { id: 'guard-deny-write-9p', expect: { refused: true } },
+    { id: 'guard-allow-readonly', expect: { refused: false } },
+    { id: 'guard-allow-drive', expect: { refused: false } },
+    { id: 'guard-other-tool', expect: { refused: false } },
+    { id: 'grep-basic', expect: { matches: 3, newlineNameIntact: true } },
+    { id: 'grep-bad-pattern', expect: { threw: true, name: 'SearchError' } },
+    { id: 'grep-pre-aborted', expect: { threw: true, name: 'SearchError' } },
+    { id: 'grep-absent-dir', expect: { threw: true } },
+  ],
+
+  'chain4-5.mjs': [
+    { id: 'image-io', expect: { resolved: 1, statted: 1, readCap: 2000000, saved: { mediaType: 'image/png', name: 'pic.png' } } },
+    { id: 'image-no-fs', expect: { ok: false } },
+    { id: 'image-no-attachments', expect: { ok: false } },
+    { id: 'terminal-spawn-request', expect: { request: { type: 'wsl' } } },
+    { id: 'terminal-no-service', expect: { ok: false } },
+    { id: 'terminal-no-owner', expect: { ok: false } },
+  ],
+
+  'chain7-10.mjs': [
+    { id: 'fs-construct', expect: { ok: true } },
+    { id: 'fs-read', expect: { type: 'file', bytes: 'hello fs' } },
+    { id: 'fs-absent', expect: { stat: 'undefined' } },
+    { id: 'materialize', expect: { applyRan: true } },
+  ],
+
+  'chain8-dispatch.mjs': [
+    { id: 'route-registered', expect: { count: 1, kind: 'exact' } },
+    { id: 'describe', expect: { status: 200 }, contains: ['wslConnectionCheck', 'variantStatus'] },
+    { id: 'check-exists', expect: { status: 200, body: { ok: true, value: { exists: true, isDirectory: true } } } },
+    { id: 'check-absent', expect: { status: 200, body: { ok: true, value: { exists: false, isDirectory: false } } } },
+    { id: 'check-bad-distro', expect: { status: 200, body: { ok: false } } },
+    { id: 'check-bad-path', expect: { status: 200, body: { ok: false } } },
+    { id: 'conn-check', expect: { status: 200, body: { ok: true } } },
+    { id: 'unknown-method', expect: { status: 200, body: { ok: false } }, contains: ['unknown method'] },
+  ],
+
+  'chain10-materialize.mjs declaration': [
+    { id: 'declaration-mode', expect: { registered: 1, registeredId: 'wsl-standard', registeredPlugins: 2, status: { state: 'ok', produced: 1, sources: 1, failed: 0 } } },
+  ],
+  'chain10-materialize.mjs directory': [
+    { id: 'directory-mode', expect: { written: ['wsl-standard'], writtenHasComposition: true, status: { state: 'ok', produced: 1 } } },
+  ],
+
+  'L2-stdin-cleanup.mjs': [
+    { id: 'normal-stdin', expect: { stdout: 'hello-normal', leaked: undefined, dispose: 'ok' } },
+    { id: 'killed-stdin', expect: { modeDuring: '-rw-------', leaked: false, fileExistedDuringCommand: true, dispose: 'ok' } },
+  ],
+
+  'L2-stdin-timeout.mjs': [
+    { id: 'timeout-run', expect: { timedOut: true, aborted: false } },
+    { id: 'timeout-cleanup', expect: { leaked: false } },
+  ],
+}

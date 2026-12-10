@@ -104,3 +104,6 @@ const withDeadline = (promise, ms, label) => Promise.race([
     leaked: Number(after) > Number(before),
   })
 }
+// The pending frame's poll loop keeps the event loop alive after the readings are printed; the locks
+// only care about the readings, so the probe exits once it has said its piece.
+process.exit(0)
