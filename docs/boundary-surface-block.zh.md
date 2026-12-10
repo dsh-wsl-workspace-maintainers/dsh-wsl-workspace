@@ -699,7 +699,9 @@ dsh-wsl-workspace: host unidentified host; WSL variants drop their copied delega
 | #49 | 引用不翻译 | `client-surface` | CAUGHT |
 | #36 | `decodeWslOutput` 恒 UTF-8 | `equivalence` | CAUGHT |
 
-**18/18 CAUGHT**，每次还原后 `git diff` 为空。变异台默认不进 `run-all`（它要改源码，不能和全跑并发），单独 `node probes/mutate.mjs`。
+**18/18 CAUGHT**，88 秒，每次还原后 `git diff` 为空。变异台默认不进 `run-all`（它要改源码，不能和全跑并发），单独 `node probes/mutate.mjs`。
+
+**边界不是每一条都能“删实现”**：P1 的 `ENAMETOOLONG`、P2 的 NUL 拒绝、P6 的 timer 语义、P10 的奇偶阈值里，前三类是 Node/Windows/WSL 的边界，产品代码里没有一行可以删；这类锁用“读数在边界两侧分叉”固定，变异测试只适用于产品自己写的那一段（编码 sniff、`joinUnc`、stdin 护栏、cwd 守卫）。所以 18 条变异覆盖的是**每个新探针里由本仓实现决定的锁**，不是 81 条新断言逐一各有一条变异。
 
 ## 35. 剩余风险
 
