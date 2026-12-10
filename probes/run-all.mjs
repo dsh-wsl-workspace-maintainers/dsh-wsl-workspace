@@ -56,6 +56,8 @@ const REQUIRES = {
   'chain4-5.mjs': null,
   'chain8-dispatch.mjs': null,
   'L3-host.mjs': 'P-HOST-UP',
+  'L3-tools.mjs': 'P-HOST-UP',
+  'L2-extended.mjs': 'P-WSL-UP',
 }
 
 /** How one expectation reads an actual value. */

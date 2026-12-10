@@ -1,0 +1,10 @@
+{"id":"host","ok":true,"bridge":true}
+{"id":"create","status":200,"ok":true,"sessionId":"session-b046d8a0-fdc4-48e0-a20d-b00615ab69ed","preset":"reused","cwd":null}
+{"id":"bash-pwd","ok":true,"text":"{\"callId\":\"c1\",\"result\":{\"isError\":false,\"content\":[{\"type\":\"text\",\"text\":\"/mnt/d/MyProject/dsh-wsl-workspace\\nLinux\\n\"}],\"value\":{\"kind\":\"foreground\",\"exitCode\":0,\"signal\":null,\"timedOut\":false,\"abor","ms":24}
+{"id":"bash-persistence","ok":true,"text":"{\"callId\":\"c1\",\"result\":{\"isError\":false,\"content\":[{\"type\":\"text\",\"text\":\"l3-ok\\n\"}],\"value\":{\"kind\":\"foreground\",\"exitCode\":0,\"signal\":null,\"timedOut\":false,\"aborted\":false,\"timeoutMs\":120000,\"stdou"}
+{"id":"bash-stdin","ok":true,"text":"{\"callId\":\"c1\",\"result\":{\"isError\":false,\"content\":[{\"type\":\"text\",\"text\":\"hello-l3\"}],\"value\":{\"kind\":\"foreground\",\"exitCode\":0,\"signal\":null,\"timedOut\":false,\"aborted\":false,\"timeoutMs\":120000,\"stdo"}
+{"id":"bash-cancel","ok":false,"ms":1511,"text":"{\"ok\":false,\"error\":\"TIMEOUT\",\"message\":\"operation exceeded 1500ms\",\"telemetry\":{\"arm\":\"bridge\",\"sessionId\":\"session-b046d8a0-fdc4-48e0-a20d-b00615ab69ed\",\"cwd\":\"D:/MyProject/dsh-wsl-workspace\",\"provi"}
+{"id":"terminal-open","ok":false,"text":"{\"ok\":false,\"error\":\"TOOL_NOT_ALLOWED\",\"message\":\"tool is not allowlisted: wsl_terminal\",\"telemetry\":{\"arm\":\"bridge\",\"sessionId\":\"session-b046d8a0-fdc4-48e0-a20d-b00615ab69ed\",\"cwd\":\"D:/MyProject/dsh-"}
+{"id":"grep","ok":true,"text":"{\"callId\":\"c1\",\"result\":{\"isError\":false,\"content\":[{\"type\":\"text\",\"text\":\"Found 1 match\\n\\n/etc/passwd\\nLine 1: root:x:0:0:root:/root:/bin/bash\"}],\"meta\":{\"shape\":\"matches\",\"files\":[{\"path\":\"/etc/pas"}
+{"id":"read-image","ok":false,"text":"{\"ok\":false,\"error\":\"TOOL_NOT_ALLOWED\",\"message\":\"tool is not allowlisted: read_image\",\"telemetry\":{\"arm\":\"bridge\",\"sessionId\":\"session-b046d8a0-fdc4-48e0-a20d-b00615ab69ed\",\"cwd\":\"D:/MyProject/dsh-ws"}
+{"id":"close","status":200,"ok":true}

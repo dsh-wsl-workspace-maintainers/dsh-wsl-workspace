@@ -443,7 +443,7 @@ node probes/run-all.mjs --from-files   # 只判已录读数，不重跑
 
 **它抓到了一件 L1/L2 抓不到的事**：部署的是 **0.7.12**，而本分支是 **0.7.13**；本分支新加的 `wslConnectionCheck` 在部署上返回 `unknown method`。也就是说——**真机跑的永远不是你的分支，除非你部署它**。这条必须写在最显眼的地方，否则“L3 绿了”会被读成“我的改动没问题”。
 
-**没覆盖到的**：工具级（`bash`/`wsl_terminal`/`read_image` 经会话调用）需要 backroom 的 sessions 门或测试桥，两者都关着（`403 disabled`、`testBridge.enabled:false`）。按 skill 的铁律，不为了开一扇门去重启宿主。所以 L3 目前覆盖的是 **路由 → dispatch → WSL**，不是 **模型 → 工具 → WSL**。
+**工具级 L3（`probes/L3-tools.mjs`）**：backroom 的门和测试桥默认打开后，`dispatchTool` 走的是宿主自己的 `tools.execute`——也就是模型工具调用同一条路：\n\n| 读数 | 值 |\n|---|---|\n| createSession | `wsl-standard`，cwd `//wsl.localhost/Ubuntu/home/ruler`（复用已有会话，避免 3 枚/小时的名额） |\n| `bash` `pwd; uname -s` | `/mnt/d/MyProject/dsh-wsl-workspace` + `Linux`——真的在发行版里 |\n| 持久 shell | 上一发 `export L3_MARK`，下一发 `echo` 回 `l3-ok` |\n| stdin | `cat` 收到 `hello-l3` |\n| 取消（signalMs 1500） | `ok:false` + `TIMEOUT operation exceeded 1500ms` |\n| `grep` | 真 WSL grep 回 `root` 命中 |\n| `wsl_terminal` / `read_image` | `TOOL_NOT_ALLOWED`——桥的白名单只有 `terminal`，而 WSL 世界里工具叫 `wsl_terminal` |\n\n**桥的三个坑**（都实测过）：请求体是 `{op, params:{...}}`（参数不在顶层，放顶层会回 `CWD_INVALID`）；`bash` 工具要求 `description`，缺了就 `INVALID_ARGS`；建会话 3 枚/小时，探针先读 owned 账本复用，拿不到才新建，429 就具名跳过。\n\n**仍然没覆盖**：`wsl_terminal` 与 `read_image` 被桥的白名单挡在外面——要覆盖它们，要么宿主用 `DSH_BACKROOM_BRIDGE_TOOLS` 放行这两个名字，要么走 sessions 门发一条真 prompt（要模型 token）。
 
 ## 28. 失败分三类 + 前置探针
 
@@ -454,3 +454,17 @@ node probes/run-all.mjs --from-files   # 只判已录读数，不重跑
 - **退出码三分**：`0` 全绿 / `1` 我们的锁红了 / `2` 机器或契约变了（前置失败或 `wsl --version` 漂移），并打印分类句。
 
 **顺带把那条弱锁修好了**：`webServer` 缺席分支加了一行 `console.warn`。原来“有不守卫”和“没有守卫”在探针看来一模一样，因为 Cordis 把 effect 回调里的抛错吞掉了；现在这条分支有可观测的痕迹，`integration` 断言 `warns:1`。变异测试：删掉守卫 → `mount-inject-dropped.warns: expected 1, got 0`，红。
+
+## 29. L2 扩到「出事之后」
+
+L2 原来只问「叠在一起时会不会坏」，这一轮补了三个**恢复类**组合（`probes/L2-extended.mjs`）：
+
+| 组合 | 读数 |
+|---|---|
+| 取消一个在飞的帧 → 复用同一会话 | `aborted:true`，下一发 `echo after-cancel` → `after-cancel`、exit 0 |
+| 超时（800 ms）→ 复用同一会话 | `timedOut:true`，下一发 `echo after-timeout` → `after-timeout` |
+| 两个会话各自带 stdin 并发 | 各自拿到 `session-A` / `session-B`；`dsh-stdin-*` 计数 0 → 0 → 0 |
+
+第三条顺带证明了确定性路径没有串号：两个会话的 nonce 不同，文件不同，各自被自己的 `rm -f` 清掉。
+
+**当前锁的总量**：18 个探针运行、**107 条断言**、全跑 **46.5 秒**、18/18 绿。

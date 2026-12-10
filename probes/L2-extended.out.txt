@@ -1,0 +1,3 @@
+{"id":"cancel-then-reuse","cancelled":{"aborted":true,"timedOut":false},"after":{"stdout":"after-cancel","exitCode":0}}
+{"id":"timeout-then-reuse","slow":{"timedOut":true},"after":{"stdout":"after-timeout"}}
+{"id":"parallel-stdin","a":"session-A","b":"session-B","before":"0","during":"0","after":"0"}

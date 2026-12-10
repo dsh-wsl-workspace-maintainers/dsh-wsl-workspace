@@ -141,6 +141,24 @@ export const CHECKS = {
     { id: 'timeout-cleanup', expect: { leaked: false } },
   ],
 
+  'L2-extended.mjs': [
+    { id: 'cancel-then-reuse', expect: { cancelled: { aborted: true, timedOut: false }, after: { stdout: 'after-cancel', exitCode: 0 } } },
+    { id: 'timeout-then-reuse', expect: { slow: { timedOut: true }, after: { stdout: 'after-timeout' } } },
+    { id: 'parallel-stdin', expect: { a: 'session-A', b: 'session-B', before: '0', during: '0', after: '0' } },
+  ],
+
+  'L3-tools.mjs': [
+    { id: 'host', expect: { ok: true, bridge: true } },
+    { id: 'create', expect: { status: 200, ok: true } },
+    { id: 'bash-pwd', expect: { ok: true }, contains: ['Linux'] },
+    { id: 'bash-persistence', expect: { ok: true }, contains: ['l3-ok'] },
+    { id: 'bash-stdin', expect: { ok: true }, contains: ['hello-l3'] },
+    { id: 'bash-cancel', expect: { ok: false }, contains: ['TIMEOUT'] },
+    { id: 'grep', expect: { ok: true }, contains: ['root'] },
+    { id: 'read-image', expect: { ok: false }, contains: ['TOOL_NOT_ALLOWED'] },
+    { id: 'close', expect: { status: 200, ok: true } },
+  ],
+
   'L3-host.mjs': [
     { id: 'host', expect: { ok: true } },
     { id: 'describe', expect: { status: 200, ok: true } },
@@ -151,6 +169,6 @@ export const CHECKS = {
     { id: 'check-absent', expect: { status: 200, exists: false } },
     { id: 'list-dir', expect: { status: 200, ok: true } },
     { id: 'connection', expect: { status: 200 } },
-    { id: 'sessions-door', expect: { disabled: true } },
+    { id: 'sessions-door', expect: { status: 200 } },
   ],
 }
