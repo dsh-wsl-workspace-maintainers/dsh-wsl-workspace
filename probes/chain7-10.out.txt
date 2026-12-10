@@ -1,0 +1,5 @@
+{"id":"fs-construct","ok":true}
+{"id":"fs-read","displayPath":"/tmp/dsh-boundary-fs/a.txt","type":"file","size":9,"bytes":"hello fs"}
+{"id":"fs-escape","resolved":"/etc/hostname"}
+{"id":"fs-absent","stat":"undefined"}
+{"id":"materialize","applyRan":true,"home":"D:\\Temp\\dsh-boundary-home2-2i1YPb","entries":[]}

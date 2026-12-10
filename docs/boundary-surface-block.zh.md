@@ -331,9 +331,9 @@
 | 4 | `read_image` | **实测（桩）** | 字节上限 = `min(maxImageBytes, maxMessageImageBytes)` = 2 000 000；顺序是「服务 → MIME 白名单 → 路由能力 → resolve/stat/readBytes → 嗅探 → saveImage」；缺 fs / 缺 attachments 各有具名拒绝 |
 | 5 | `wsl_terminal` | **实测（桩）** | `open` → `spawn(owner,{type:'wsl',cwd})`；`list` 空 → 提示；`send` 无会话会自己开一个；缺 terminals / 缺 owner 各有具名拒绝 |
 | 6 | 宿主 shell | **实测** | 同 #1 的 spawn 层 + cwd 守卫（§21 #6） |
-| 7 | 宿主 `fs` | **未测** | `WslFileSystem` 需要完整宿主 FS 基类，尚未构造 |
-| 8 | 客户端 → 路由 | **部分** | handler 前置检查与 body 上限实测；`dispatch` 的 11 个 method 仍只有静态审 |
+| 7 | 宿主 `fs` | **实测** | `WslFileSystem` 可构造；`resolve('a.txt')` → `/tmp/dsh-boundary-fs/a.txt`、`stat` 报 file / 9 字节、`readBytes` 读回 `hello fs`；不存在 → `stat` 返回 `undefined`（不抛）；`resolve('../../etc/hostname')` → `/etc/hostname`——**resolve 本身不做沙箱**，读边界由谁管不在这份文件里 |
+| 8 | 客户端 → 路由 | **实测** | 挂真 handler + 真 `dispatch`：`describe` 返回完整 method 表；`check` 的存在/不存在/坏 distro/相对路径四种信封；`wslConnectionCheck` → connected；`listDir` 返回条目；未知 method → `unknown method "nope"`（11 个里已跑 7 个） |
 | 9 | `run_code` 守卫 | **实测** | 9P 两种拼写 true、SMB/盘符 false；`workspace-write` + 9P 拒；`read-only`、盘符、别的工具都放行 |
-| 10 | 装载 / 变体材料化 | **部分** | 空宿主挂载跑通；写进 `DSH_HOME` 的产物未验 |
+| 10 | 装载 / 变体材料化 | **部分** | 空宿主 `applyRan=true`，但 `DSH_HOME` 下**一个文件都没有**——没有 roster 就没有变体可写；这条链的底层只在有 preset 源时才被走到 |
 
 **探针**：`chain2-jobs.mjs`、`chain3-9.mjs`、`chain4-5.mjs`；读数在同名 `.out.txt`。
