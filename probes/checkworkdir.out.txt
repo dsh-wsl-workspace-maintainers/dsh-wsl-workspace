@@ -1,0 +1,2 @@
+{"path":"/dsh-boundary-missing-9c1f","threw":true,"message":"wsl-shell: the working directory \"/dsh-boundary-missing-9c1f\" does not"}
+{"path":"/tmp","threw":false}

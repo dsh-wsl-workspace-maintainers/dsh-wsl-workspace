@@ -556,14 +556,14 @@ export function apply(ctx: Context, config?: Config): void {
       // is one registration of a background bash and one shape of job for `job_list` to read. It is
       // not the persistent shell's process, which is what the tool description says.
       if (args.run_in_background === true) {
-        return {
-          kind: 'background' as const,
-          ...startBackgroundJob(ctx, {
-            command: args.command,
-            ...(args.workdir === undefined ? {} : { workdir: args.workdir }),
-            ...(args.stdin === undefined ? {} : { stdin: args.stdin }),
-          }, exec as unknown as Parameters<typeof startBackgroundJob>[2]),
-        }
+        // `startBackgroundJob` is async since the cwd guard moved into it (docs §24): the job is
+        // only created once the workdir is known to exist.
+        const job = await startBackgroundJob(ctx, {
+          command: args.command,
+          ...(args.workdir === undefined ? {} : { workdir: args.workdir }),
+          ...(args.stdin === undefined ? {} : { stdin: args.stdin }),
+        }, exec as unknown as Parameters<typeof startBackgroundJob>[2])
+        return { kind: 'background' as const, ...job }
       }
       // The session's deadline helper treats nonpositive values as an internal
       // no-timer sentinel. A foreground tool call must not expose that sentinel.

@@ -273,6 +273,27 @@ export class WslShellExecutor extends ShellExecutor {
   }
 
   /**
+   * Refuse a workdir that cannot exist, before a background job is created around it.
+   *
+   * `start()` is synchronous by contract — it hands back a live handle — so the async check that
+   * `execute`/`run` do inline cannot happen there. The jobs tool is the one user-facing caller that
+   * goes through `start()`, and its own `execute` is async, so it asks this method first
+   * (docs/boundary-surface-block.zh.md §24, the last open anchor).
+   * @param workdir - the workdir the job would run in.
+   * @param dshEnv - the session fact, when the caller has one; it may name the distribution.
+   * @returns nothing; throws the same sentence the inline guard throws.
+   */
+  async checkWorkdir(workdir: string, dshEnv?: Record<string, string>): Promise<void> {
+    const spec = {
+      command: 'true',
+      workdir,
+      ...(dshEnv === undefined ? {} : { dshEnv }),
+    } as ShellExecSpec
+    const plan = this.plan(spec)
+    await assertLinuxCwdExists(plan.distro, plan.linuxCwd)
+  }
+
+  /**
    * Refuse a missing working directory on the path that would otherwise run the command in `/`.
    *
    * Only the bare `-c` shape needs it: the login-shell command already carries `cd … &&`. The check

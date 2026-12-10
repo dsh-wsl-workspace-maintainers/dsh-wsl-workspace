@@ -366,7 +366,7 @@
 | stderr 必须排空 | `wsl-bash-session.ts:405` 监听 | ✅ |
 | 清理只杀带 token 的进程 | `wsl-bash-session.ts:965` | ✅ |
 | `--cd` 目录存在（裸 `-c`） | `shell.ts` `assertLinuxCwdExists` | ✅ |
-| `--cd` 目录存在（后台 `start()`） | 无 | ❌ **同步 API，仍是盲区** |
+| `--cd` 目录存在（后台 `start()`） | `WslShellExecutor.checkWorkdir` + `wsl-jobs.ts` 在 `shell.start()` 前 await 它 | ✅ **已修（§25 末段）** |
 | 取消/超时归因 | `shell.ts:565-566` | ✅（但对首次读 `.signal` 的时机敏感，§20 #4） |
 | 服务缺席具名 | 23 处 `ctx.get` 里 22 处 + `webServer` 已修 | ✅ |
 | 发行版名 / NUL 拼不进 UNC | `shared/paths.ts:105` | ✅ |
@@ -377,7 +377,7 @@
 | grep 取消 | `wsl-search.ts:890` `signal` + `SIGKILL` | ✅（§22 #3） |
 | 后台 job 不设超时 | `wsl-jobs.ts:251` `onExpiry:'none'` | ✅ |
 
-**16 条里 14 条接上、1 条由断言兜住、1 条没接**：后台 `start()` 的 cwd（同步 API，异步守卫接不上）。上一轮列的三条已处理两条：临时文件已修（§25），帧一行已加断言。
+**16 条全部接上。** 上一轮开着的三条：临时文件已修、帧一行已加断言、后台 `start()` 的 cwd 由 `checkWorkdir` 加 jobs 工具在起 job 前 await 兜住（同步 API 不动）。
 
 ## 25. 修掉 §23 B：确定性 stdin 路径 + 杀进程时清理
 
@@ -397,3 +397,5 @@
 | 断言 | `tsc --noEmit` exit 0（改前改后各一次） |
 
 **顺带补上的断言**：`encodeFrame` 出口检查 `line.slice(0,-1)` 不含 LF——这行本来是“由构造保证、无断言”，现在有断言兜未来改动。
+
+**最后一条落点（后台 `start()` 的 cwd）**：`start()` 仍然同步；新增 `WslShellExecutor.checkWorkdir(workdir, dshEnv)`，`startBackgroundJob` 改成 async，在 `shell.start()` 之前 `await` 它（服务上没有这个方法时跳过，向后兼容）。实测：缺目录 → 抛具名句子、`jobsCreated:0`；存在目录 → 放行；对真 executor 直接调 `checkWorkdir('/tmp')` 通过、`checkWorkdir('/dsh-boundary-missing-9c1f')` 抛。

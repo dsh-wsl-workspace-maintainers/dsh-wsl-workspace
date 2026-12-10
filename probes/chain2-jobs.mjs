@@ -15,7 +15,7 @@ const say = (id, fields) => console.log(JSON.stringify({ id, ...fields }))
 
 const seen = { resolve: [], start: [], jobs: [] }
 
-function makeCtx({ withJobs = true, withShell = true, withEnv = true } = {}) {
+function makeCtx({ withJobs = true, withShell = true, withEnv = true, cwdGuard } = {}) {
   const ctx = new Context()
   if (withJobs) {
     ctx.provide('jobs')
@@ -37,6 +37,7 @@ function makeCtx({ withJobs = true, withShell = true, withEnv = true } = {}) {
         seen.resolve.push(request)
         return { ...request, resolved: true }
       },
+      ...(cwdGuard === undefined ? {} : { async checkWorkdir(path) { if (cwdGuard === 'throw') throw new Error('wsl-shell: the working directory does not exist') } }),
       start(spec) {
         seen.start.push(spec)
         let release
@@ -64,7 +65,7 @@ const exec = { signal: undefined, agent: { id: 'agent-1', session: { id: 'sess-1
 // 1. The happy path: what request does it build?
 {
   const ctx = makeCtx()
-  const { jobId } = startBackgroundJob(ctx, { command: 'sleep 5; echo done' }, exec)
+  const { jobId } = await startBackgroundJob(ctx, { command: 'sleep 5; echo done' }, exec)
   const spec = seen.resolve[0] ?? {}
   say('job-request', {
     jobId,
@@ -84,7 +85,7 @@ const exec = { signal: undefined, agent: { id: 'agent-1', session: { id: 'sess-1
 {
   seen.resolve.length = 0
   const ctx = makeCtx()
-  startBackgroundJob(ctx, { command: 'true', workdir: '/tmp' }, exec)
+  await startBackgroundJob(ctx, { command: 'true', workdir: '/tmp' }, exec)
   say('job-explicit-workdir', { workdir: seen.resolve[0]?.workdir ?? null })
 }
 
@@ -92,22 +93,32 @@ const exec = { signal: undefined, agent: { id: 'agent-1', session: { id: 'sess-1
 {
   seen.resolve.length = 0
   const ctx = makeCtx()
-  startBackgroundJob(ctx, { command: 'cat', stdin: 'hello' }, exec)
+  await startBackgroundJob(ctx, { command: 'cat', stdin: 'hello' }, exec)
   say('job-stdin', { stdin: seen.resolve[0]?.stdin ?? null })
 }
 
 // 5. The absence branches: no jobs registry, no shell, and an already-cancelled call.
 for (const [id, options] of [['no-jobs', { withJobs: false }], ['no-shell', { withShell: false }]]) {
   try {
-    startBackgroundJob(makeCtx(options), { command: 'true' }, exec)
+    await startBackgroundJob(makeCtx(options), { command: 'true' }, exec)
     say(`job-${id}`, { threw: false })
   } catch (error) {
     say(`job-${id}`, { threw: true, message: String(error.message).slice(0, 70) })
   }
 }
 try {
-  startBackgroundJob(makeCtx(), { command: 'true' }, { ...exec, signal: AbortSignal.abort() })
+  await startBackgroundJob(makeCtx(), { command: 'true' }, { ...exec, signal: AbortSignal.abort() })
   say('job-pre-aborted', { threw: false })
 } catch (error) {
   say('job-pre-aborted', { threw: true, name: error.name ?? null })
+}
+// 6. The background path asks the executor's cwd guard before it creates a job.
+{
+  seen.jobs.length = 0
+  try {
+    await startBackgroundJob(makeCtx({ cwdGuard: 'throw' }), { command: 'true', workdir: '/nope-9c1f' }, exec)
+    say('job-cwd-guard', { threw: false })
+  } catch (error) {
+    say('job-cwd-guard', { threw: true, jobsCreated: seen.jobs.length, message: String(error.message).slice(0, 60) })
+  }
 }

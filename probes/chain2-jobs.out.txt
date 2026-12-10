@@ -5,3 +5,4 @@
 {"id":"job-no-jobs","threw":true,"message":"background jobs unavailable: this deployment mounts no jobs registry ("}
 {"id":"job-no-shell","threw":true,"message":"background jobs unavailable: the WSL world provides no shell with back"}
 {"id":"job-pre-aborted","threw":true,"name":"AbortError"}
+{"id":"job-cwd-guard","threw":true,"jobsCreated":0,"message":"wsl-shell: the working directory does not exist"}

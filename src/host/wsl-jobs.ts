@@ -217,11 +217,11 @@ export function renderRead(read: { delta: string; lossy: boolean; stdoutSpillPat
  * @param exec - the tool execution, whose agent owns the job.
  * @returns the registry job id.
  */
-export function startBackgroundJob(
+export async function startBackgroundJob(
   ctx: Context,
   args: { command: string, workdir?: string, stdin?: string },
   exec: ToolExecution,
-): { jobId: string } {
+): Promise<{ jobId: string }> {
   const jobs = ctx.get('jobs') as unknown as JobsFace | undefined
   if (jobs === undefined) {
     throw new Error('background jobs unavailable: this deployment mounts no jobs registry (load @deepseek-ai/dsh-jobs and @deepseek-ai/dsh-tool-jobs)')
@@ -242,6 +242,13 @@ export function startBackgroundJob(
   // own configured cwd (or the host process's), which in a WSL world is a
   // Windows directory the distribution cannot use.
   const workdir = args.workdir ?? exec.agent?.session?.header?.cwd
+  // `start()` is synchronous, so the executor's async cwd guard cannot run there. This producer's
+  // own caller is async, so the check happens here, before a job is created around a directory that
+  // would silently have run in `/` (docs §24, the last open anchor).
+  const checkWorkdir = (shell as { checkWorkdir?: (path: string, env?: Record<string, string>) => Promise<void> }).checkWorkdir
+  if (typeof checkWorkdir === 'function' && workdir !== undefined) {
+    await checkWorkdir.call(shell, workdir, dshEnv)
+  }
   const request = {
     command: args.command,
     // A job is started precisely so it can outlive one command's timeout:
