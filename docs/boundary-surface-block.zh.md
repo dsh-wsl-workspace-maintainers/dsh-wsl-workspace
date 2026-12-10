@@ -320,3 +320,20 @@
 5. **B8 handler 侧**：把 `isLoopback`/`isLoopbackHost`/`json`/`readBody` 与 handler 文本从 `index.ts` 取出，用 Node 的 `stripTypeScriptTypes` 去类型后挂在请求/响应替身上跑：GET→405、非 loopback→403、`Host` 重绑定→403、`[::1]`→200、错 content-type→403、`params` 非对象→400、`method:"nope"` 原样到达 `dispatch`。
 6. **cwd 守卫的集成实测**（`probes/integration.mjs`）：用 `loginShell: false` 建真 executor，把 subprocess 服务换成一个“一被 spawn 就抛 MARKER”的桩 —— 缺目录 → `refused`（spawn 没到）；存在的目录 → `spawn reached`；`loginShell: true` → 不检查（有 `cd` 兜底）。成本：分享已暖时首次 562 ms、稳定 1–2 ms；同步版首次曾量到 **10.3 s**（WSL 冷启动），这正是把守卫改成 async 的原因。
 7. **空宿主挂载**（同一探针）：`ctx.plugin(...)` 在没有任何服务的真 Cordis 上下文里跑通，`applyRan=true`、不抛错；`inject` 生效时 `applyRan=false`（Cordis 推迟 apply）——把 §9 那条“疑似 bug”修正成“取决于 loader 是否保留 module-level `inject`”。
+
+## 22. 链路覆盖（十条，按入口）
+
+| # | 链路 | 状态 | 这一轮的读数 |
+|---|---|---|---|
+| 1 | `bash` → 持久 shell | **实测** | 帧、回显、stdin、退出、1 MiB、死锁边界（§3–§5、§20） |
+| 2 | 后台 jobs | **实测（桩）** | 请求带 `onExpiry:'none'`、workdir 取自 session、`dshEnv` 透传、两条 output 源；`cancel()` 真的 kill；缺 jobs/shell 各有具名句子；预取消 → `AbortError` |
+| 3 | `grep` / `glob` | **实测** | 真工具跑真脚本：文件名含换行仍是**一条**记录；坏正则 → `SearchError` 带 grep 原话；预取消 → “cancelled or timed out”；目录不存在 → 退出码 2 的分类 |
+| 4 | `read_image` | **实测（桩）** | 字节上限 = `min(maxImageBytes, maxMessageImageBytes)` = 2 000 000；顺序是「服务 → MIME 白名单 → 路由能力 → resolve/stat/readBytes → 嗅探 → saveImage」；缺 fs / 缺 attachments 各有具名拒绝 |
+| 5 | `wsl_terminal` | **实测（桩）** | `open` → `spawn(owner,{type:'wsl',cwd})`；`list` 空 → 提示；`send` 无会话会自己开一个；缺 terminals / 缺 owner 各有具名拒绝 |
+| 6 | 宿主 shell | **实测** | 同 #1 的 spawn 层 + cwd 守卫（§21 #6） |
+| 7 | 宿主 `fs` | **未测** | `WslFileSystem` 需要完整宿主 FS 基类，尚未构造 |
+| 8 | 客户端 → 路由 | **部分** | handler 前置检查与 body 上限实测；`dispatch` 的 11 个 method 仍只有静态审 |
+| 9 | `run_code` 守卫 | **实测** | 9P 两种拼写 true、SMB/盘符 false；`workspace-write` + 9P 拒；`read-only`、盘符、别的工具都放行 |
+| 10 | 装载 / 变体材料化 | **部分** | 空宿主挂载跑通；写进 `DSH_HOME` 的产物未验 |
+
+**探针**：`chain2-jobs.mjs`、`chain3-9.mjs`、`chain4-5.mjs`；读数在同名 `.out.txt`。

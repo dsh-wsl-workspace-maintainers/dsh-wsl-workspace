@@ -1,0 +1,7 @@
+{"id":"job-request","jobId":"job-42","onExpiry":"none","workdir":"\\\\wsl.localhost\\Ubuntu\\home\\ruler\\demo","command":"sleep 5; echo done","dshEnv":{"DSH_WSL_DISTRO":"Ubuntu"},"started":1,"sources":2}
+{"id":"job-cancel","killed":true}
+{"id":"job-explicit-workdir","workdir":"/tmp"}
+{"id":"job-stdin","stdin":"hello"}
+{"id":"job-no-jobs","threw":true,"message":"background jobs unavailable: this deployment mounts no jobs registry ("}
+{"id":"job-no-shell","threw":true,"message":"background jobs unavailable: the WSL world provides no shell with back"}
+{"id":"job-pre-aborted","threw":true,"name":"AbortError"}

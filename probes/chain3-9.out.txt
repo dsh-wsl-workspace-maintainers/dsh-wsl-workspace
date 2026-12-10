@@ -1,0 +1,11 @@
+{"id":"guard-root","9p-unc":true,"9p-legacy":true,"smb":false,"drive":false}
+{"id":"guard-deny-write-9p","refused":true,"text":"run_code cannot start in this session: the Windows file sand"}
+{"id":"guard-allow-readonly","refused":false}
+{"id":"guard-allow-drive","refused":false}
+{"id":"guard-other-tool","refused":false}
+{"id":"guard-refusal-head","text":"run_code cannot start in this session: the Windows file sandbox grants write acc"}
+{"id":"register","tools":["grep","glob"],"grepFound":true}
+{"id":"grep-basic","matches":3,"paths":["plain.txt","dir-with-*.txt","line\nbreak.txt"],"newlineNameIntact":true}
+{"id":"grep-bad-pattern","threw":true,"name":"SearchError","message":"grep pattern rejected by the distribution's grep: grep: Unmatched ( or"}
+{"id":"grep-pre-aborted","threw":true,"name":"SearchError","message":"grep was cancelled or timed out before it finished"}
+{"id":"grep-absent-dir","matches":null,"threw":true,"message":"grep search failed inside the distribution (exit 2): grep: /tmp/dsh-bo"}

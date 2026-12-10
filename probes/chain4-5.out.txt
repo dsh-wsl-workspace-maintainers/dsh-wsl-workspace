@@ -1,0 +1,15 @@
+{"id":"image-register","names":["read_image"],"found":true}
+{"id":"image-ok","ok":true,"value":"{\"path\":\"/tmp/pic.png\",\"image\":{\"kind\":\"image\",\"mediaType\":\""}
+{"id":"image-io","resolved":1,"statted":1,"readCap":2000000,"saved":{"mediaType":"image/png","name":"pic.png","size":4}}
+{"id":"image-short-bytes-refused","ok":false,"message":"cannot read \"/tmp/pic.bmp\": the file content is not a supported image format; re"}
+{"id":"image-unknown-bytes","ok":false,"message":"cannot read \"/tmp/noext\": the file content is not a supported image format; read"}
+{"id":"image-no-fs","ok":false,"message":"cannot read an image: this WSL world mounts no filesystem backend"}
+{"id":"image-no-attachments","ok":false,"message":"cannot read \"/tmp/pic.png\" as an image: no attachment service is mounted"}
+{"id":"terminal-register","names":["wsl_terminal"],"found":true}
+{"id":"terminal-open","ok":true,"value":"{\"text\":\"[terminal term-1 is open — send: {action: \\\"send\\\","}
+{"id":"terminal-spawn-request","request":{"type":"wsl","cwd":"\\\\wsl.localhost\\Ubuntu\\home"},"signal":"none"}
+{"id":"terminal-list-empty","ok":true,"value":"{\"text\":\"[no terminal is open — action \\\"open\\\" starts one]\""}
+{"id":"terminal-send-no-session","ok":true,"value":"{\"text\":\"screen\\n[nothing was written for ~1200 ms and no sh"}
+{"id":"terminal-send-spawned"}
+{"id":"terminal-no-service","ok":false,"message":"wsl_terminal: this host exposes no terminal service (the world's `pty` row is mi"}
+{"id":"terminal-no-owner","ok":false,"message":"wsl_terminal requires an owning agent session"}
