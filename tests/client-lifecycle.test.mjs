@@ -839,15 +839,41 @@ test('Windows cwd + WSL mode: internal absolute links follow the source executio
 });
 
 
-test('new Host unknown/ambiguous bindings override workspace hints; no late open after dispose', async () => {
-  for (const binding of [{ status: 'unknown' }, { status: 'ambiguous' }, { status: 'bound', distro: '../wrong' }]) {
+test('new Host bindings: unknown uses the workspace distro; ambiguous and an invalid distro never open', async () => {
+  // `unknown` means the host carries the readiness method but has not published this session's world
+  // (a restored session, or a composition that never heard `agent/created`). The workspace record is
+  // still a definite coordinate — refusing there made a working preview fail only after the 8 s wait.
+  {
+    const f = fixture({ sidebarRight: true, referenceBindings: { s1: { status: 'unknown' } } });
+    await flush();
+    f.services.sidebarRight.openResource(addressFor('s1', f.summary.cwd, '/root/same.md'));
+    await flush();
+    assert.equal(f.opened.length, 1, 'unknown binding + a workspace that names its distro must open');
+    assert.match(f.opened[0][1], /\/\/wsl\.localhost\/Ubuntu\/root\/same\.md$/);
+    assert.ok(f.diagnostics.some(([, row]) => row.stage === 'binding-unknown-workspace-distro'));
+    f.dispose();
+  }
+  // The same `unknown` on a workspace with NO distro — issue #142's own subject — still refuses
+  // rather than guessing the default distribution.
+  {
+    const f = fixture({ sidebarRight: true, referenceBindings: { plain: { status: 'unknown' } } });
+    await flush();
+    f.state.byId.plain = { blank: false, cwd: 'D:/projects/demo', projectionValues: { agentPreset: 'wsl-standard' } };
+    f.services.sidebarRight.openResource(addressFor('plain', 'D:/projects/demo', '/root/same.md'));
+    await flush();
+    assert.equal(f.opened.length, 0, 'no coordinate anywhere must not reach Windows raw');
+    assert.ok(f.diagnostics.some(([, row]) => row.stage === 'binding-unknown'));
+    f.dispose();
+  }
+  // A conflict and a malformed answer are never resolved by a fallback.
+  for (const [binding, stage] of [[{ status: 'ambiguous' }, 'binding-ambiguous'], [{ status: 'bound', distro: '../wrong' }, 'binding-invalid']]) {
     const f = fixture({ sidebarRight: true, referenceBindings: { s1: binding } });
     await flush();
     const address = addressFor('s1', f.summary.cwd, '/root/same.md');
     f.services.sidebarRight.openResource(address);
     await flush();
     assert.equal(f.opened.length, 0, JSON.stringify(binding));
-    assert.ok(f.diagnostics.some(([, row]) => row.stage === 'unavailable'));
+    assert.ok(f.diagnostics.some(([, row]) => row.stage === stage), `${JSON.stringify(binding)} traces ${stage}`);
     f.dispose();
   }
   let resolveBinding;

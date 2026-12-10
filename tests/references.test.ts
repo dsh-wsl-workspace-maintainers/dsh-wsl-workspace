@@ -12,6 +12,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { hostPathForLinuxReference, toPosixSpelling } from '../src/shared/paths.ts'
 import {
   distroOfWorkspace,
@@ -19,6 +20,8 @@ import {
   isWslWorkspace,
   mountReferenceNavigation,
   parseSessionFileAddress,
+  referenceCoordinate,
+  referenceSourceWorld,
   rewriteReferenceAddress,
   sessionFileAddress,
   type ReferenceSession,
@@ -338,4 +341,92 @@ test('async internal translation keeps encoded identity, navigation, and metadat
     { sessionId: id, path: `//wsl.localhost/Ubuntu-20.04${path}` },
   ])
   dispose()
+})
+
+// ── #142 review regressions ───────────────────────────────────────────────
+// The two helpers below are the decisions the browser makes around a click. They were inline in
+// `src/client/index.ts`; the review found three shapes they got wrong, and a predicate that only
+// exists inside a mounted effect cannot be pinned. Each case names the shape it defends.
+
+const VARIANTS = new Set(['wsl-standard', 'wsl-code', 'wsl-minimal'])
+
+test('an unready roster does not demote a wsl-* session to native', () => {
+  // The regression: while `referenceVariants` is still empty (generation running, or a failed
+  // roster read) the old predicate said "no variant -> native", so a WSL session that translated
+  // fine a minute ago handed `/root/a.md` to Windows raw.
+  assert.equal(referenceSourceWorld({
+    preset: 'wsl-standard', rosterReady: false, variants: new Set(), legacyPresetId: 'wsl', registered: true,
+  }), 'wsl')
+  // A plain host preset is native either way — the fallback is a name rule, not a blanket "yes".
+  assert.equal(referenceSourceWorld({
+    preset: 'standard', rosterReady: false, variants: new Set(), legacyPresetId: 'wsl', registered: true,
+  }), 'native')
+})
+
+test('a ready roster decides by health, and the legacy id still counts', () => {
+  assert.equal(referenceSourceWorld({
+    preset: 'wsl-standard', rosterReady: true, variants: VARIANTS, legacyPresetId: 'wsl', registered: true,
+  }), 'wsl')
+  // A broken variant never reaches the roster: a `wsl-*` name alone is not evidence.
+  assert.equal(referenceSourceWorld({
+    preset: 'wsl-broken', rosterReady: true, variants: VARIANTS, legacyPresetId: 'wsl', registered: true,
+  }), 'native')
+  assert.equal(referenceSourceWorld({
+    preset: 'wsl', rosterReady: true, variants: VARIANTS, legacyPresetId: 'wsl', registered: true,
+  }), 'wsl')
+  // An unwritten preset falls back to registration, never to a default distribution.
+  assert.equal(referenceSourceWorld({
+    preset: undefined, rosterReady: true, variants: VARIANTS, legacyPresetId: 'wsl', registered: true,
+  }), 'wsl')
+  assert.equal(referenceSourceWorld({
+    preset: undefined, rosterReady: true, variants: VARIANTS, legacyPresetId: 'wsl', registered: false,
+  }), 'native')
+})
+
+test('reading another distribution does not rebind the session (source-level lock)', () => {
+  // The observation sites are the provider's OWN coordinates: `agent/created`, the shell, the search
+  // tools. `WslFileSystem.translate` used to observe the distro of the path the model *named*, and
+  // conflicting evidence is sticky — one `\\wsl.localhost\Debian\...` read inside an Ubuntu session
+  // turned that session `ambiguous` for good and refused every later internal path. The unit cannot
+  // be built without a host boot, so the lock is on the source shape: `translate` must not observe.
+  const source = readFileSync(new URL('../src/fs.ts', import.meta.url), 'utf8')
+  const body = /private translate\(path: string, cwd\?: string\): Translated \{([\s\S]*?)\n  \}/.exec(source)?.[1]
+  assert.ok(body !== undefined, 'WslFileSystem.translate must exist for the lock to mean anything')
+  // The observation must come from the provider's own selector, not from the path argument.
+  assert.ok(/observeReferenceDistro\(this\.distroFor\(/.test(body),
+    'translate() must record THIS provider\'s selected distribution (this.distroFor(...))')
+  assert.ok(!/parseWslUnc\(|windowsToMntPath\(/.test(body),
+    'translate() must not read a distribution out of the caller-supplied path again')
+})
+
+test('an unknown binding uses the workspace distro, and a plain Windows workspace refuses', () => {
+  // A restored session (or one whose world never published): the workspace registration is a
+  // definite coordinate, so the click works instead of failing after the 8 s wait.
+  assert.deepEqual(
+    referenceCoordinate({ binding: { status: 'unknown' }, workspaceDistro: 'Ubuntu' }),
+    { kind: 'use', distro: 'Ubuntu', stage: 'binding-unknown-workspace-distro' },
+  )
+  // #142's actual subject: a WSL session in an ordinary Windows workspace has no distro anywhere.
+  assert.deepEqual(
+    referenceCoordinate({ binding: { status: 'unknown' }, workspaceDistro: undefined }),
+    { kind: 'refuse', stage: 'binding-unknown' },
+  )
+  // A conflict is never resolved by falling back: two worlds were observed for this session.
+  assert.deepEqual(
+    referenceCoordinate({ binding: { status: 'ambiguous' }, workspaceDistro: 'Ubuntu' }),
+    { kind: 'refuse', stage: 'binding-ambiguous' },
+  )
+  assert.deepEqual(
+    referenceCoordinate({ binding: { status: 'bound', distro: 'Debian' }, workspaceDistro: 'Ubuntu' }),
+    { kind: 'use', distro: 'Debian', stage: 'binding-ready' },
+  )
+  // An old host without the contract keeps the pre-existing workspace rule.
+  assert.deepEqual(
+    referenceCoordinate({ binding: undefined, workspaceDistro: 'Ubuntu' }),
+    { kind: 'use', distro: 'Ubuntu', stage: 'legacy-host-workspace-distro' },
+  )
+  assert.deepEqual(
+    referenceCoordinate({ binding: undefined, workspaceDistro: undefined }),
+    { kind: 'refuse', stage: 'binding-unavailable' },
+  )
 })

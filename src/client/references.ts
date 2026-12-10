@@ -267,3 +267,63 @@ export function isWslWorkspace(cwd: string, wslWindowsPaths: ReadonlySet<string>
   const canonical = canonicalWindowsPath(cwd)
   return canonical !== null && wslWindowsPaths.has(canonical)
 }
+
+/**
+ * Whether a session's references are translated, from the two kinds of evidence the browser has.
+ *
+ * The roster of healthy `wsl-*` variants decides when it is known. While it is NOT known — a
+ * generation still running, or a roster read that failed — an empty variant set is not evidence
+ * that the session is native: the pre-#142 name rule decides instead, so a session that translated
+ * fine a moment ago does not become "native" because the roster is late. A plain `standard` host
+ * preset stays native either way.
+ * @param input - the session's cwd/preset plus what the client knows about the roster.
+ * @returns `wsl` when the source session runs a WSL world, `native` when it does not.
+ */
+export function referenceSourceWorld(input: {
+  preset: string | undefined
+  rosterReady: boolean
+  variants: ReadonlySet<string>
+  legacyPresetId: string
+  /** Whether the cwd is a WSL UNC path or a registered `/mnt/<drive>` workspace. */
+  registered: boolean
+}): 'native' | 'wsl' {
+  const { preset, rosterReady, variants, legacyPresetId, registered } = input
+  if (preset === undefined) {
+    // The host has not written the mode yet: the workspace's own registration is the only evidence.
+    return registered ? 'wsl' : 'native'
+  }
+  if (rosterReady) {
+    return variants.has(preset) || preset === legacyPresetId ? 'wsl' : 'native'
+  }
+  return preset === legacyPresetId || preset.startsWith('wsl-') ? 'wsl' : 'native'
+}
+
+/**
+ * The distribution a click on an internal path should resolve against, or why it must refuse.
+ *
+ * A `bound` binding is the answer. `unknown` (the host carries the method but has not published the
+ * session's world yet — a restored session, or a composition that never heard `agent/created`) falls
+ * back to the workspace's own registration, which is still a definite coordinate; only a plain
+ * Windows workspace has none and must refuse rather than guess. `ambiguous` is a real conflict and
+ * always refuses.
+ * @param input - the binding the host answered with, and the workspace's registered distro.
+ * @returns the coordinate to use (with the trace stage that explains it), or the refusal stage.
+ */
+export function referenceCoordinate(input: {
+  binding: { status: string; distro?: string } | undefined
+  workspaceDistro: string | undefined
+}): { kind: 'use'; distro: string; stage: string } | { kind: 'refuse'; stage: string } {
+  const { binding, workspaceDistro } = input
+  if (binding === undefined) {
+    return workspaceDistro === undefined
+      ? { kind: 'refuse', stage: 'binding-unavailable' }
+      : { kind: 'use', distro: workspaceDistro, stage: 'legacy-host-workspace-distro' }
+  }
+  if (binding.status === 'bound' && typeof binding.distro === 'string') {
+    return { kind: 'use', distro: binding.distro, stage: 'binding-ready' }
+  }
+  if (binding.status === 'unknown' && workspaceDistro !== undefined) {
+    return { kind: 'use', distro: workspaceDistro, stage: 'binding-unknown-workspace-distro' }
+  }
+  return { kind: 'refuse', stage: `binding-${binding.status || 'unavailable'}` }
+}

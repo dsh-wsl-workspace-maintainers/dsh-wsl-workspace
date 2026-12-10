@@ -4,6 +4,10 @@ All notable changes to `dsh-wsl-workspace`, newest first. Back to the [README](R
 
 > **This is append-only history, not a set of links.** Older entries name repository-only files (`src/…`, `tests/…`, `docs/…`) and reading files on the maintainer's machine; those are records of what was measured, and neither they nor any path outside this package are shipped in it. The package ships `lib/`, both READMEs, `TESTING.md`, both CHANGELOGs and `docs/driving.*`.
 
+## Unreleased
+
+- **A WSL session still previews its Linux paths when its workspace is an ordinary Windows folder (#142).** The Sidebar hook required the workspace itself to be WSL-registered before it looked at the source session, so a session that had taken a plain `D:\…` workspace into the WSL world had its `/root/…` links handed to Windows raw and its `/mnt/…` links untranslated. The hook now separates workspace auto-binding from execution semantics: it reads the **source session's** selected world, resolves internal paths through that world's published distribution, and refuses rather than guessing when two distributions were observed for one session. Three review findings shaped the final code: a roster whose generation has not finished is not evidence of a native session (the pre-#142 name rule decides instead, so a session that translated a minute ago does not become native mid-generation); a `binding: unknown` from a host that has not published this session's world yet falls back to the workspace's registered distribution, and only a plain Windows workspace refuses; and `WslFileSystem.translate` no longer records the distribution of a path the model *named* — one cross-distribution read used to turn the session's binding `ambiguous` for good and refuse every later internal path.
+
 ## 0.7.13 — 2026-11-04
 
 - On cancellation, verify the session token and stop the Linux Bash process before terminating its Windows launcher. On WSL1, terminating the launcher first could interrupt the foreground child and let Bash run a subsequent command.

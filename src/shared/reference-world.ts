@@ -74,13 +74,20 @@ export function waitForReferenceBinding(sessionId: string, signal: AbortSignal):
  * Verify the selected provider by service identity, not by event delivery or
  * preset naming, before publishing a new session's initial coordinate. */
 export function ownsReferenceWorld(ctx: { get(name: string): unknown }, agent: unknown, provider = ctx.get('fs')): boolean {
-  const registry = ctx.get('agentPresets') as { serviceFor?: (agent: unknown, name: string) => unknown } | undefined
-  if (provider === undefined || typeof registry?.serviceFor !== 'function') return false
-  const raw = (value: unknown): unknown => {
-    if (value === null || typeof value !== 'object') return value
-    const tracked = value as Record<symbol, unknown>
-    return tracked[symbols.original]
-      ?? (Object.hasOwn(value, symbols.shadow) ? Object.getPrototypeOf(value) : value)
+  // Called from event handlers (`agent/created`, `agent-preset/selected`): a host whose agent shape
+  // lacks `ctx` or whose preset registry lacks `serviceFor` must answer "not mine", not throw into
+  // the host's own dispatch.
+  try {
+    const registry = ctx.get('agentPresets') as { serviceFor?: (agent: unknown, name: string) => unknown } | undefined
+    if (provider === undefined || typeof registry?.serviceFor !== 'function') return false
+    const raw = (value: unknown): unknown => {
+      if (value === null || typeof value !== 'object') return value
+      const tracked = value as Record<symbol, unknown>
+      return tracked[symbols.original]
+        ?? (Object.hasOwn(value, symbols.shadow) ? Object.getPrototypeOf(value) : value)
+    }
+    return raw(registry.serviceFor(agent, 'fs')) === raw(provider)
+  } catch {
+    return false
   }
-  return raw(registry.serviceFor(agent, 'fs')) === raw(provider)
 }

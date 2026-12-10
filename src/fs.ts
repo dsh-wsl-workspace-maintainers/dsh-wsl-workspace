@@ -176,11 +176,16 @@ export class WslFileSystem extends LocalFileSystem {
 
   /** Translate a model/plugin path into Windows-side coordinates. */
   private translate(path: string, cwd?: string): Translated {
-    const translated = this.translatePath(path, cwd)
-    const target = parseWslUnc(translated.input)
-      ?? (windowsToMntPath(translated.input) === null ? parseWslUnc(translated.cwd) : null)
-    if (target !== null) observeReferenceDistro(target.distro)
-    return translated
+    // Record the distribution THIS provider selected — `distroFor` answers from the configured
+    // selector, the execution cwd or the cached default, which is the same coordinate the world
+    // observation uses. Never the distribution of the path the model happened to *name*:
+    // `observeReferenceDistro` makes conflicting evidence sticky, so one `\\wsl.localhost\Debian\…`
+    // read inside an Ubuntu session would turn that session `ambiguous` for good and refuse every
+    // later internal path. Reading another distribution's file is not a change of world.
+    try { observeReferenceDistro(this.distroFor(cwd ?? this.executionCwd.getStore())) } catch {
+      // No resolvable coordinate stays unknown.
+    }
+    return this.translatePath(path, cwd)
   }
 
   private translatePath(path: string, cwd?: string): Translated {

@@ -35,7 +35,7 @@ import { raiseWslNotice, WslNoticeOverlay } from './notice.tsx'
 import { ensureStyles } from './styles.ts'
 import { zh, en } from './locales.ts'
 import { canonicalWindowsPath, isWslUnc, joinUnc, mntToWindowsPath } from '../shared/paths.ts'
-import { distroOfWorkspace, isWslWorkspace, mountReferenceNavigation, type ReferenceSession } from './references.ts'
+import { distroOfWorkspace, isWslWorkspace, mountReferenceNavigation, referenceCoordinate, referenceSourceWorld, type ReferenceSession } from './references.ts'
 
 /** Required services (cordis fiber inject). */
 export const inject = ['slots', 'locale', 'sessions', 'workspaces']
@@ -777,11 +777,15 @@ export function apply(ctx: ClientContext): void {
         // a name prefix. Keep the existing unknown-preset fallback ONLY for a
         // registered/UNC workspace; a plain Windows cwd supplies no WSL evidence.
         const preset = getAgentPreset(summary)
-        if (preset === undefined) {
-          if (!isWslWorkspace(cwd, wslWindowsPaths)) return undefined
-        } else if (!referenceVariants.has(preset) && preset !== LEGACY_WSL_PRESET_ID) {
-          return undefined
-        }
+        // The roster decides when it is known; while a generation is still running an empty variant
+        // set is not evidence of a native session (see `referenceSourceWorld`).
+        if (referenceSourceWorld({
+          preset,
+          rosterReady: referenceRosterReady,
+          variants: referenceVariants,
+          legacyPresetId: LEGACY_WSL_PRESET_ID,
+          registered: isWslWorkspace(cwd, wslWindowsPaths),
+        }) === 'native') return undefined
         return { cwd, distro: distroOfWorkspace(cwd, driveDistros) }
       }
       return mountReferenceNavigation(controller, sessionOf, async (sessionId, lifetime) => {
@@ -797,9 +801,18 @@ export function apply(ctx: ClientContext): void {
             traceReference({ sourceSessionId: sessionId, stage,
               ...(cwd === undefined ? {} : { cwd }), ...(preset === undefined ? {} : { preset }) })
           }
-          if (!cwd || preset === undefined || !referenceRosterReady) return undefined
-          if ((!isWslUnc(cwd) && canonicalWindowsPath(cwd) === null)
-            || (!referenceVariants.has(preset) && preset !== LEGACY_WSL_PRESET_ID)) return null
+          if (!cwd || preset === undefined) return undefined
+          if (!isWslUnc(cwd) && canonicalWindowsPath(cwd) === null) return null
+          // Same predicate as `sessionOf`, so the click and the lookup cannot disagree — and an
+          // unready roster neither demotes a WSL session nor makes the click wait for generation.
+          const world = referenceSourceWorld({
+            preset,
+            rosterReady: referenceRosterReady,
+            variants: referenceVariants,
+            legacyPresetId: LEGACY_WSL_PRESET_ID,
+            registered: isWslWorkspace(cwd, wslWindowsPaths),
+          })
+          if (world === 'native') return null
           return { cwd, preset }
         }, listener => {
           const unsubscribe = sessions.list.subscribe(listener)
@@ -823,12 +836,13 @@ export function apply(ctx: ClientContext): void {
         if (after?.cwd !== cwd || getAgentPreset(after) !== preset) throw new Error('source-session-changed')
         const session = sessionOf(sessionId)
         if (session === undefined) throw new Error('source-session-changed')
-        if (binding === undefined && session.distro !== undefined) return session
-        if (binding?.status !== 'bound') {
-          traceReference({ sourceSessionId: sessionId, stage: `binding-${binding?.status ?? 'unavailable'}` })
+        const coordinate = referenceCoordinate({ binding, workspaceDistro: session.distro })
+        if (coordinate.kind === 'refuse') {
+          traceReference({ sourceSessionId: sessionId, stage: coordinate.stage })
           throw new Error('source-distribution-not-ready')
         }
-        const distro = binding.distro
+        traceReference({ sourceSessionId: sessionId, stage: coordinate.stage, distro: coordinate.distro })
+        const distro = coordinate.distro
         if (typeof distro !== 'string' || !distro || distro === '.' || distro === '..' || /[\\/\x00-\x1f]/.test(distro)) {
           traceReference({ sourceSessionId: sessionId, stage: 'binding-invalid' })
           throw new Error('source-distribution-invalid')
