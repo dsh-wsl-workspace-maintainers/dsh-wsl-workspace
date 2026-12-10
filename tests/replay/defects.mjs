@@ -566,8 +566,8 @@ export const UNITS = [
         // copy/paste with no defect behind it; #105 is the report that says what the loader does when
         // the world declares one thing twice — it refuses the whole variant.
         file: 'src/host/variants.ts',
-        find: '  result.push(wslWorldGroup(shellPath, fsPath, sawEditor, persistent, sawSearch ? searchPath : undefined, jobsPath, sawJobs, imagePath))',
-        replace: '  result.push(wslWorldGroup(shellPath, fsPath, sawEditor, persistent, sawSearch ? searchPath : undefined, jobsPath, sawJobs, imagePath))\n  result.push(wslWorldGroup(shellPath, fsPath, sawEditor, persistent, sawSearch ? searchPath : undefined, jobsPath, sawJobs, imagePath))',
+        find: '  result.push(wslWorldGroup(shellPath, fsPath, sawEditor, persistent, sawSearch ? searchPath : undefined, jobsPath, sawJobs, imagePath, options?.subprocessPath))',
+        replace: '  result.push(wslWorldGroup(shellPath, fsPath, sawEditor, persistent, sawSearch ? searchPath : undefined, jobsPath, sawJobs, imagePath, options?.subprocessPath))\n  result.push(wslWorldGroup(shellPath, fsPath, sawEditor, persistent, sawSearch ? searchPath : undefined, jobsPath, sawJobs, imagePath, options?.subprocessPath))',
         gates: [...FAST, 'node', 'contract'],
         note: 'the world group is pushed twice, so every row id it carries appears twice',
       },
@@ -585,3 +585,4 @@ export function gatesFor(unit) {
   for (const list of lists) for (const id of list) if (!merged.includes(id)) merged.push(id)
   return merged
 }
+
