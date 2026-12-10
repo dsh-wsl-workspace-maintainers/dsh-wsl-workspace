@@ -48,6 +48,7 @@ import {
   parseWslUnc,
   windowsToMntPath,
 } from './shared/paths.ts'
+import { pollWatch, directorySignature, fileSignature } from './shared/poll-watch.ts'
 import { defaultDistroSync } from './shared/wsl.ts'
 
 /** Plugin config. `cwd`/`distro` are optional because UNC workdirs carry both. */
@@ -58,6 +59,17 @@ export interface Config {
   distro?: string
   /** Exclusive UTF-8 byte limit on each overwrite-diff side (see fs-local). */
   diffBasisMaxBytes?: number
+  /**
+   * Milliseconds between change-signature reads for `watch`. The 9P share
+   * cannot start a filesystem watcher, so observation polls; `0` refuses a
+   * watch instead, leaving automatic refresh to the caller's manual reload.
+   *
+   * The default is 5 s: every tick is one `lstat`/`readdir` on the 9P share,
+   * and on machines with WSLg on, touching the share can wake an idle
+   * distribution (issue #130), so the feed should be cheap by default and
+   * tunable per deployment.
+   */
+  watchPollMs?: number
 }
 
 /** The host file-effect policy for one call, as `ctx.sandboxPolicy` resolves it. */
@@ -93,9 +105,11 @@ export class WslFileSystem extends LocalFileSystem {
     cwd: z.string(),
     distro: z.string(),
     diffBasisMaxBytes: z.number().default(10 * 1024 * 1024),
+    watchPollMs: z.number().min(0).default(5_000),
   })
 
   private readonly distro: string | undefined
+  private readonly watchPollMs: number | undefined
   private readonly executionCwd = new AsyncLocalStorage<string | undefined>()
 
   constructor(ctx: Context, config: Config) {
@@ -103,6 +117,7 @@ export class WslFileSystem extends LocalFileSystem {
     // `diffBasisMaxBytes` and stores the resolved shape.
     super(ctx, config)
     this.distro = config.distro
+    this.watchPollMs = config.watchPollMs
     ctx.on('tools/execute', (exec: ToolDispatchExecution, next: () => Promise<ToolExecutionResult>) => (
       this.executionCwd.run(exec.agent?.session.header.cwd, next)
     ))
@@ -385,6 +400,42 @@ export class WslFileSystem extends LocalFileSystem {
     sandboxPolicy?: SandboxPolicyLike,
   ): Promise<FsEditOutcome> {
     return super.editText(await this.checkedTarget(target, sandboxPolicy), edit, expected, signal)
+  }
+
+  /**
+   * Change observation by polling the target's signature. The 9P share cannot
+   * start a watcher (`fs.watch` answers `EISDIR` for a UNC path), and the
+   * inherited implementation would hand a Linux path to a Windows watcher, so
+   * this reads a signature on an interval instead — only while the caller
+   * holds the watch, which is what keeps an idle distribution asleep.
+   * @param target - the file or directory to observe.
+   * @param changed - an observed change; a read failure after start is retried, never delivered.
+   * @param signal - cancels initialization.
+   * @returns the async close that stops polling.
+   */
+  override async watch(
+    target: FsTarget,
+    changed: (error?: Error) => void,
+    signal: AbortSignal,
+  ): Promise<() => Promise<void>> {
+    const intervalMs = this.watchPollMs
+    if (intervalMs === undefined) {
+      throw new FsError('wsl-fs: change observation is disabled (no watchPollMs configured)', 'FS_IO_ERROR')
+    }
+    if (!Number.isFinite(intervalMs) || intervalMs <= 0) {
+      throw new FsError('wsl-fs: change observation is disabled (watchPollMs is 0)', 'FS_IO_ERROR')
+    }
+    // Read through a call: TypeScript narrows `signal.aborted` to `false` after the first check and
+    // would reject the post-await re-check as unreachable, which is the interleaving it exists for.
+    const aborted = () => signal?.aborted === true
+    if (aborted()) throw new FsError('watch aborted', 'FS_ABORTED')
+    // A target that does not exist yet is still observable: its signature reads
+    // as absent and its creation becomes the first change.
+    const info = await this.stat(target, signal).catch(() => undefined)
+    if (aborted()) throw new FsError('watch aborted', 'FS_ABORTED')
+    const path = String(target.targetKey)
+    const signature = info?.type === 'directory' ? directorySignature(path) : fileSignature(path)
+    return pollWatch({ intervalMs, signature, changed })
   }
 
   override processPath(target: FsTarget): string {
