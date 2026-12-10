@@ -63,6 +63,11 @@ export interface Config {
    * Milliseconds between change-signature reads for `watch`. The 9P share
    * cannot start a filesystem watcher, so observation polls; `0` refuses a
    * watch instead, leaving automatic refresh to the caller's manual reload.
+   *
+   * The default is 5 s: every tick is one `lstat`/`readdir` on the 9P share,
+   * and on machines with WSLg on, touching the share can wake an idle
+   * distribution (issue #130), so the feed should be cheap by default and
+   * tunable per deployment.
    */
   watchPollMs?: number
 }
@@ -100,7 +105,7 @@ export class WslFileSystem extends LocalFileSystem {
     cwd: z.string(),
     distro: z.string(),
     diffBasisMaxBytes: z.number().default(10 * 1024 * 1024),
-    watchPollMs: z.number().default(2_000),
+    watchPollMs: z.number().min(0).default(5_000),
   })
 
   private readonly distro: string | undefined
@@ -404,7 +409,7 @@ export class WslFileSystem extends LocalFileSystem {
    * this reads a signature on an interval instead — only while the caller
    * holds the watch, which is what keeps an idle distribution asleep.
    * @param target - the file or directory to observe.
-   * @param changed - an observed change, or a read failure.
+   * @param changed - an observed change; a read failure after start is retried, never delivered.
    * @param signal - cancels initialization.
    * @returns the async close that stops polling.
    */
@@ -414,14 +419,20 @@ export class WslFileSystem extends LocalFileSystem {
     signal: AbortSignal,
   ): Promise<() => Promise<void>> {
     const intervalMs = this.watchPollMs
-    if (intervalMs === undefined || intervalMs <= 0) {
+    if (intervalMs === undefined) {
+      throw new FsError('wsl-fs: change observation is disabled (no watchPollMs configured)', 'FS_IO_ERROR')
+    }
+    if (!Number.isFinite(intervalMs) || intervalMs <= 0) {
       throw new FsError('wsl-fs: change observation is disabled (watchPollMs is 0)', 'FS_IO_ERROR')
     }
-    if (signal?.aborted === true) throw new FsError('watch aborted', 'FS_ABORTED')
+    // Read through a call: TypeScript narrows `signal.aborted` to `false` after the first check and
+    // would reject the post-await re-check as unreachable, which is the interleaving it exists for.
+    const aborted = () => signal?.aborted === true
+    if (aborted()) throw new FsError('watch aborted', 'FS_ABORTED')
     // A target that does not exist yet is still observable: its signature reads
     // as absent and its creation becomes the first change.
     const info = await this.stat(target, signal).catch(() => undefined)
-    if (signal?.aborted === true) throw new FsError('watch aborted', 'FS_ABORTED')
+    if (aborted()) throw new FsError('watch aborted', 'FS_ABORTED')
     const path = String(target.targetKey)
     const signature = info?.type === 'directory' ? directorySignature(path) : fileSignature(path)
     return pollWatch({ intervalMs, signature, changed })

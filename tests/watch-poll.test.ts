@@ -5,7 +5,8 @@
  * (`fs.watch` answers `EISDIR`), so the document preview never refreshed for a
  * WSL workspace. `src/shared/poll-watch.ts` compares a signature on an interval
  * instead; this file pins the signature readers and the loop's contract — one
- * change per move, one report per failing run, and a close that really stops.
+ * change per move, a failing read that is retried rather than reported, and a
+ * close that really stops even when it lands mid-read.
  *
  * @module dsh-wsl-workspace/tests/watch-poll
  */
@@ -104,30 +105,64 @@ test('pollWatch resolves only after the first read, and rejects when that read f
   )
 })
 
-test('a later read failure is reported once and polling continues', async () => {
+test('a later read failure is not reported as a change, and polling continues', async () => {
   const dir = await scratch()
   const path = join(dir, 'note.md')
   await writeFile(path, 'one')
   let failing = false
   let reads = 0
+  let signature = 'one'
   const seen: Array<Error | undefined> = []
   const close = await pollWatch({
     intervalMs: 5,
     signature: async () => {
       reads += 1
       if (failing) throw new Error('9P blip')
-      return 'one'
+      return signature
     },
     changed: (error) => { seen.push(error) },
   })
   failing = true
   await wait(40)
-  assert.equal(seen.length, 1, 'a run of failing reads reports once, not once per tick')
-  assert.match(String(seen[0]?.message), /9P blip/)
+  // The feed's only consumer (`dsh-api-workspace-files`) aborts the watch and ends the target's feed
+  // when `changed` carries an error, so a blip must never reach it: the last good signature stands.
+  assert.deepEqual(seen, [], 'a run of failing reads reports nothing at all')
   const readsWhileFailing = reads
   await wait(20)
   assert.ok(reads > readsWhileFailing, 'polling continues after a failure')
+
+  failing = false
+  signature = 'two'
+  await wait(40)
+  assert.equal(seen.length, 1, 'the change after the failure is still seen exactly once')
   await close()
+})
+
+test('a close that lands during a read is final: no change, no next tick', async () => {
+  const dir = await scratch()
+  const path = join(dir, 'note.md')
+  await writeFile(path, 'one')
+  let release: (value: string) => void = () => {}
+  let reads = 0
+  const seen: Array<Error | undefined> = []
+  const close = await pollWatch({
+    intervalMs: 5,
+    signature: () => {
+      reads += 1
+      // The second read hangs; the test closes the watch while it is in flight.
+      if (reads === 1) return Promise.resolve('one')
+      return new Promise<string>((resolve) => { release = resolve })
+    },
+    changed: (error) => { seen.push(error) },
+  })
+  await wait(20)
+  const closePromise = close()
+  release('two, but the watch is already closed')
+  await closePromise
+  const readsAtClose = reads
+  await wait(40)
+  assert.deepEqual(seen, [], 'a read that settles after the close must not deliver a change')
+  assert.equal(reads, readsAtClose, 'and must not schedule another read')
 })
 
 test('close stops polling', async () => {
