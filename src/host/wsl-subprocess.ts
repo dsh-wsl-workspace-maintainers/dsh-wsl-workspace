@@ -171,12 +171,16 @@ function collectReader (collector: TailCollector): SubprocessOutputReader {
 
 /** The WSL subprocess realm: every child runs inside the distribution. */
 export class WslSubprocessRuntime extends SubprocessRuntime {
+  /** Marks this runtime as the world's own, so a lookup cannot delegate to itself. */
+  readonly wslSubprocess = true
   private readonly config: WslSubprocessConfig
   private readonly running = new Set<ChildProcess>()
+  private readonly context: Context
 
   constructor (ctx: Context, config: WslSubprocessConfig = {}) {
     super(ctx)
     this.config = config
+    this.context = ctx
   }
 
   /** The `wsl.exe` this provider drives. @returns the configured path or the bare name. */
@@ -290,17 +294,40 @@ export class WslSubprocessRuntime extends SubprocessRuntime {
   }
 
   /**
-   * Terminals in this world belong to the plugin's own PTY door, which owns the
-   * registry the host's terminal tabs read; a second allocator here would make
-   * two owners for one pty.
-   * @param _spec - unused; the call is refused.
-   * @returns never.
+   * Terminal allocation stays with the host runtime.
+   *
+   * This world's terminals are the host's own PTY registry driving our relay
+   * (`wsl_terminal` → `src/host/wsl-relay.ts`), and that relay is a Windows
+   * process by design: node-pty allocates the pseudo-terminal on the Windows
+   * side and hands it to `wsl.exe … bash -i`. Replacing that with a Linux-side
+   * allocator would give two owners for one pty and break the terminal tab, so
+   * the isolated realm delegates this one method back to the root runtime.
+   * @param spec - the terminal spawn the caller asked for.
+   * @returns the host runtime's terminal handle.
    */
-  async spawnTerminal (_spec: SubprocessTerminalSpawnSpec): Promise<SubprocessTerminalHandle> {
-    throw new Error(
-      'wsl-subprocess: terminal allocation is not provided by this runtime; '
-      + 'the WSL world mounts its own PTY door (wsl_terminal) on the host terminal registry',
-    )
+  async spawnTerminal (spec: SubprocessTerminalSpawnSpec): Promise<SubprocessTerminalHandle> {
+    const host = this.hostRuntime()
+    if (host === undefined) {
+      throw new Error(
+        'wsl-subprocess: terminal allocation is delegated to the host runtime, and no host '
+        + '`subprocess` service is reachable from this world (the PTY door mounts it)',
+      )
+    }
+    return host.spawnTerminal(spec)
+  }
+
+  /**
+   * The root scope's subprocess runtime, when it is not this one.
+   * @returns the host runtime, or undefined when this world is the only one.
+   */
+  private hostRuntime (): SubprocessRuntime | undefined {
+    const candidate = this.context.root.get('subprocess') as (SubprocessRuntime & { wslSubprocess?: true }) | undefined
+    if (candidate === undefined) return undefined
+    // A bare context answers with a proxy of this very runtime rather than `this`; the marker is
+    // what makes "the world's own runtime" recognisable through that proxy (without it the
+    // delegation would call straight back into this method).
+    if (candidate.wslSubprocess === true) return undefined
+    return candidate
   }
 
   /** The distribution this provider runs in when a cwd does not name one. @returns its name. */

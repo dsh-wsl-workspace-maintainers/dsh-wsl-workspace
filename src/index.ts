@@ -983,7 +983,7 @@ async function waitForSubprocess(ctx: Context): Promise<SubprocessProbeFace | un
 async function materializeVariants(
   agentPresets: AgentPresetsService,
   dshHome: string,
-  paths: { shell: string; fs: string; relay: string; node: string; sandbox: string; search: string; jobs: string; bashTool: string; terminalTool: string; image: string; shellMode: 'session' | 'pty' },
+  paths: { shell: string; fs: string; relay: string; node: string; sandbox: string; search: string; jobs: string; bashTool: string; terminalTool: string; image: string; subprocess: string; shellMode: 'session' | 'pty' },
   persistentShell: boolean,
   track: (dispose: unknown) => void,
   generation: number,
@@ -1097,7 +1097,7 @@ async function materializeOne(
   agentPresets: AgentPresetsService,
   preset: AgentPresetRosterEntry,
   userRoot: string,
-  paths: { shell: string; fs: string; relay: string; node: string; sandbox: string; search: string; jobs: string; bashTool: string; terminalTool: string; image: string; shellMode: 'session' | 'pty' },
+  paths: { shell: string; fs: string; relay: string; node: string; sandbox: string; search: string; jobs: string; bashTool: string; terminalTool: string; image: string; subprocess: string; shellMode: 'session' | 'pty' },
   persistentShell: boolean,
   track: (dispose: unknown) => void,
   generated: Set<string>,
@@ -1113,7 +1113,7 @@ async function materializeOne(
     bashPath: paths.bashTool,
     terminalTool: paths.terminalTool,
     mode: paths.shellMode,
-  } : undefined, paths.search, paths.jobs, paths.image, { dropSubagentDelegation: dropSubagentDelegation && !usesDeclarations })
+  } : undefined, paths.search, paths.jobs, paths.image, { dropSubagentDelegation: dropSubagentDelegation && !usesDeclarations, subprocessPath: process.env.DSH_WSL_SUBPROCESS === '1' ? paths.subprocess : undefined })
   // 0.1.7-alpha.1+ publishes a variant as a declaration row (the composition is
   // already the exact entry-list dialect the declaration wants, so the only
   // conversion is YAML back to rows); earlier releases still discover one as
@@ -1225,6 +1225,11 @@ export function apply(ctx: Context, config: Config): void {
   // world cuts, so it answers `cannot get property "fs" without inject` here (issue #54); this row
   // resolves `fs` by realm key instead. See `src/host/wsl-image-tool.ts`.
   const imagePath = join(packageRoot, 'lib', 'wsl-image-tool.js').replace(/\\/g, '/')
+  // Opt-in (DSH_WSL_SUBPROCESS=1): the world's own subprocess runtime, so a tool that executes a
+  // program against this workspace runs it inside the distribution (issue #146). Terminal
+  // allocation is delegated back to the host runtime — the world's PTY door is the host registry
+  // driving our relay on the Windows side, on purpose.
+  const subprocessPath = join(packageRoot, 'lib', 'wsl-subprocess.js').replace(/\\/g, '/')
 
   // Issue #78: `run_code` is the host's, and on a `\\wsl.localhost\…` root with `workspace-write` the
   // Windows sandbox cannot start at all. Refuse that one shape in words instead of letting the worker
@@ -1329,6 +1334,7 @@ export function apply(ctx: Context, config: Config): void {
           bashTool: bashToolPath,
           terminalTool: terminalToolPath,
           image: imagePath,
+          subprocess: subprocessPath,
           shellMode,
         }, persistentShell, track, myGeneration)
       })().catch((error) => {
@@ -1463,3 +1469,5 @@ export function apply(ctx: Context, config: Config): void {
     },
   }), 'dsh-wsl-workspace: dialog data route')
 }
+
+

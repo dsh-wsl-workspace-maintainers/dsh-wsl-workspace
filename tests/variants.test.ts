@@ -120,6 +120,21 @@ test('standard-like transform drops world rows and injects the WSL realm', () =>
 
 const SEARCH = 'D:/plugin/lib/wsl-search.js'
 
+test('the subprocess realm is opt-in: absent by default, one isolate key and one row when asked for', () => {
+  const plain = transformPresetForWsl(STANDARD_LIKE, SHELL, FS)
+  assert.ok(!plain.includes('subprocess: true'), 'a default world leaves the host runtime in place')
+  assert.ok(!plain.includes('subprocess-wsl'), 'and mounts no provider for it')
+
+  const optIn = transformPresetForWsl(STANDARD_LIKE, SHELL, FS, undefined, undefined, undefined, undefined,
+    { subprocessPath: 'D:/plugin/lib/wsl-subprocess.js' })
+  assert.ok(optIn.includes('    subprocess: true'), 'the world cuts the realm it is about to provide')
+  assert.ok(optIn.includes("    - id: subprocess-wsl"), 'and mounts its own runtime')
+  assert.ok(optIn.includes("      name: 'D:/plugin/lib/wsl-subprocess.js'"), 'pointing at this installation')
+  // The row belongs inside the world group, beside the other providers.
+  assert.ok(optIn.indexOf('- id: subprocess-wsl') > optIn.indexOf('- id: wsl-world'))
+  assert.ok(optIn.indexOf('- id: subprocess-wsl') < optIn.indexOf('- id: tool-fs'))
+})
+
 test('a mode that mounts the search suite gets the in-distribution twin instead', () => {
   const out = transformPresetForWsl(STANDARD_LIKE, SHELL, FS, undefined, SEARCH)
   assert.ok(out.includes('    - id: search-wsl'), 'the world mounts its own grep/glob')

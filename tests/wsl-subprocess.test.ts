@@ -114,14 +114,16 @@ test('a Windows executable is refused by name instead of being looked up in the 
   await assert.rejects(runtime.resolveExecutable('C:\\Windows\\notepad.exe'), /Windows path/)
 })
 
-test('terminal allocation is refused by name, because the world owns its own PTY door', async () => {
+test('terminal allocation is delegated to the host runtime, and refuses when there is none', async () => {
   const ctx = new Context()
   const runtime = new WslSubprocessRuntime(ctx, { distro: 'Ubuntu' })
+  // A bare context has no root `subprocess` service to delegate to: the refusal names the contract
+  // (the world's PTY door is the host registry driving our relay), it does not pretend to allocate.
   await assert.rejects(
     runtime.spawnTerminal({
       argv: ['bash'], cwd: '\\\\wsl.localhost\\Ubuntu\\tmp', rows: 24, cols: 80,
       terminalType: 'xterm-256color', graceMs: 1_000,
     }),
-    /wsl_terminal/,
+    /delegated to the host runtime/,
   )
 })
