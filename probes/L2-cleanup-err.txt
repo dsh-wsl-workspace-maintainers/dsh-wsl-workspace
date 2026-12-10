@@ -1,0 +1,23 @@
+[trace] start shellPid=0 pending=false out=0
+[trace] drained shellPid=0 pending=false out=0
+[trace] state record: functions section=true bodies=0 markers=[]
+[trace] start shellPid=1288 pending=false out=0
+[trace] drained shellPid=1288 pending=false out=0
+[trace] start shellPid=0 pending=false out=0
+[trace] drained shellPid=0 pending=false out=0
+[trace] state record: functions section=true bodies=0 markers=[]
+[trace] start shellPid=1346 pending=false out=0
+[trace] drained shellPid=1346 pending=false out=0
+[trace] staged stdin cleanup: /tmp/dsh-stdin-2803fde7-c19b-4150-9f50-2348796c4494
+[trace] rebuild: chunks=4 functions chunk=true skipped=[]
+[trace] start shellPid=1346 pending=false out=0
+[trace] drained shellPid=1346 pending=false out=0
+[trace] start shellPid=1346 pending=true out=0
+[trace] drained shellPid=1346 pending=true out=0
+[trace] start shellPid=1346 pending=true out=0
+[trace] drained shellPid=1346 pending=true out=0
+[trace] start shellPid=1346 pending=true out=0
+[trace] drained shellPid=1346 pending=true out=0
+[trace] state record: functions section=true bodies=0 markers=[]
+[trace] start shellPid=1521 pending=false out=0
+[trace] drained shellPid=1521 pending=false out=0

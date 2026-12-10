@@ -1,0 +1,2 @@
+{"id":"normal-stdin","stdout":"hello-normal","before":"0","after":"0","dispose":"ok"}
+{"id":"killed-stdin","before":"0","during":"1","modeDuring":"-rw-------","after":"0","dispose":"ok","fileExistedDuringCommand":true,"leaked":false}

@@ -268,6 +268,13 @@ export class WslBashSession {
   /** The frame in flight, for the echo filter the spill file shares with the answer. */
   private framePayload: string | undefined
   private frameStdinPayload: string | undefined
+  /**
+   * Stdin files this session staged whose frame has not settled.
+   *
+   * A settled frame's file was already removed by the shell itself; anything still in here when the
+   * child is killed is a leak unless {@link removeStagedStdin} runs (docs §23 B).
+   */
+  private readonly pendingStdinPaths = new Set<string>()
   private journal = ''
   private functionsBody = ''
   private functionCount: number | undefined
@@ -526,10 +533,15 @@ export class WslBashSession {
     const watch: FrameWatch = { startedAt: Date.now(), lastBytes: this.out.length + this.err.length, lastLookAt: 0, ownTerminal, looks: 0, failed: 0, witnessed: false, viaRoot: false }
     this.framePayload = frame.payload
     this.frameStdinPayload = frame.stdinPayload
+    // A frame's stdin lives in a file the shell removes itself — unless this session kills the shell
+    // first. The name is derived from the nonce so it stays known here (docs §23 B).
+    if (frame.stdinPath !== undefined) this.pendingStdinPaths.add(frame.stdinPath)
     stdin.write(frame.line)
     for (;;) {
       const done = readCompletion(this.out, frame.nonce)
       if (done !== undefined) {
+        // The shell ran its own `rm -f` before writing this record; nothing is left to clean up.
+        if (frame.stdinPath !== undefined) this.pendingStdinPaths.delete(frame.stdinPath)
         // stderr travels on its own pipe, so the completion record on stdout can arrive first: the wait
         // has to happen **before** either stream is taken, or it waits for nothing (measured on the src
         // plane: `echo oops >&2` came back `(no output)` and those bytes landed in the next call's
@@ -1024,6 +1036,45 @@ export class WslBashSession {
     if (handle === undefined) return
     handle.terminate()
     await handle.done.catch(() => undefined)
+    await this.removeStagedStdin()
+  }
+
+  /**
+   * Remove stdin files this session staged for frames that never reached their own `rm -f`.
+   *
+   * Only a killed shell gets here: a settled frame deletes its entry as the completion record is
+   * read. Best effort by design — a cleanup that fails must not turn a dispose into a throw, and the
+   * paths are nonce-derived so a leftover is attributable, not anonymous.
+   * @returns nothing; failures are swallowed after the attempt.
+   */
+  private async removeStagedStdin(): Promise<void> {
+    if (this.pendingStdinPaths.size === 0) return
+    const paths = [...this.pendingStdinPaths]
+    this.pendingStdinPaths.clear()
+    if (process.env.DSH_WSL_TRACE === '1') console.error(`[trace] staged stdin cleanup: ${paths.join(',')}`)
+    if (this.spec.reaperArgv.length === 0) return
+    const env: Record<string, string> = { ...this.spec.env }
+    // The cleanup must not carry the session token, or the reaper would later find it as a child.
+    delete env.DSH_WSL_SESSION
+    const script = `rm -f -- ${paths.map(path => `'${path}'`).join(' ')}`
+    try {
+      const handle = this.ctx.subprocess.spawn({
+        argv: [...this.spec.reaperArgv, script],
+        cwd: this.spec.cwd,
+        stdio: { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' },
+        graceMs: this.spec.graceMs,
+        env,
+      })
+      // Bounded, not fire-and-forget: `dispose()` should mean "cleaned up, or gave it the same grace
+      // the seam gets", never "started something". A cleanup that cannot settle must not hold a
+      // dispose open, which is why the wait is capped rather than dropped.
+      await Promise.race([
+        handle.done.catch(() => undefined),
+        new Promise(resolve => setTimeout(resolve, this.spec.graceMs)),
+      ])
+    } catch {
+      // A host that cannot start the cleanup leaves the file; nothing else can be done here.
+    }
   }
 }
 

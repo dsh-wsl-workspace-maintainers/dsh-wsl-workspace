@@ -345,7 +345,7 @@
 | 组合 | 读数 | 结论 |
 |---|---|---|
 | A. 帧 × 取消：一帧在飞行中被杀，再开新会话 | 新会话 bootstrap `status 0`、`echo recovered` 正常 | 被杀的那一帧不会污染下一个会话 |
-| B. stdin × 取消：带 stdin 的帧在命令执行中被杀 | `/tmp` 下 `tmp.*` 文件 **15 → 16** | **泄漏**：`mktemp` 出来的 stdin 文件只在正常结算时 `rm -f`，被杀就留在发行版里，而且里面有用户的 stdin |
+| B. stdin × 取消：带 stdin 的帧在命令执行中被杀 | 修复前 `/tmp` 文件 **15 → 16**；修复后：文件在命令执行时存在（1 个、`-rw-------`），`dispose()` 之后 **0** | 已修：临时文件名由 nonce 推导，会话杀 shell 时按名清理（§25） |
 | C. 帧 × 帧 × 杀：两帧在飞行中，客户端被杀 | `sleep` 残留 **0** | 前台子进程随客户端一起走，两帧也不例外 |
 | D. 路由 × body：非 loopback + 2 MiB body | **403** | loopback 判据先于 body 读取，超限请求不会先被读进来 |
 | E. 超时 × 取消：同一 tick 内两者都到 | `reason=Error`、`timedOut=false`、`abortedFlag=true` | 谁先到由事件循环顺序定，**输的那一方完全不可见**（与 §20 #4 同一机制的另一面） |
@@ -360,8 +360,8 @@
 |---|---|---|
 | stdin 上限（bash 工具） | `shared/wsl-stdin.ts:26,33` | ✅ |
 | stdin 上限（一次性 exec） | 产品约束，注释在 `shell.ts` stdio 处 | ✅（按决策） |
-| 帧内 stdin 临时文件 | `wsl-bash-protocol.ts` 的 `rm -f`（只在正常结算跑） | ❌ **取消时不删（§23 B）** |
-| 帧恰好一行 | 无断言，靠 base64 字母表 | ⚪ 由构造保证 |
+| 帧内 stdin 临时文件 | `wsl-bash-protocol.ts` 确定性路径 + `wsl-bash-session.ts` 的 `removeStagedStdin` | ✅ **已修（§25 实测）** |
+| 帧恰好一行 | `encodeFrame` 出口断言（`line.slice(0,-1)` 不含 LF） | ✅ 有断言（仍由 base64 保证，断言防未来改动） |
 | stderr 必须排空 | `wsl-bash-session.ts:405` 监听 | ✅ |
 | 清理只杀带 token 的进程 | `wsl-bash-session.ts:965` | ✅ |
 | `--cd` 目录存在（裸 `-c`） | `shell.ts` `assertLinuxCwdExists` | ✅ |
@@ -377,3 +377,22 @@
 | 后台 job 不设超时 | `wsl-jobs.ts:251` `onExpiry:'none'` | ✅ |
 
 **16 条里 12 条接上、1 条由构造保证、3 条没接**：取消时的临时文件（新发现）、后台 `start()` 的 cwd、帧一行的断言。前两条是 bug 候选，第三条是取舍。
+
+## 25. 修掉 §23 B：确定性 stdin 路径 + 杀进程时清理
+
+**改法**：帧内的 stdin 文件名从 `mktemp` 换成由 nonce 推导的 `/tmp/dsh-stdin-<nonce>`；`encodeFrame` 把它作为 `CommandFrame.stdinPath` 交出来；会话在发帧时记进 `pendingStdinPaths`，正常结算（读到完成记录）时删掉，`kill()` 时对剩下的一次性 `rm -f`。
+
+**两个细节**：
+
+- **权限**：`mktemp` 给的是 0600，确定性路径按默认 umask 会变 0644。setup 改成 `(umask 077; printf … > '<path>')`——子 shell 的 umask 不污染会话；
+- **等待**：清理是 `Promise.race([handle.done, graceMs])`，不是纯 fire-and-forget。`dispose()` 应该意味着“清完了，或者给了和 seam 一样的宽限”，而不是“启动了一个东西”。
+
+**验证**（`probes/L2-stdin-cleanup.mjs`，驱动真 `WslBashSession`，subprocess 适配器真实 spawn）：
+
+| 用例 | 读数 |
+|---|---|
+| 正常 stdin 调用 | stdout `hello-normal`，`/tmp` 计数 0 → 0 |
+| 带 stdin 的帧在 `cat; sleep 12` 中途被杀 | 执行中 1 个、`-rw-------`；`dispose()` 后 **0**；`leaked:false` |
+| 断言 | `tsc --noEmit` exit 0（改前改后各一次） |
+
+**顺带补上的断言**：`encodeFrame` 出口检查 `line.slice(0,-1)` 不含 LF——这行本来是“由构造保证、无断言”，现在有断言兜未来改动。
