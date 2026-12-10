@@ -15,7 +15,7 @@
  */
 
 import { Context } from '@deepseek-ai/cordis'
-import { statSync } from 'node:fs'
+import { stat } from 'node:fs/promises'
 import z from '@deepseek-ai/schemastery'
 import { ShellExecutor } from '@deepseek-ai/dsh-shell'
 import type {
@@ -166,7 +166,12 @@ interface WslPlan {
  * @param distro - the distribution the command will run in.
  * @param linuxCwd - the absolute Linux working directory.
  */
-function assertLinuxCwdExists(distro: string, linuxCwd: string): void {
+function assertLinuxCwdExists(distro: string, linuxCwd: string): Promise<void> {
+  return checkLinuxCwd(distro, linuxCwd)
+}
+
+/** @see assertLinuxCwdExists — async so a cold 9P start does not block the event loop. */
+async function checkLinuxCwd(distro: string, linuxCwd: string): Promise<void> {
   let unc: string
   try {
     unc = joinUnc(distro, linuxCwd)
@@ -175,7 +180,7 @@ function assertLinuxCwdExists(distro: string, linuxCwd: string): void {
     return
   }
   try {
-    statSync(unc)
+    await stat(unc)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return
     throw new Error(
@@ -262,7 +267,22 @@ export class WslShellExecutor extends ShellExecutor {
    * @returns the live execution handle.
    */
   async execute(spec: ShellExecSpec): Promise<ShellExecution> {
-    return this.spawnExecution(spec)
+    const plan = this.plan(spec)
+    await this.guardCwd(plan)
+    return this.spawnExecution(spec, plan)
+  }
+
+  /**
+   * Refuse a missing working directory on the path that would otherwise run the command in `/`.
+   *
+   * Only the bare `-c` shape needs it: the login-shell command already carries `cd … &&`. The check
+   * is async because a cold `\\wsl.localhost` start was measured at ~10 s, and doing that
+   * synchronously on the spawn path would block the event loop.
+   * @param plan - the translated plan (its distro and Linux cwd).
+   */
+  private async guardCwd(plan: WslPlan): Promise<void> {
+    if (this.config.loginShell) return
+    await assertLinuxCwdExists(plan.distro, plan.linuxCwd)
   }
 
   /**
@@ -312,10 +332,12 @@ export class WslShellExecutor extends ShellExecutor {
     //
     // Correction (measured 2026-12-09, WSL 3.0.5.0): `--cd` into a missing
     // directory does NOT fail — it reports a relay error on stderr and runs the
-    // command in `/` with exit code 0. So the `cd` prefix above is the only
-    // thing that makes a missing directory loud, and it exists only on the
-    // login-shell path. The bare `-c` path gets an explicit check instead.
-    if (!this.config.loginShell) assertLinuxCwdExists(distro, linuxCwd)
+    // command in `/` with exit code 0. The `cd` prefix above is what makes a
+    // missing directory loud on the login-shell path; the bare `-c` path is
+    // checked by {@link WslShellExecutor.execute}/{@link WslShellExecutor.run}
+    // before the spawn. `start()` (background) is the one path without the
+    // check: it is synchronous by contract, and the async stat that makes the
+    // check safe would have to block the loop there.
     const command = this.config.loginShell
       ? `cd '${linuxCwd.replace(/'/g, `'\\''`)}' && ${spec.command}`
       : spec.command
@@ -441,7 +463,9 @@ export class WslShellExecutor extends ShellExecutor {
    * do by construction, since this is one line on top of that primitive.
    */
   async run(spec: ShellExecSpec): Promise<ShellRunResult> {
-    return this.spawnExecution(spec).result()
+    const plan = this.plan(spec)
+    await this.guardCwd(plan)
+    return this.spawnExecution(spec, plan).result()
   }
 
   /**
@@ -473,8 +497,7 @@ export class WslShellExecutor extends ShellExecutor {
    * @param spec - the resolved execution spec.
    * @returns the live execution handle, foreground-projectionable.
    */
-  private spawnExecution(spec: ShellExecSpec): ShellExecution {
-    const plan = this.plan(spec)
+  private spawnExecution(spec: ShellExecSpec, plan = this.plan(spec)): ShellExecution {
     const armed = spec.onExpiry === 'none'
       ? undefined
       : deadline(spec.signal, spec.timeoutMs, 'WSL_BASH_TIMEOUT')

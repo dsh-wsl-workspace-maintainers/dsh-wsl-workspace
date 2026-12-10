@@ -67,7 +67,7 @@
 | 9 | P4 stdin | 上限 | 见 3.1 | 同上 | 同上 | 同上 | 【测】 |
 | 10 | P4 stdin | 退出 | 命令不读 stdin 也不该多收费 | 256 kB 未读：320/317/309 ms；被读走：369/320/314 ms（3 次） | 两者同量级 | 若写侧阻塞到命令结束才返回（>1 s），红 | 【测】 |
 | 11 | P5 目录 | 路径 | 三种拼写落到同一处 | `/tmp`→`/tmp`；`C:\Windows`→`/mnt/c/Windows`；UNC→`/tmp` | 落点由 wsl.exe 决定 | 三种拼写 `pwd` 不相等，红 | 【测】 |
-| 12 | P5 目录 | 错误 | 不存在的目录必须被我们拦下 | `/nope`：退出 **0**、实际在 `/`、stderr 一行 relay 错误 | 退出码不报错 | `/nope` → 若命令真的跑了且我们没察觉，红 | 【红】 |
+| 12 | P5 目录 | 错误 | 不存在的目录必须被我们拦下 | `/nope`：退出 **0**、实际在 `/`、stderr 一行 relay 错误；守卫于 2026-12-10 加上（`assertLinuxCwdExists`，仅裸 `-c` 路径）：缺目录 → 拒绝且 spawn 未发生（实测 `refused`） | 守卫是 async 的：冷启动曾量到 10.3 s，暖后 1–2 ms | `/nope` → 若命令真的跑了且我们没察觉，红 | 【红】 |
 | 13 | P5 目录 | 退出 | 目录错误与命令结果可区分 | `/nope`→0；`C:\nope`→**4294967295** 且诊断在 **stdout 的 UTF-16LE** | 两种拼写两种坏法 | 只按退出码分流 → 红 | 【红】 |
 | 14 | P6 时长 | 时序 | 超时是有界的，且不留前台残留 | 杀掉 `wsl.exe` 后前台子进程 **0 活口**（6 次） | detached 是否存活**未定** | `sleep 20` 超时杀 → 若 `ps` 还有 sleep，红 | 【测】 |
 | 15 | P6 时长 | 退出 | 超时/被杀/自杀可分 | **不可分**：`kill -9`→9、`exit 9`→9，`signal` 恒 `null`；`exit 137`→137 | 9/15/2 三类歧义 | 用 code 9 判定“被 OOM 杀” → 红 | 【红】 |
@@ -160,7 +160,12 @@
 | 15 | `terminals` | `wsl-terminal-tool.ts:260` | 形状检查 + 具名抛错 | 无 `terminals`（无 pty 世界）→ 若崩，红 | 【审】 |
 | 16 | `sandboxPolicy` | `fs.ts:300`、`wsl-run-code-guard.ts:106` | `resolve` 存在才用 / `policy === undefined ? undefined : …` | 无 `sandboxPolicy` → 若误判可写，红 | 【审】 |
 
-**结论：15 类里 14 类有缺席分支，1 类（`webServer`）没有。** 这是本表第一条「义务写了但代码没执行」的疑似 bug——按 §17 的规则，它进 bug 清单，而不是进豁免。
+**结论：15 类里 14 类有缺席分支，1 类（`webServer`）没有。** 但 2026-12-10 的空宿主挂载把这条读得更准了：
+
+- `inject = ['webServer']` **生效**：没有该服务时 Cordis 把 `apply` 整个**推迟**（实测 `applyRan=false`），插件根本不装载；
+- 只有 loader 丢掉 module-level `inject` 时（`wsl-bash-tool.ts:90` 记录过这个坑），`apply` 才会跑到那条无分支的路径上（实测 `applyRan=true`）——本表的守卫覆盖的正是这一种。
+
+所以它不是“无条件崩”，是“依赖 loader 行为的条件缺陷”。空宿主挂载（`applyRan=true`、600 ms、无抛错）同时说明另外 14 条缺席分支在**真 Cordis 上下文**里成立，而不只是读起来成立。
 
 ## 9.5 B8 宿主 HTTP 路由（`POST /wsl-workspace/api`）
 
@@ -198,7 +203,8 @@
 |---|---|
 | 取消（§20） | 2026-12-10 补测完：4 格实测，飞行中取消也测了 |
 | B8 handler 侧（§9.5 5–8） | 用请求/响应替身驱动真 handler 文本，5–8 已从“审”变“测” |
-| **B7 的服务缺席** | **仍只有静态审**：要一个真宿主进程，本机没有注入路径 |
+| B7 装载期缺席分支 | 2026-12-10 空宿主挂载实测：`apply` 跑通、不抛错（14 条分支在真 Cordis 上下文里成立） |
+| **B7 调用期分支**（形状检查、并发） | **仍只有静态审**：要真的调用那些工具，缺宿主 |
 
 ## 12. 这次实测的读数（原件在 `probes/*.out.txt`）
 
@@ -263,7 +269,7 @@
 | stdin 不截断、超限具名 | `shared/wsl-stdin.ts:26,33` `stdinRefusal` | 有 |
 | 发行版名 / NUL 名拼不进 UNC | `shared/paths.ts:105` `joinUnc` | 有 |
 | 服务缺席要具名 | 23 处 `ctx.get` 里 22 处 | 有 |
-| `webServer` 缺席 | `index.ts:1419` | **本轮已修**（`if (webServer === undefined) return`，tsc 通过） |
+| `webServer` 缺席 | `index.ts:1419` | **本轮已修**；触发条件是 loader 丢掉 module-level `inject`（§9 实测） |
 | 帧恰好一行 | `wsl-bash-protocol.ts:52`：Node 的 base64 字母表里没有 LF | 由**构造**保证，写不出必红样本 → 记 `none: 构造`；留一条变异测试（把编码换成 `base64 -w76`）备查 |
 | stderr 必须被持续排空 | `wsl-bash-session.ts:405` 监听器 | 有 |
 | 清理只杀带 token 的进程 | `wsl-bash-session.ts:965` | 有 |
@@ -312,3 +318,5 @@
 3. **B3 复验**：WSL 恢复后重跑，读数与 12-09 一致（812 B / 365 ms / 3 行 / `REAPED=1` / 无 token 者存活）。
 4. **取消飞行中**：800 ms 处 SIGKILL → 退出信号 `SIGKILL`、stdout 保留 `before`、0 个残留 `sleep`。
 5. **B8 handler 侧**：把 `isLoopback`/`isLoopbackHost`/`json`/`readBody` 与 handler 文本从 `index.ts` 取出，用 Node 的 `stripTypeScriptTypes` 去类型后挂在请求/响应替身上跑：GET→405、非 loopback→403、`Host` 重绑定→403、`[::1]`→200、错 content-type→403、`params` 非对象→400、`method:"nope"` 原样到达 `dispatch`。
+6. **cwd 守卫的集成实测**（`probes/integration.mjs`）：用 `loginShell: false` 建真 executor，把 subprocess 服务换成一个“一被 spawn 就抛 MARKER”的桩 —— 缺目录 → `refused`（spawn 没到）；存在的目录 → `spawn reached`；`loginShell: true` → 不检查（有 `cd` 兜底）。成本：分享已暖时首次 562 ms、稳定 1–2 ms；同步版首次曾量到 **10.3 s**（WSL 冷启动），这正是把守卫改成 async 的原因。
+7. **空宿主挂载**（同一探针）：`ctx.plugin(...)` 在没有任何服务的真 Cordis 上下文里跑通，`applyRan=true`、不抛错；`inject` 生效时 `applyRan=false`（Cordis 推迟 apply）——把 §9 那条“疑似 bug”修正成“取决于 loader 是否保留 module-level `inject`”。

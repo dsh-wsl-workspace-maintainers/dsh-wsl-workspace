@@ -1,0 +1,7 @@
+{"id":"guard-missing","outcome":"refused","ms":523,"message":"wsl-shell: the working directory \"/dsh-boundary-missing-9c1f\" does not exist in \"Ubuntu\", "}
+{"id":"guard-missing-warm","outcome":"refused","ms":1,"message":"wsl-shell: the working directory \"/dsh-boundary-missing-9c1f\" does not exist in \"Ubuntu\", "}
+{"id":"guard-existing","outcome":"spawn reached","ms":5,"message":"MARKER: spawn reached"}
+{"id":"guard-login-shell-skipped","outcome":"spawn reached","ms":0,"message":"MARKER: spawn reached"}
+{"id":"plugin-import","ok":true,"name":"dsh-wsl-workspace","inject":["webServer"]}
+{"id":"mount-as-shipped","ok":true,"applyRan":false,"ms":604}
+{"id":"mount-inject-dropped","ok":true,"applyRan":true,"ms":613}
