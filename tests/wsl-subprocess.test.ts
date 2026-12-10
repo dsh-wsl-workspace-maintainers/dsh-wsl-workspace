@@ -1,0 +1,127 @@
+/**
+ * The WSL world's `subprocess` runtime (issue #146).
+ *
+ * Two halves are pinned here. The mapping half is pure and always runs: which
+ * distribution a cwd names, what `wsl.exe` is asked to do, and how the child's
+ * environment is scrubbed. The execution half needs a real distribution, so it
+ * runs only where `wsl.exe` answers and is a named skip everywhere else — a
+ * skip is never a pass.
+ *
+ * @module dsh-wsl-workspace/tests/wsl-subprocess
+ */
+
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+
+import { Context } from '@deepseek-ai/cordis'
+
+import {
+  TailCollector,
+  WslSubprocessRuntime,
+  buildWslArgv,
+  childEnvironment,
+  launchTargetOf,
+} from '../src/host/wsl-subprocess.ts'
+
+/** Whether this machine can actually run the execution half. */
+function wslAvailable (): boolean {
+  if (process.platform !== 'win32') return false
+  try {
+    execFileSync('wsl.exe', ['-l', '-q'], { stdio: 'ignore', timeout: 15_000 })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** The first distribution name `wsl.exe` reports. */
+function firstDistro (): string {
+  const out = execFileSync('wsl.exe', ['-l', '-q'], { encoding: 'buffer', timeout: 15_000 })
+  const text = out.toString('utf16le').replace(/\0/g, '')
+  return text.split(/\r?\n/).map(line => line.trim()).filter(Boolean)[0] ?? ''
+}
+
+test('a cwd names its distribution: UNC says it, a drive path needs the fallback', () => {
+  const unc = launchTargetOf('\\\\wsl.localhost\\Ubuntu\\home\\ruler\\repo', undefined)
+  assert.deepEqual(unc, { distro: 'Ubuntu', linuxCwd: '/home/ruler/repo' })
+
+  const drive = launchTargetOf('D:\\projects\\demo', 'Debian')
+  assert.deepEqual(drive, { distro: 'Debian', linuxCwd: '/mnt/d/projects/demo' })
+
+  const linux = launchTargetOf('/home/ruler/repo', 'Ubuntu')
+  assert.deepEqual(linux, { distro: 'Ubuntu', linuxCwd: '/home/ruler/repo' })
+
+  // No distribution anywhere is a refusal, not a guess at the default.
+  assert.throws(() => launchTargetOf('D:\\projects\\demo', ''), /no distribution for D:/)
+  assert.throws(() => launchTargetOf('relative/path', 'Ubuntu'), /outside the WSL execution world/)
+})
+
+test('the wsl argv carries the distribution, the Linux cwd, and the caller argv verbatim', () => {
+  const argv = buildWslArgv('wsl.exe', { distro: 'Ubuntu', linuxCwd: '/home/ruler/repo' }, ['git', 'status', '--short'])
+  assert.deepEqual(argv, ['wsl.exe', '-d', 'Ubuntu', '--cd', '/home/ruler/repo', '--', 'git', 'status', '--short'])
+})
+
+test('the child environment is the scrubbed base plus the caller entries, with tombstones removed', () => {
+  const environment = childEnvironment({ KEEP: 'yes', DROP: undefined })
+  assert.equal(environment.KEEP, 'yes')
+  assert.equal(Object.hasOwn(environment, 'DROP'), false)
+  // The base never leaks harness identity or credential-shaped names.
+  for (const name of Object.keys(environment)) {
+    assert.ok(!name.startsWith('DSH_'), `${name} must not survive the scrub`)
+    assert.ok(!/KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL/i.test(name), `${name} looks credential-shaped`)
+  }
+})
+
+test('a collector keeps the tail, remembers the whole length, and reports a lossy read', () => {
+  const collector = new TailCollector(8)
+  collector.push(Buffer.from('abcdefghij'))
+  assert.equal(collector.length, 10)
+  const first = collector.readFrom(0)
+  assert.deepEqual(first, { text: 'cdefghij', nextOffset: 10, lossy: true }, 'the head is gone, the tail is not')
+  collector.push(Buffer.from('kl'))
+  const second = collector.readFrom(10)
+  assert.deepEqual(second, { text: 'kl', nextOffset: 12, lossy: false }, 'an offset inside the tail reads its delta')
+  const contiguous = collector.readFrom(2)
+  assert.deepEqual(contiguous, { text: 'efghijkl', nextOffset: 12, lossy: true },
+    'an offset that slid out returns the whole retained tail and says so')
+})
+
+test('the runtime runs a child inside the distribution (real WSL)', { skip: wslAvailable() ? false : 'no wsl.exe on this machine' }, async () => {
+  const distro = firstDistro()
+  assert.ok(distro !== '', 'wsl.exe listed no distribution')
+  const ctx = new Context()
+  const runtime = new WslSubprocessRuntime(ctx, { distro })
+  const uncCwd = `\\\\wsl.localhost\\${distro}\\tmp`
+
+  const handle = runtime.spawn({
+    argv: ['sh', '-lc', 'pwd; printf "hello-from-distro"'],
+    cwd: uncCwd,
+    stdio: { stdin: 'ignore', stdout: { maxBytes: 4096 }, stderr: { maxBytes: 4096 } },
+    graceMs: 5_000,
+  })
+  const outcome = await handle.done
+  assert.equal(outcome.exitCode, 0)
+  const stdout = handle.collected.stdout?.readFrom(0)
+  assert.ok(stdout !== undefined)
+  assert.match(stdout.text, /\/tmp/)
+  assert.match(stdout.text, /hello-from-distro/)
+})
+
+test('a Windows executable is refused by name instead of being looked up in the distribution', async () => {
+  const ctx = new Context()
+  const runtime = new WslSubprocessRuntime(ctx, { distro: 'Ubuntu' })
+  await assert.rejects(runtime.resolveExecutable('C:\\Windows\\notepad.exe'), /Windows path/)
+})
+
+test('terminal allocation is refused by name, because the world owns its own PTY door', async () => {
+  const ctx = new Context()
+  const runtime = new WslSubprocessRuntime(ctx, { distro: 'Ubuntu' })
+  await assert.rejects(
+    runtime.spawnTerminal({
+      argv: ['bash'], cwd: '\\\\wsl.localhost\\Ubuntu\\tmp', rows: 24, cols: 80,
+      terminalType: 'xterm-256color', graceMs: 1_000,
+    }),
+    /wsl_terminal/,
+  )
+})
