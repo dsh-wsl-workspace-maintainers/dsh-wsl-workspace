@@ -1,0 +1,11 @@
+{"id":"host","ok":true,"port":"3586","appliedAt":"2026-12-10T00:55:57.611Z"}
+{"id":"describe","status":200,"ok":true,"version":"0.7.12","methods":10}
+{"id":"variant-status","status":200,"state":"ok","produced":4,"sources":4}
+{"id":"presets","ok":true,"wslIds":["wsl-standard","wsl-ptc","wsl-minimal","wsl-cordis"]}
+{"id":"list-distros","status":200,"ok":true,"hasUbuntu":true}
+{"id":"check-exists","status":200,"exists":true}
+{"id":"check-absent","status":200,"exists":false}
+{"id":"list-dir","status":200,"ok":true,"entries":182}
+{"id":"connection","status":200,"supported":false,"statusValue":null,"skew":"unknown method \"wslConnectionCheck\""}
+{"id":"sessions-door","status":403,"disabled":true,"note":"disabled"}
+{"id":"errors","count":20,"sample":["[llm-deepseek-account] model listing from https://api.deepseek.com/models loaded","[llm-deepseek-account] model listing from https://api.deepseek.com/models loaded"]}

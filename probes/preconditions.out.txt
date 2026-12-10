@@ -1,0 +1,4 @@
+{"id":"P-WSL-UP","ok":true,"distro":"Ubuntu","code":0}
+{"id":"P-UNC","ok":true,"path":"\\\\wsl.localhost\\Ubuntu\\tmp"}
+{"id":"P-GNU-GREP","ok":true,"first":"grep (GNU grep) 3.7"}
+{"id":"P-HOST-UP","ok":true,"port":3586,"appliedAt":"2026-12-10T00:55:57.611Z"}

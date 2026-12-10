@@ -1420,7 +1420,13 @@ export function apply(ctx: Context, config: Config): void {
   // A host that mounts no web router gets no dialog route. This is an enhancement, never a
   // load-time requirement — the same rule every other optional service follows; before this
   // guard the plugin threw on such a host (found by the usage-surface table, §9 row 8).
-  if (webServer === undefined) return
+  // The line is also the branch's only observable: Cordis swallows a throw from an effect callback,
+  // so "guarded" and "unguarded" looked identical to every probe until this warning existed. It is a
+  // diagnostic first and a test hook second (docs §28).
+  if (webServer === undefined) {
+    console.warn('dsh-wsl-workspace: this host exposes no webServer service; the dialog data route is not registered')
+    return
+  }
   ctx.effect(() => webServer.register({
     kind: 'exact',
     path: resolved.route,

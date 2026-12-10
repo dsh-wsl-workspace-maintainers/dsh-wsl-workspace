@@ -76,15 +76,26 @@ const plugin = await import('../src/index.ts')
 say('plugin-import', { ok: true, name: plugin.name ?? null, inject: plugin.inject ?? null })
 
 const mount = async (id, inject) => {
+  // Cordis swallows an effect's throw; capturing console.error is how a probe can see it.
+  const errors = []
+  const warns = []
+  const realError = console.error
+  const realWarn = console.warn
+  console.error = (...parts) => { errors.push(parts.map(String).join(' ').slice(0, 120)) }
+  console.warn = (...parts) => { warns.push(parts.map(String).join(' ').slice(0, 120)) }
   const ctx = new Context()
   let ran = false
   const started = Date.now()
   try {
     ctx.plugin({ name: `${plugin.name}-${id}`, inject, apply: (c, config) => { ran = true; plugin.apply(c, config) } }, {})
     await new Promise(r => setTimeout(r, 600))
-    say(id, { ok: true, applyRan: ran, ms: Date.now() - started })
+    console.error = realError
+    console.warn = realWarn
+    say(id, { ok: true, applyRan: ran, errors: errors.length, warns: warns.length, ms: Date.now() - started })
   } catch (error) {
-    say(id, { ok: false, applyRan: ran, ms: Date.now() - started, message: String(error.message).slice(0, 140) })
+    console.error = realError
+    console.warn = realWarn
+    say(id, { ok: false, applyRan: ran, errors: errors.length, warns: warns.length, ms: Date.now() - started, message: String(error.message).slice(0, 140) })
   }
 }
 

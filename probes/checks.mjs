@@ -70,8 +70,8 @@ export const CHECKS = {
     { id: 'guard-missing', expect: { outcome: 'refused' } },
     { id: 'guard-existing', expect: { outcome: 'spawn reached' } },
     { id: 'guard-login-shell-skipped', expect: { outcome: 'spawn reached' } },
-    { id: 'mount-as-shipped', expect: { ok: true, applyRan: false } },
-    { id: 'mount-inject-dropped', expect: { ok: true, applyRan: true } },
+    { id: 'mount-as-shipped', expect: { ok: true, applyRan: false, warns: 0 } },
+    { id: 'mount-inject-dropped', expect: { ok: true, applyRan: true, warns: 1 } },
   ],
 
   'chain2-jobs.mjs': [
@@ -139,5 +139,18 @@ export const CHECKS = {
   'L2-stdin-timeout.mjs': [
     { id: 'timeout-run', expect: { timedOut: true, aborted: false } },
     { id: 'timeout-cleanup', expect: { leaked: false } },
+  ],
+
+  'L3-host.mjs': [
+    { id: 'host', expect: { ok: true } },
+    { id: 'describe', expect: { status: 200, ok: true } },
+    { id: 'variant-status', expect: { status: 200, state: 'ok' } },
+    { id: 'presets', expect: { ok: true } },
+    { id: 'list-distros', expect: { status: 200, ok: true, hasUbuntu: true } },
+    { id: 'check-exists', expect: { status: 200, exists: true } },
+    { id: 'check-absent', expect: { status: 200, exists: false } },
+    { id: 'list-dir', expect: { status: 200, ok: true } },
+    { id: 'connection', expect: { status: 200 } },
+    { id: 'sessions-door', expect: { disabled: true } },
   ],
 }

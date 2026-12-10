@@ -37,6 +37,27 @@ const TIMEOUTS = {
   default: 150_000,
 }
 
+/** What each probe assumes about the machine. A failed precondition skips, it does not fail. */
+const REQUIRES = {
+  'exec-boundary.mjs': 'P-WSL-UP',
+  'session-frame.mjs': 'P-WSL-UP',
+  'discovery-share.mjs': 'P-WSL-UP',
+  'unc-names.mjs': 'P-WSL-UP',
+  'gaps.mjs': 'P-WSL-UP',
+  'session-internals.mjs': 'P-WSL-UP',
+  'integration.mjs': 'P-WSL-UP',
+  'chain3-9.mjs': 'P-WSL-UP',
+  'chain7-10.mjs': 'P-WSL-UP',
+  'L2-stdin-cleanup.mjs': 'P-WSL-UP',
+  'L2-stdin-timeout.mjs': 'P-WSL-UP',
+  'chain10-materialize.mjs declaration': null,
+  'chain10-materialize.mjs directory': null,
+  'chain2-jobs.mjs': null,
+  'chain4-5.mjs': null,
+  'chain8-dispatch.mjs': null,
+  'L3-host.mjs': 'P-HOST-UP',
+}
+
 /** How one expectation reads an actual value. */
 function matches(actual, expected) {
   if (expected === undefined) return actual === undefined
@@ -95,11 +116,31 @@ function runProbe(file, probeArgs) {
 }
 
 const results = []
+
+// Preconditions first: they decide whether the rest is even meaningful on this machine.
+let preconditionFailed = false
+if (!fromFiles) {
+  const outcome = await runProbe('preconditions.mjs', [])
+  const readings = parseReadings(outcome.stdout)
+  for (const reading of readings) {
+    const ok = reading.ok === true
+    if (!ok) preconditionFailed = true
+    console.log(`${ok ? 'PASS' : 'FAIL'}  ${reading.id}${ok ? '' : ' — precondition not met; dependent probes will be skipped'}`)
+  }
+  globalThis.__preconditions = Object.fromEntries(readings.map(reading => [reading.id, reading.ok === true]))
+}
+const preconditions = globalThis.__preconditions ?? {}
+
 for (const run of RUNS) {
   if (only !== undefined && !run.file.includes(only)) continue
   const label0 = `${run.file} ${run.args.join(' ')}`
   const checks = CHECKS[label0] ?? CHECKS[run.file] ?? []
-  const label = run.args.length === 0 ? run.file : `${run.file} ${run.args.join(' ')}`
+  const requirement = REQUIRES[label0] ?? REQUIRES[run.file] ?? null
+  if (requirement !== null && preconditions[requirement] === false) {
+    results.push({ label: label0, ok: true, skipped: true, reason: `skipped — ${requirement} not met` })
+    continue
+  }
+  const label = run.args.length === 0 ? run.file : label0
 
   let text
   let note = ''
@@ -120,6 +161,11 @@ for (const run of RUNS) {
   }
 
   const readings = parseReadings(text)
+  const skipped = readings.find(reading => reading.skipped === true)
+  if (skipped !== undefined) {
+    results.push({ label, ok: true, skipped: true, reason: `skipped — ${skipped.reason ?? 'no host'}` })
+    continue
+  }
   if (checks.length === 0) {
     results.push({ label, ok: true, reason: `no checks; ${readings.length} readings${note}` })
     continue
@@ -170,7 +216,7 @@ async function contractNow() {
 }
 
 const CONTRACT_PATH = join(HERE, 'contract.json')
-let drift = []
+const drift = []
 try {
   const before = JSON.parse(readFileSync(CONTRACT_PATH, 'utf8'))
   const now = await contractNow()
@@ -196,4 +242,11 @@ if (json) {
   }
   console.log(`\n${results.length - failed.length}/${results.length} probes green`)
 }
-process.exit(failed.length === 0 ? 0 : 1)
+// Three answers, not two: 0 all green, 1 one of our locks is red, 2 the machine/contract moved.
+const environmentTrouble = preconditionFailed || drift.length > 0
+if (environmentTrouble) {
+  console.log('classification: environment/contract — not a code failure; re-read the cells measured under the old state')
+} else if (failed.length > 0) {
+  console.log('classification: our code — a lock that held before no longer holds')
+}
+process.exit(environmentTrouble ? 2 : failed.length === 0 ? 0 : 1)

@@ -425,3 +425,32 @@ node probes/run-all.mjs --from-files   # 只判已录读数，不重跑
 | `webServer` 的缺席守卫 | **仍然绿** ❌ —— 失败发生在 `ctx.effect` 的回调里，被 Cordis 兜住，探针看不见 |
 
 最后一条是**已知弱锁**：`webServer` 那条守卫目前没有能咬住它的断言。要么给 mount 探针加一个“effect 里不许有错”的观测，要么承认它只有代码审。记在这里，不装作它已锁上。
+
+## 27. L3：真宿主、真路由、真发行版
+
+`probes/L3-host.mjs` 打的是**正在运行的那个宿主**（127.0.0.1:3586）——它的 webServer、它挂的那份插件、它下面的 `wsl.exe`，没有桩。
+
+| 读数 | 值 |
+|---|---|
+| 宿主 | `ok:true`，插件 appliedAt `2026-12-10T00:55` |
+| `describe` | **版本 0.7.12、10 个 method** |
+| `variantStatus` | `state:ok`，**produced 4 / sources 4** |
+| roster | `wsl-standard`、`wsl-ptc`、`wsl-minimal`、`wsl-cordis` 四条都在 |
+| `listDistros` | 含 Ubuntu |
+| `check` | `/tmp` → exists true；`/dsh-boundary-absent-9c1f` → false |
+| `listDir` | `/tmp` → 182 条 |
+| sessions 门 | 403 `disabled` |
+
+**它抓到了一件 L1/L2 抓不到的事**：部署的是 **0.7.12**，而本分支是 **0.7.13**；本分支新加的 `wslConnectionCheck` 在部署上返回 `unknown method`。也就是说——**真机跑的永远不是你的分支，除非你部署它**。这条必须写在最显眼的地方，否则“L3 绿了”会被读成“我的改动没问题”。
+
+**没覆盖到的**：工具级（`bash`/`wsl_terminal`/`read_image` 经会话调用）需要 backroom 的 sessions 门或测试桥，两者都关着（`403 disabled`、`testBridge.enabled:false`）。按 skill 的铁律，不为了开一扇门去重启宿主。所以 L3 目前覆盖的是 **路由 → dispatch → WSL**，不是 **模型 → 工具 → WSL**。
+
+## 28. 失败分三类 + 前置探针
+
+以前红了只能靠人判断“是我们的 bug 还是机器不对”。现在：
+
+- `probes/preconditions.mjs` 先跑四条 `P-`：`P-WSL-UP`、`P-UNC`、`P-GNU-GREP`、`P-HOST-UP`；
+- 依赖它们的探针在建表时声明 `REQUIRES`，前置不成立就**具名跳过**，不是记红；
+- **退出码三分**：`0` 全绿 / `1` 我们的锁红了 / `2` 机器或契约变了（前置失败或 `wsl --version` 漂移），并打印分类句。
+
+**顺带把那条弱锁修好了**：`webServer` 缺席分支加了一行 `console.warn`。原来“有不守卫”和“没有守卫”在探针看来一模一样，因为 Cordis 把 effect 回调里的抛错吞掉了；现在这条分支有可观测的痕迹，`integration` 断言 `warns:1`。变异测试：删掉守卫 → `mount-inject-dropped.warns: expected 1, got 0`，红。
