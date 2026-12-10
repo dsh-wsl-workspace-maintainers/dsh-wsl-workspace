@@ -1,0 +1,7 @@
+{"id":"A-frame-then-cancel","killedFrame":"433ae3dd","freshBootstrap":0,"freshEcho":"recovered"}
+{"id":"B-stdin-then-cancel","tempFilesBefore":"16","tempFilesAfter":"17","leaked":true}
+{"id":"C-two-frames-then-kill","first":"55ab972b","second":"d90fd404","survivors":"0"}
+{"id":"D-route-order","status":403,"note":"oversized body + non-loopback: which check decides"}
+(node:19296) ExperimentalWarning: stripTypeScriptTypes is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+{"id":"E-fusion","aborted":true,"timedOut":false,"abortedFlag":true,"reason":"Error"}

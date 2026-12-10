@@ -337,3 +337,43 @@
 | 10 | 装载 / 变体材料化 | **实测（两条底部都跑）** | 声明型宿主：`register({id:"wsl-standard", plugins:[2 rows]})`、不落盘、route 报 `state:"ok" produced:1 sources:1 failed:0`（坏 roster 条目被过滤掉）；目录型宿主：写入 `$DSH_HOME/.agent-presets/wsl-standard/agent.cordis.yml`，首段就是 WSL world 注释 |
 
 **探针**：`chain2-jobs.mjs`、`chain3-9.mjs`、`chain4-5.mjs`；读数在同名 `.out.txt`。
+
+## 23. L2 组合锁（2026-12-10）
+
+单格测不出来的，只有把它们叠在一起才会现形。
+
+| 组合 | 读数 | 结论 |
+|---|---|---|
+| A. 帧 × 取消：一帧在飞行中被杀，再开新会话 | 新会话 bootstrap `status 0`、`echo recovered` 正常 | 被杀的那一帧不会污染下一个会话 |
+| B. stdin × 取消：带 stdin 的帧在命令执行中被杀 | `/tmp` 下 `tmp.*` 文件 **15 → 16** | **泄漏**：`mktemp` 出来的 stdin 文件只在正常结算时 `rm -f`，被杀就留在发行版里，而且里面有用户的 stdin |
+| C. 帧 × 帧 × 杀：两帧在飞行中，客户端被杀 | `sleep` 残留 **0** | 前台子进程随客户端一起走，两帧也不例外 |
+| D. 路由 × body：非 loopback + 2 MiB body | **403** | loopback 判据先于 body 读取，超限请求不会先被读进来 |
+| E. 超时 × 取消：同一 tick 内两者都到 | `reason=Error`、`timedOut=false`、`abortedFlag=true` | 谁先到由事件循环顺序定，**输的那一方完全不可见**（与 §20 #4 同一机制的另一面） |
+
+**B 是这一轮唯一的真问题**：L1 里“stdin 走临时文件”和“取消不留残留”各自都是绿的，叠起来就漏一个文件。修法有两种——会话自己记住 `mktemp` 路径、杀进程时删；或者把 stdin 改成不需要落盘的方式。前者要改帧协议之外的清理路径，后者要改协议，都得单独决定。
+
+## 24. 落点审计：义务都接上了吗
+
+对着 §17 和 §23 的每一条性质，找它在代码里的执行点。
+
+| 性质 | 落点 | 接上了吗 |
+|---|---|---|
+| stdin 上限（bash 工具） | `shared/wsl-stdin.ts:26,33` | ✅ |
+| stdin 上限（一次性 exec） | 产品约束，注释在 `shell.ts` stdio 处 | ✅（按决策） |
+| 帧内 stdin 临时文件 | `wsl-bash-protocol.ts` 的 `rm -f`（只在正常结算跑） | ❌ **取消时不删（§23 B）** |
+| 帧恰好一行 | 无断言，靠 base64 字母表 | ⚪ 由构造保证 |
+| stderr 必须排空 | `wsl-bash-session.ts:405` 监听 | ✅ |
+| 清理只杀带 token 的进程 | `wsl-bash-session.ts:965` | ✅ |
+| `--cd` 目录存在（裸 `-c`） | `shell.ts` `assertLinuxCwdExists` | ✅ |
+| `--cd` 目录存在（后台 `start()`） | 无 | ❌ **同步 API，仍是盲区** |
+| 取消/超时归因 | `shell.ts:565-566` | ✅（但对首次读 `.signal` 的时机敏感，§20 #4） |
+| 服务缺席具名 | 23 处 `ctx.get` 里 22 处 + `webServer` 已修 | ✅ |
+| 发行版名 / NUL 拼不进 UNC | `shared/paths.ts:105` | ✅ |
+| 未知编码解对 | `shared/wsl.ts:146` | ✅ |
+| 路由只答 loopback | `index.ts:1424`（先于 body） | ✅（§23 D 证实顺序） |
+| 路由 body 上限 1 MiB 按字节 | `index.ts:152,215` | ✅ |
+| 图像字节上限 = min(两个配置) | `wsl-image-tool.ts:331` | ✅ |
+| grep 取消 | `wsl-search.ts:890` `signal` + `SIGKILL` | ✅（§22 #3） |
+| 后台 job 不设超时 | `wsl-jobs.ts:251` `onExpiry:'none'` | ✅ |
+
+**16 条里 12 条接上、1 条由构造保证、3 条没接**：取消时的临时文件（新发现）、后台 `start()` 的 cwd、帧一行的断言。前两条是 bug 候选，第三条是取舍。
