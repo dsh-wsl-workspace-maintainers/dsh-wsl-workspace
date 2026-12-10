@@ -508,7 +508,7 @@ L2 原来只问「叠在一起时会不会坏」，这一轮补了三个**恢复
 | P7 | 两会话 | A 只读 A | B 只读 B | 3 路 exec 与两会话混合，无 crossTalk | 【测】 |
 | P8 | 权限 | 默认 `ruler 1000` | root `root 0` | 不存在用户 → 4294967295、错误在 **stdout 的 UTF-16LE** | 【测】 |
 | P9 | 环境 | 裸传不可见 `<unset><unset><unset>` | `WSLENV=FOO` → `<bar><unset><unset>` | `BAR/p` → `<unset></mnt/c/Temp><unset>` | 【测】 |
-| P10 | 解码 | UTF-8 / CJK 正确 | 无 BOM UTF-16LE / 奇数长度正确 | **UTF-8 `a\0b` → 判成 UTF-16LE，解成 `a` 丢 `b`**；UTF-16LE CJK 无 BOM 乱码 | 【测·分叉】 |
+| P10 | 解码 | UTF-8 / CJK 正确 | 无 BOM UTF-16LE 正确 | UTF-8 `a\0b` **已修**：3 字节奇数长度按 UTF-8 解、NUL 保留；`a\0b\0`（4 字节）仍与 UTF-16LE 不可区分；UTF-16LE CJK 无 BOM 仍乱码 | 【测·已修一半】 |
 | P10 | 真输出 | `wsl -l -q` UTF-16LE 无 BOM | `reg.exe` UTF-8 + CRLF | 同一函数两种编码都要解对 | 【测】 |
 | P11 | 产品 `wsl_terminal` | 需要宿主 `terminals` 服务 + node-pty + owner | — | 探针进程没有这些 | 【未测】`none: 缺宿主服务` |
 | P11 | `wrapForTty` 有/无 pty | 无 pty：`not a tty`、LF、无回显 | 有 pty：`/dev/pts/7`、`24 80`、CRLF、回显 | 行编辑**没有发生**：`^H` 原样回显 | 【测·分叉】 |
@@ -529,7 +529,7 @@ L2 原来只问「叠在一起时会不会坏」，这一轮补了三个**恢复
 |---|---|---|---|---|
 | 1 | argv 名字字符 1 类 | “一个 argv 元素 = 对端一个元素，任意字符都守恒” | `a\0b`；32750 B 单参数；131072 B | **破**：NUL 在 spawn 前拒（`ERR_INVALID_ARG_VALUE`），单参数在 32725/32726 处分叉（`ENAMETOOLONG`）。拆 3 类：**安全字符**（18 形守恒）/ **NUL**（Node 层拒）/ **超长**（Windows 层拒） |
 | 2 | 超时线性 | “elapsed ≈ timeout + 固定开销；0/小/大超时同形” | timeout=0/1/5/50/100/200/800/2000 | **破**：0 = 不设超时；<200 ms 命令根本没启动；斜率 0.265、截距 123 ms。拆 3 类：**未启动**（<200）/ **正常杀**（200–800）/ **长杀**（>800），且 `killed` 不是“超时”的同义词 |
-| 3 | 编码按 NUL 奇偶 | “NUL 的奇偶/密度足以判定 UTF-16LE” | UTF-8 `a\0b`（1 个 NUL，density 0.333） | **破**：guard `parity >= 0.9 && density >= 0.1` 把它判成 UTF-16LE，解码 `a`，丢 `b`。拆 3 类：**BOM**（先看 BOM）/ **高密度 NUL**（结构性 UTF-16）/ **零散 NUL**（必须按 UTF-8，不能嗅） |
+| 3 | 编码按 NUL 奇偶 | “NUL 的奇偶/密度足以判定 UTF-16LE” | UTF-8 `a\0b`（3 字节，1 个 NUL，density 0.333） | **破，已修一半**：旧 guard 把它判成 UTF-16LE，解 `a` 丢 `b`；现在要求“偶数长度 + 奇位 NUL”，3 字节按 UTF-8 解、NUL 保留。仍不可区分：`a\0b\0`（4 字节，恰好像 UTF-16LE “ab”）与无 BOM 纯 CJK（密度 0）。拆 3 类：**BOM** / **高密度且偶数长度** / **零散或奇数长度** |
 | 4 | 目录三种落点 | “落点由 wsl.exe 决定，三种拼写只是三种入口” | `--cd .`、`--cd sub`、`~`、`/nope` vs `C:\nope` | **破**：相对拼写没有落点（`WSL_E_INVALIDARG`）；`~` 多出 `/home/ruler` 这个未列出的落点；`/nope` 静默落 `/`（exit 0）而 `C:\nope` 硬错。拆 5 类：**存在-Linux** / **存在-盘符** / **存在-UNC** / **不存在-Linux（静默回落）** / **不存在-盘符（硬错）** + **相对（拒绝）** + **`~`（展开）** |
 
 **前提成立的部分固化成前置**（`probes/preconditions.mjs` 新增）：
@@ -673,7 +673,7 @@ dsh-wsl-workspace: host unidentified host; WSL variants drop their copied delega
 | #36 | wsl-exe-path-fallback | `gaps.path-fallback` + `domains.p10.real` | 间接 |
 | #40 | fallback-interpreter-demotes | `relay-surface.classify` / `persistent-shell` | 直接（纯函数：Electron 可执行被识别、`fallback:true` 必须降级） |
 | #50 | shell-seam-and-tier | `session-frame` + `L3-tools.bash` | 间接（pipe 层 + 真宿主工具层） |
-| #95 | stale-bundle-ships | `L3-host.describe.versionMatchesWorktree` + `preset-surface.lib-source-sync` | 直接（版本 + 5 个源码常量在 `lib/` 里逐字比对） |
+| #95 | stale-bundle-ships | `L3-host.describe.versionMatchesWorktree` + `install-surface.lib-source-sync` | 直接（版本 + 5 个源码常量在 `lib/` 里逐字比对；`lib-source-sync` 已移到纯探针，CI 会跑） |
 | #96 | rail-letter-blank | `client-surface.sidebar-wide` / `sidebar-rail` | 直接（宽形态必须有字；rail 有可访问名） |
 | #105 | duplicate-tool-name | `preset-surface.wsl-variant.duplicateEntries` / `imageRows` | 直接 |
 | FOUND | silent-catalog-truncation | `skills-surface.truncation-*` | 直接（已修） |
@@ -709,8 +709,10 @@ dsh-wsl-workspace: host unidentified host; WSL variants drop their copied delega
 | #52 | 丢掉 5/6 计数 | `client-surface` | CAUGHT |
 | #49 | 引用不翻译 | `client-surface` | CAUGHT |
 | #36 | `decodeWslOutput` 恒 UTF-8 | `equivalence` | CAUGHT |
+| #36 | 去掉“偶数长度”守卫（3 字节单 NUL 又按 UTF-16LE 解） | `equivalence` | CAUGHT |
+| #20 | 把 bundle patch 的行 id 改掉 | `install-surface` | CAUGHT |
 
-**20/20 CAUGHT**，96 秒，每次还原后 `git diff` 为空。变异台默认不进 `run-all`（它要改源码，不能和全跑并发），单独 `node probes/mutate.mjs`。
+**22/22 CAUGHT**，每次还原后 `git diff` 为空。变异台默认不进 `run-all`（它要改源码，不能和全跑并发），单独 `node probes/mutate.mjs`。
 
 **边界不是每一条都能“删实现”**：P1 的 `ENAMETOOLONG`、P2 的 NUL 拒绝、P6 的 timer 语义、P10 的奇偶阈值里，前三类是 Node/Windows/WSL 的边界，产品代码里没有一行可以删；这类锁用“读数在边界两侧分叉”固定，变异测试只适用于产品自己写的那一段（编码 sniff、`joinUnc`、stdin 护栏、cwd 守卫）。所以 18 条变异覆盖的是**每个新探针里由本仓实现决定的锁**，不是 81 条新断言逐一各有一条变异。
 
@@ -726,11 +728,12 @@ dsh-wsl-workspace: host unidentified host; WSL variants drop their copied delega
 
 | 指标 | 本轮之前 | 现在 |
 |---|---|---|
-| 探针运行 | 19 | **27** |
-| 断言 | 114 | **207** |
-| 全跑 | ~50 s | **170 s**（27/27 绿） |
+| 探针运行 | 19 | **28** |
+| 断言 | 114 | **213** |
+| 全跑 | ~50 s | **155 s**（28/28 绿） |
 | 前置 `P-` | 4 | **6**（+`P-ARGV-LIMIT`、`P-DECODE-NOBOM`） |
-| 变异测试 | 3 条手测 | **20 条自动**（`node probes/mutate.mjs`，96 s，20/20 CAUGHT） |
+| 变异测试 | 3 条手测 | **22 条自动**（`node probes/mutate.mjs`，22/22 CAUGHT） |
+| CI | — | `npm run test:probes:pure`（9 个无需 WSL/宿主的探针） |
 | `none` 格 | 2 | **2**（B1 stdin 没有失败侧；P11 产品 pty 缺宿主服务） |
 
 **四块各自的新章节**：§30 输入域（任务 1）、§31 等价类反证（任务 2）、§32 L3 补完（任务 3）、§33 过程控制（任务 4）。四块的新锁分别是 18 / 24 / 14+9+14 / 2+18 条，全部在 §34 的变异台里逐条咬过。
@@ -762,4 +765,52 @@ node probes/browser-smoke.mjs --url='http://127.0.0.1:3982/?token=…' --cdp=htt
 - **oracle/规范错**：不做台账，不假装能测；这条只能靠真实用户任务验收。
 - **安装/升级/回滚面**：仍是 `tests/` 的 `install-shapes` 在管，`probes/` 没有对应探针；这一轮没开，因为它的验证需要打包/装 profile，成本高于当前收益。
 
-套件现在是 **27 个探针运行、207 条断言、170 秒、27/27 绿；变异 20/20**；另有一个**按需**的真浏览器冒烟（`browser-smoke.mjs`）。这一轮没有新增风险表、没有新增校验层，新增的代码只有三个探针、一个读取器函数和两条变异。
+套件现在是 **28 个探针运行、213 条断言、155 秒、28/28 绿；变异 22/22**；另有一个**按需**的真浏览器冒烟（`browser-smoke.mjs`）。这一轮没有新增风险表、没有新增校验层，新增的代码只有三个探针、一个读取器函数和两条变异。
+
+## 38. 收尾这一轮：单 NUL、安装面、watch、五并发、CI
+
+### 38.1 单 NUL UTF-8 是怎么丢字节的
+
+输入是 `Buffer.from('a\0b', 'utf8')`，字节：
+
+```
+61 00 62        'a' NUL 'b'        3 字节
+```
+
+旧 `looksUtf16Le` 的判据只有两条：NUL 的**奇偶**（≥0.9）和**密度**（≥0.1）。这里只有 1 个 NUL，落在奇数下标 1：
+
+```
+parity  = 1 / 1        = 1.0     ≥ 0.9
+density = 1 / 3        = 0.333   ≥ 0.1
+```
+
+于是被判成 UTF-16LE。`Buffer.toString('utf16le')` 按**两字节一个码元**读：`61 00` → `U+0061` = `a`，剩下 `62` 凑不满一个码元，被**静默丢弃**，结果是 `"a"`。没有异常、没有日志——调用方拿到的是“少了一个字节”的字符串。
+
+**修法**：UTF-16LE 按定义是两个字节一个码元，**奇数长度不可能是完整的 UTF-16LE**。`looksUtf16Le` 先要求 `length % 2 === 0`；3 字节的 `a\0b` 落回 UTF-8，NUL 保留。加了三处锁：
+
+- `tests/wsl-output-decode.test.ts`：`a\0b` 必须原样返回；
+- `domains.p10.decode`：`utf8OneNul.correct:true, decoded:"a\0b"`；
+- 变异 `decode-odd-length-utf16`：删掉偶数长度守卫 → 红。
+
+**修不掉的那一半**：`a\0b\0`（4 字节）与 UTF-16LE 的 `"ab"`（`61 00 62 00`）**逐字节相同**，任何解码器都无法同时满足两者；无 BOM 的纯 CJK UTF-16LE（密度 0）也仍会按 UTF-8 解成乱码。这两条写进代码注释和 §31，不假装修了。
+
+### 38.2 安装面
+
+`probes/install-surface.mjs`（纯探针，进 CI）读了四件事：`files` 是否覆盖 `lib/` 与 `cordis.patch.yml`、bundle patch 是否恰好一行 `wsl-workspace`、`exports` 的目标是否在盘上、以及用临时 profile 的 `node_modules` junction 能否把包解析回本树。`#95` 的 `lib-source-sync` 从 `preset-surface`（要宿主）移到这里（纯），所以 CI 每次都会比对“源码常量 vs `lib/` 字节”。
+
+升级/回滚没有做成探针：它需要两个真实产物和一个 profile 切换，属于部署流程，不是纯读取能覆盖的；`tests/install-shapes` 继续管形状。
+
+### 38.3 watch timer 与五并发
+
+- `skills-surface.watch-invalidate`：`refreshMs=40ms`，首次 list 后改技能文件，250 ms 内 `invalidate` 触发、下一次 list 看到新 `description`（`invalidations:1`）。
+- `pairwise.concurrent-five`：5 路并发，取消第 2/4 路，其余三路各自拿到 `ONE/THREE/FIVE`，被取消的两路 `aborted:true`。
+
+### 38.4 CI
+
+`package.json` 新增 `test:probes:pure`，CI 的 `lint-build` 在 `npm ci` 后执行：
+
+```
+npm run test:probes:pure      # node probes/run-all.mjs --pure
+```
+
+`--pure` 只跑 `REQUIRES` 为空的探针（9 个：chain2、chain4-5、chain8、chain10×2、install、relay、skills、client），跳过前置与 `contract.json`（CI runner 没有 `wsl.exe`，拿它比契约只会制造假红）。WSL/宿主探针仍留在有那台机器的环境里跑，不进 GitHub runner。

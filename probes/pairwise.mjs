@@ -132,3 +132,22 @@ const textOf = result => result.out.toString()
     eachOwn: textOf(first).trim() === 'A' && textOf(third).trim() === 'B',
   })
 }
+
+// 9. Five concurrent calls, the second and fourth cancelled: beyond the 1/2/3 boundary.
+{
+  const controller = new AbortController()
+  const calls = [
+    run(['-e', 'bash', '-c', 'sleep 0.3; echo ONE'], { timeoutMs: 20_000 }),
+    run(['-e', 'bash', '-c', 'sleep 5; echo TWO'], { timeoutMs: 20_000, signal: controller.signal }),
+    run(['-e', 'bash', '-c', 'sleep 0.3; echo THREE'], { timeoutMs: 20_000 }),
+    run(['-e', 'bash', '-c', 'sleep 5; echo FOUR'], { timeoutMs: 20_000, signal: controller.signal }),
+    run(['-e', 'bash', '-c', 'sleep 0.3; echo FIVE'], { timeoutMs: 20_000 }),
+  ]
+  setTimeout(() => controller.abort(), 200)
+  const [one, two, three, four, five] = await Promise.all(calls)
+  say('concurrent-five', {
+    outputs: [one, two, three, four, five].map(result => textOf(result).trim()),
+    cancelled: two.aborted === true && four.aborted === true,
+    eachOwn: textOf(one).trim() === 'ONE' && textOf(three).trim() === 'THREE' && textOf(five).trim() === 'FIVE',
+  })
+}

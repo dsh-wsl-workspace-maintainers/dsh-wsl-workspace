@@ -8,6 +8,7 @@
  *   node probes/run-all.mjs                 run every probe
  *   node probes/run-all.mjs --only=chain2   run probes whose name contains the text
  *   node probes/run-all.mjs --from-files    judge the recorded `.out.txt` instead of re-running
+ *   node probes/run-all.mjs --pure          only probes with no WSL/host precondition (CI)
  *   node probes/run-all.mjs --json          machine-readable summary
  */
 import { spawn } from 'node:child_process'
@@ -21,6 +22,7 @@ const NODE = process.execPath
 const args = process.argv.slice(2)
 const only = args.find(a => a.startsWith('--only='))?.slice('--only='.length)
 const fromFiles = args.includes('--from-files')
+const pure = args.includes('--pure')
 const json = args.includes('--json')
 
 /** Probes the runner drives; a probe may be listed twice with different arguments. */
@@ -128,7 +130,7 @@ const results = []
 
 // Preconditions first: they decide whether the rest is even meaningful on this machine.
 let preconditionFailed = false
-if (!fromFiles) {
+if (!fromFiles && !pure) {
   const outcome = await runProbe('preconditions.mjs', [])
   const readings = parseReadings(outcome.stdout)
   for (const reading of readings) {
@@ -145,6 +147,9 @@ for (const run of RUNS) {
   const label0 = `${run.file} ${run.args.join(' ')}`
   const checks = CHECKS[label0] ?? CHECKS[run.file] ?? []
   const requirement = REQUIRES[label0] ?? REQUIRES[run.file] ?? null
+  // `--pure` is the CI subset: a probe that needs WSL or a running host is not attempted at all,
+  // so the runner neither waits for a machine nor reports an environment failure as a code failure.
+  if (pure && requirement !== null) continue
   if (requirement !== null && preconditions[requirement] === false) {
     results.push({ label: label0, ok: true, skipped: true, reason: `skipped — ${requirement} not met` })
     continue
@@ -226,7 +231,10 @@ async function contractNow() {
 
 const CONTRACT_PATH = join(HERE, 'contract.json')
 const drift = []
-try {
+if (pure) {
+  // A contract stamped by the Windows/WSL machine says nothing on a CI runner without wsl.exe.
+  console.log('contract: not checked in --pure mode')
+} else try {
   const before = JSON.parse(readFileSync(CONTRACT_PATH, 'utf8'))
   const now = await contractNow()
   if (before.wsl !== now.wsl) drift.push(`wsl: ${before.wsl} -> ${now.wsl}`)

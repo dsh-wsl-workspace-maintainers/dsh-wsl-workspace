@@ -45,6 +45,11 @@ jobs:
       # no build: a stale bundle is what a user loads, and this is the gate that says so.
       - name: client interaction states (rendered, jsdom + real React)
         run: npm run test:client
+      # The probes that need neither WSL nor a running host. The WSL/Desktop probes stay on the
+      # machine that has them; this step keeps the pure locks (relay, skills, install, client,
+      # hostless chains) from rotting between releases.
+      - name: boundary probes with no WSL/host dependence
+        run: npm run test:probes:pure
       - name: rebuild must reproduce the committed lib/ byte-for-byte
         run: |
           npm run build

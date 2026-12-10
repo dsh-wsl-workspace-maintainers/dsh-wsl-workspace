@@ -109,6 +109,12 @@ export function wslExecutableCandidates(wslPath: string): string[] {
  */
 function looksUtf16Le(buffer: Buffer): boolean {
   const sample = Math.min(buffer.length, 4096)
+  // UTF-16LE is a sequence of two-byte code units. An odd byte count cannot be a complete
+  // UTF-16LE text, and decoding it as such silently drops the trailing byte: `a\0b` (3 bytes,
+  // one NUL at an odd offset) used to pass the parity/density guard and come back as `"a"`.
+  // Prefer UTF-8 for the odd-length shape; a genuinely truncated UTF-16LE answer is lossy either
+  // way, and this is the shape a UTF-8 stream with one embedded NUL actually has.
+  if (sample < 2 || sample % 2 !== 0) return false
   let even = 0
   let odd = 0
   for (let index = 0; index < sample; index += 1) {

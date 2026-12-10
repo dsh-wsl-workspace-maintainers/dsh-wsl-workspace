@@ -49,7 +49,8 @@
     "test:world": "node --experimental-strip-types --test tests/world-consistency.test.mjs",
     "test:client": "node --test tests/client-dom.test.mjs",
     "test:install": "node --experimental-strip-types --test tests/install-shapes.test.mjs",
-    "test:session": "node --experimental-strip-types tests/support/g5-session-probe.mjs"
+    "test:session": "node --experimental-strip-types tests/support/g5-session-probe.mjs",
+    "test:probes:pure": "node probes/run-all.mjs --pure"
   },
   "exports": {
     ".": "./lib/index.js",

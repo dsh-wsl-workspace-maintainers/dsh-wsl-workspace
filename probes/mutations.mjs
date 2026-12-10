@@ -48,6 +48,15 @@ export const MUTATIONS = [
     note: 'the argv candidate disappears, so the packaged host reads as unidentified',
   },
   {
+    id: 'install-patch-row-renamed',
+    issue: 20,
+    file: 'cordis.patch.yml',
+    find: '    - id: wsl-workspace',
+    replace: '    - id: wsl-workspace-dropped',
+    probe: 'install-surface',
+    note: 'the profile mounts a row the plugin route cannot answer for',
+  },
+  {
     id: 'relay-fallback-mounts-pty',
     issue: 40,
     file: 'src/shared/relay-node.ts',
@@ -62,7 +71,7 @@ export const MUTATIONS = [
     file: 'src/host/variants.ts',
     find: "const PERSONA_APPEND = ' Your working directory is inside a WSL (Windows Subsystem for Linux) distribution: the bash tool and the file read/write/edit tools use Linux paths, and the Windows filesystem is reachable as /mnt/<drive> for file migration.'",
     replace: "const PERSONA_APPEND = ' Your working directory is inside a WSL (Windows Subsystem for Linux) distribution: the bash tool and the file read/write/edit tools use Linux paths, and the Windows filesystem is reachable as /mnt/<drive> for file migration. DRIFT'",
-    probe: 'preset-surface',
+    probe: 'install-surface',
     note: 'the source changes but the committed bundle still ships the old sentence',
   },
   {
@@ -189,6 +198,15 @@ export const MUTATIONS = [
   },
 
   // ---------------------------------------------------------------- encodings and stdin boundaries
+  {
+    id: 'decode-odd-length-utf16',
+    issue: 36,
+    file: 'src/shared/wsl.ts',
+    find: 'if (sample < 2 || sample % 2 !== 0) return false',
+    replace: 'if (sample < 2) return false',
+    probe: 'equivalence',
+    note: 'an odd-length UTF-8 capture with one NUL is decoded as UTF-16LE and loses its last byte',
+  },
   {
     id: 'encoding-sniff-disabled',
     issue: 36,

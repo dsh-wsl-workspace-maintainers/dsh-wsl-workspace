@@ -334,6 +334,26 @@ const silentOf = signals => signals.warn.length + signals.error.length + signals
   })
 }
 
+// --- the refresh timer: a served catalog must be invalidated when a skill changes, without a
+// new session and without waiting for the next request to re-walk the tree. -------------------
+{
+  const io = new FakeIo()
+  io.file('/w/watch/.agents/skills/alpha/SKILL.md', skillFile('alpha', 'first description'))
+  const { provider, state, stop } = makeProvider(io, 40)
+  const first = await provider.list({ cwd: unc('/w/watch') })
+  io.file('/w/watch/.agents/skills/alpha/SKILL.md', skillFile('alpha', 'second description'))
+  await new Promise(resolve => setTimeout(resolve, 250))
+  const second = await provider.list({ cwd: unc('/w/watch') })
+  stop()
+  say('watch-invalidate', {
+    ok: state.invalidations >= 1 && second[0]?.description === 'second description',
+    first: first.length,
+    second: second.length,
+    invalidations: state.invalidations,
+    description: second[0]?.description ?? null,
+  })
+}
+
 // --- silent-catalog-truncation: budgets are enforced with no signal --------
 /** The budgets the readings are sized against (documented in the module and mirrored by the host caps). */
 const DOCUMENTED_BUDGETS = { scanDepth: 4, skillRoots: 64, visitedDirectories: 4096, linkResolutions: 32 }

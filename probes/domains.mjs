@@ -931,7 +931,7 @@ say({
   at: { utf16NoBom: decodeBy['utf16le-no-bom'], odd: decodeBy['utf16le-odd-length'] },
   right: { utf8OneNul: decodeBy['utf8-one-nul'], utf8NulDelimited: decodeBy['utf8-nul-delimited'], cjkNoBom: decodeBy['utf16le-cjk-no-bom'] },
   samples: decodeReadings,
-  note: '一个 NUL 的 UTF-8（a\\0b）满足 parity=1.0、density=0.33，被判成 UTF-16LE → 解成 "a" 并丢掉 b。这就是启发式真正的分叉，不是“有没有 NUL”。',
+  note: '一个 NUL 的 UTF-8（a\\0b）是 3 字节奇数长度：旧 guard 只看 parity/density，判成 UTF-16LE 并丢掉 b；现在的要求是“偶数长度 + 奇位 NUL”，奇数长度按 UTF-8 解，NUL 保留。仍不可区分的是 a\\0b\\0（4 字节，恰好像 UTF-16LE "ab"）与无 BOM 纯 CJK（密度为 0）。',
 })
 
 const capture = (file, args) => new Promise(resolve => {

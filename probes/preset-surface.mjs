@@ -157,24 +157,6 @@ say('jobs-producer', {
   withoutJobs: jobsDropped.includes('/x/jobs.js'),
 })
 
-// #95: the committed bundle must carry the source's decision constants, not yesterday's. This is
-// not a rebuild (CI owns that); it is the one-line check that a hand-edited `lib/` or a stale
-// build cannot ship a different persona/gate/catalog budget than the source it claims to be.
-const sourceText = file => readFileSync(new URL(`../src/host/${file}`, import.meta.url), 'utf8')
-const libText = readFileSync(join(import.meta.dirname, '..', 'lib', 'index.js'), 'utf8')
-const personaAppend = /const PERSONA_APPEND = '([^']*)'/.exec(sourceText('variants.ts'))?.[1] ?? ''
-const gateRelease = /export const SUBAGENT_GATE_RELEASE = '([^']*)'/.exec(sourceText('variants.ts'))?.[1] ?? ''
-const visitedCap = /const MAX_VISITED_DIRECTORIES = (\d+)/.exec(sourceText('wsl-skills.ts'))?.[1] ?? ''
-const truncationWarn = /console\.warn\(`(dsh-wsl-workspace: WSL skill catalog truncated[^`$]*)/.exec(sourceText('wsl-skills.ts'))?.[1] ?? ''
-const syncPairs = {
-  'persona-append': personaAppend !== '' && libText.includes(personaAppend),
-  'gate-release': gateRelease !== '' && libText.includes(gateRelease),
-  'visited-cap': visitedCap !== '' && libText.includes(`MAX_VISITED_DIRECTORIES = ${visitedCap}`),
-  'truncation-warn': truncationWarn !== '' && libText.includes(truncationWarn),
-  'archive-fs': libText.includes('archiveFs'),
-}
-say('lib-source-sync', { pairs: syncPairs, ok: Object.values(syncPairs).every(Boolean) })
-
 // #89: the mounted files may only import what the host closure or this package declares.
 const allowedBare = new Set([
   '@deepseek-ai/dsh-client-ui-primitives',

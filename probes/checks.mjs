@@ -175,7 +175,6 @@ export const CHECKS = {
     { id: 'host-identify', expect: { identified: true, fromArgv: true } },
     { id: 'bare-imports', expect: { unknown: [] } },
     { id: 'package-deps', expect: { jsYaml: '^4.3.2', pinnedTo4: true } },
-    { id: 'lib-source-sync', expect: { ok: true, pairs: { 'persona-append': true, 'gate-release': true, 'visited-cap': true, 'truncation-warn': true, 'archive-fs': true } } },
     { id: 'jobs-producer', expect: { withJobs: true, withoutJobs: false } },
     { id: 'declarations', expect: { ok: true, wslPresent: 4 } },
     { id: 'wsl-variant', where: { variant: 'wsl-standard' }, expect: { present: true, duplicateEntries: 0, personaRow: true, personaSentence: 1, cwdPlaceholder: false, imageRows: 1 } },
@@ -197,7 +196,7 @@ export const CHECKS = {
     { id: 'timeout:1ms#1', expect: { timedOut: true, started: false } },
     { id: 'timeout:800ms#1', expect: { timedOut: true } },
     { id: 'encoding', expect: { verdict: 'broken' }, contains: ['parity >= 0.9 && density >= 0.1'] },
-    { id: 'encoding:utf8-one-nul', expect: { chosenEncoding: 'utf16le', mojibake: true } },
+    { id: 'encoding:utf8-one-nul', expect: { chosenEncoding: 'utf8', mojibake: false, matches: true } },
     { id: 'encoding:utf8-nul-odd-aligned', expect: { chosenEncoding: 'utf16le', mojibake: true } },
     { id: 'encoding:utf8-nul-even-aligned', expect: { chosenEncoding: 'utf8', mojibake: false } },
     { id: 'encoding:utf16-bom', expect: { chosenEncoding: 'utf16le', mojibake: false } },
@@ -228,9 +227,17 @@ export const CHECKS = {
     { id: 'p7.sessions', expect: { dim: 'P7', left: { sessionA: { onlyOwn: true } }, at: { sessionB: { onlyOwn: true } }, right: { crossTalk: false, eachOwnOutput: true } } },
     { id: 'p8.user', expect: { dim: 'P8', at: { idName: 'root', idUid: '0' }, right: { code: 4294967295 } } },
     { id: 'p9.env', expect: { dim: 'P9', left: { visible: '<unset><unset><unset>' }, at: { visible: '<bar><unset><unset>' }, right: { visible: '<unset></mnt/c/Temp><unset>' } } },
-    { id: 'p10.decode', expect: { dim: 'P10', left: { utf8: { correct: true }, utf8Cjk: { correct: true } }, at: { utf16NoBom: { correct: true } }, right: { utf8OneNul: { correct: false, decoded: 'a' } } } },
+    { id: 'p10.decode', expect: { dim: 'P10', left: { utf8: { correct: true }, utf8Cjk: { correct: true } }, at: { utf16NoBom: { correct: true } }, right: { utf8OneNul: { correct: true, decoded: 'a\u0000b' } } } },
     { id: 'p10.real', expect: { dim: 'P10', left: { error: null }, at: { decodedHasKey: true } } },
     { id: 'p11.tty-wrap', expect: { dim: 'P11', left: { pty: false, tty: 'not a tty' }, at: { pty: true, tty: { match: '^/dev/pts/' }, crlf: true, echo: true }, right: { lineEditing: { eraseApplied: false } } } },
+  ],
+
+  'install-surface.mjs': [
+    { id: 'packed-files', expect: { ok: true, missing: [], absentOnDisk: [] } },
+    { id: 'bundle-mount', expect: { ok: true, rows: ['wsl-workspace'] } },
+    { id: 'exports', expect: { ok: true, missingExports: [] } },
+    { id: 'profile-junction', expect: { ok: true, sameTree: true } },
+    { id: 'lib-source-sync', expect: { ok: true, pairs: { 'persona-append': true, 'gate-release': true, 'visited-cap': true, 'truncation-warn': true, 'archive-fs': true } } },
   ],
 
   'pairwise.mjs': [
@@ -241,6 +248,7 @@ export const CHECKS = {
     { id: 'env-stdin', expect: { code: 0, envVisible: true, stdinCounted: '262144' } },
     { id: 'multiline-stdin', expect: { code: 0, bothLines: true, stdinCounted: '131072' } },
     { id: 'concurrent-cancel', expect: { a: 'A', b: 'B', cancelled: true, eachOwn: true } },
+    { id: 'concurrent-five', expect: { cancelled: true, eachOwn: true } },
   ],
 
   'relay-surface.mjs': [
@@ -254,6 +262,7 @@ export const CHECKS = {
     { id: 'scan-root-git-ancestor', expect: { ok: true, firstWalked: '/repo', names: ['foo'] } },
     { id: 'cache-same-cwd', expect: { ok: true, readdirDeltaOnRepeatList: 0, firstResultIsCopy: true, hitArraysDistinct: true, cacheSurvivesCallerMutation: true } },
     { id: 'cache-distinct-cwd', expect: { ok: true, names: ['beta'] } },
+    { id: 'watch-invalidate', expect: { ok: true, description: 'second description' } },
     { id: 'frontmatter-block-scalars', expect: { ok: true } },
     { id: 'budget-constants', expect: { ok: true, maxScanDepth: 4, maxSkillRoots: 64, maxVisitedDirectories: 4096, maxLinkResolutions: 32 } },
     { id: 'truncation-depth', expect: { ok: true, visibleAtDepth4: true, visibleAtDepth5: false, silent: false } },

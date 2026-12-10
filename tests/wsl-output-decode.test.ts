@@ -34,6 +34,15 @@ test('a UTF-8 capture without NUL bytes is returned verbatim', () => {
   assert.equal(decodeWslOutput(buffer), 'Ubuntu\nUbuntu-24.04\n')
 })
 
+test('a UTF-8 capture with one embedded NUL is not mistaken for UTF-16LE', () => {
+  // 3 bytes: `61 00 62`. The old parity/density guard saw one odd-offset NUL and decoded it as
+  // UTF-16LE, which keeps `a` and silently drops `b`. A UTF-16LE code unit is two bytes, so an
+  // odd-length capture cannot be a complete UTF-16LE text.
+  const buffer = Buffer.from('a\0b', 'utf8')
+  assert.equal(buffer.length, 3)
+  assert.equal(decodeWslOutput(buffer), 'a\0b')
+})
+
 test('an empty capture decodes to an empty string and never throws', () => {
   assert.equal(decodeWslOutput(Buffer.alloc(0)), '')
 })
