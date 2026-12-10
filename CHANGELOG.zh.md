@@ -4,7 +4,7 @@
 
 > **这是一份只追加的历史，不是一组链接。** 较早条目点到的仓库内文件（`src/…`、`tests/…`、`docs/…`）与维护者本机上的读数文件，都是"当时量到了什么"的记录；它们以及本包之外的任何路径都**不随包发布**。本包发布的是 `lib/`、两份 README、`TESTING.md`、两份 CHANGELOG 与 `docs/driving.*`。
 
-## Unreleased
+## 0.7.14 — 2026-12-10
 
 - **可选：工具要执行的程序改在发行版内运行（`DSH_WSL_SUBPROCESS=1`）。** 世界替换了 `fs`、`sandbox`、`shell` 与 `terminals`，却没有替换 `subprocess`，于是任何要执行可执行文件的工具——worktree 运行时、`run_code`、以及别的——都在 Windows 侧对着一份 Linux 工作区起进程。失败是实测的，不是推断的：Windows 的 git 建出的 worktree，`.git` 里写 `gitdir: //wsl.localhost/…`，发行版自己的 git 随后回 `fatal: not a git repository`，而 `git worktree list` 把那个 worktree 标成 `prunable`（[#146](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/issues/146)）。现在世界自带 `subprocess` 运行时——`wsl.exe -d <发行版> --cd <Linux cwd> -- <argv…>`——可执行文件、它读的路径与它写的路径因此属于同一个 realm。终端分配**故意**委托回宿主运行时：本世界的 PTY 门是宿主注册表驱动 Windows 侧的 relay，另起 Linux 侧分配器会让同一个 pty 有两个主人。这一档在宿主按 [#153](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/issues/153) 把 worktree 运行时改到 `agent.ctx` 之前保持可选；不带这个环境变量时，生成的世界与原来逐字一致。
 
@@ -304,3 +304,4 @@ WSL 世界现在在"会话能察觉到的每一处"都与宿主一致，最后�
 - **扫描根对齐宿主**：从项目子目录发起查询先就近解析 `.git` 祖先，深层 cwd 也能看到所属项目的技能，且不会泄漏该祖先之上的技能。
 - **加固**：技能根预算按次强制，`skills.registerProvider` 调用加了保护，宿主 `skills` 服务形状不同时不再拖垮插件加载。
 - **清理**：移除历史预构建 `lib/` chunk 中残留的死 vendor 代码（含内联的 schemastery 副本），并补充嵌套技能目录的回归测试与 TESTING.md 章节。
+

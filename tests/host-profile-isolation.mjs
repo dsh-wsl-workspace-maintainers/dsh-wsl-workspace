@@ -111,6 +111,10 @@ const SOURCES = {
 // that could not resolve them could not load the plugin at all — which would make every
 // red in this file mean "fixture", never "generation".
 const HOST_PACKAGES = [
+  // The framework itself: `lib/reference-world-*.js` imports `symbols` from it (issue #142's
+  // proxy unwrapping), and a real profile always carries it — this list models the profile, so
+  // leaving it out would make the arm red for a fixture gap rather than a generation defect.
+  'cordis',
   'schemastery',
   'dsh-shell',
   'dsh-timeout',

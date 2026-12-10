@@ -4,7 +4,7 @@ All notable changes to `dsh-wsl-workspace`, newest first. Back to the [README](R
 
 > **This is append-only history, not a set of links.** Older entries name repository-only files (`src/…`, `tests/…`, `docs/…`) and reading files on the maintainer's machine; those are records of what was measured, and neither they nor any path outside this package are shipped in it. The package ships `lib/`, both READMEs, `TESTING.md`, both CHANGELOGs and `docs/driving.*`.
 
-## Unreleased
+## 0.7.14 — 2026-12-10
 
 - **Opt-in: programs a tool runs against this workspace execute inside the distribution (`DSH_WSL_SUBPROCESS=1`).** The world replaced `fs`, `sandbox`, `shell` and `terminals`, but not `subprocess`, so a tool that executes an executable — the worktree runtime, `run_code`, anything else — spawned a Windows process against a Linux workspace. The failure was measured, not inferred: Windows git creates a worktree whose `.git` says `gitdir: //wsl.localhost/…`, and the distribution's own git then answers `fatal: not a git repository` while `git worktree list` calls that worktree `prunable` ([#146](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/issues/146)). The world now carries its own `subprocess` runtime — `wsl.exe -d <distro> --cd <linux cwd> -- <argv…>` — so the executable, the paths it reads and the paths it writes belong to one realm. Terminal allocation is delegated back to the host runtime on purpose: this world's PTY door is the host registry driving our relay on the Windows side, and a Linux-side allocator would give one pty two owners. It stays opt-in until the host resolves the worktree runtime through the calling agent's world ([#153](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/issues/153)); without the environment flag the generated world is byte-for-byte what it was.
 
@@ -322,3 +322,4 @@ Follow-ups from the [#12](https://github.com/dsh-wsl-workspace-maintainers/dsh-w
 - **Host-parity scan root**: lookups from inside a project subtree resolve the nearest `.git` ancestor first, so the enclosing project's skills stay visible from deeper cwds; skills above that ancestor do not leak.
 - **Hardening**: the skill-root budget is enforced per push, and the `skills.registerProvider` call is guarded so a host whose `skills` service has a different shape can no longer break plugin load.
 - **Housekeeping**: removed stale prebuilt `lib/` chunks that shipped dead vendor code (including an inlined schemastery copy that triggered dsh.so's `new Function` static rule); added `scripts/repro-setup.sh` plus a nested skill-catalog regression suite, and a matching TESTING.md section.
+
