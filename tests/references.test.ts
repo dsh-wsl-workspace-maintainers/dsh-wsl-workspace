@@ -12,12 +12,16 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { hostPathForLinuxReference, toPosixSpelling } from '../src/shared/paths.ts'
 import {
   distroOfWorkspace,
   fileAddressFor,
   isWslWorkspace,
+  mountReferenceNavigation,
   parseSessionFileAddress,
+  referenceCoordinate,
+  referenceSourceWorld,
   rewriteReferenceAddress,
   sessionFileAddress,
   type ReferenceSession,
@@ -256,4 +260,173 @@ test('the mirrored address grammar agrees with the package that owns it', async 
       `decode ${path}`,
     )
   }
+})
+
+
+test('rewriting retains navigation suffixes and encoded special filename characters', () => {
+  const name = '目录/a b#%?.md'
+  const suffix = '?line=12&column=3#L12'
+  const address = sessionFileAddress('source #1', `/mnt/d/projects/demo/${name}`) + suffix
+  assert.equal(rewriteReferenceAddress(address, () => ({ cwd: 'D:/projects/demo', distro: undefined })),
+    sessionFileAddress('source #1', name) + suffix)
+})
+
+
+test('nonstandard mounts are never mistaken for drives and native spellings are untouched', () => {
+  const known = () => ({ cwd: 'D:/projects/demo', distro: 'Debian' })
+  const unknown = () => ({ cwd: 'D:/projects/demo', distro: undefined })
+  for (const path of ['/media/d/report.md', '/mnt/data/report.md', '/mnt/dd/report.md', '/home/user/report.md', '/root/report.md']) {
+    const address = sessionFileAddress('source', path)
+    assert.equal(rewriteReferenceAddress(address, unknown), address)
+    assert.equal(rewriteReferenceAddress(address, known), sessionFileAddress('source', `//wsl.localhost/Debian${path}`))
+  }
+  for (const path of ['relative/a b#%?.md', 'D:/projects/demo/report.md', '//server/share/report.md', '//wsl$/Ubuntu/home/a.md']) {
+    const address = sessionFileAddress('source', path)
+    assert.equal(rewriteReferenceAddress(address, known), address)
+  }
+})
+
+test('repeated mounting retires previous hooks, including later chains, without duplicate lookup', () => {
+  const calls: unknown[][] = []
+  let lookups = 0
+  const sessionOf = () => { lookups++; return { cwd: 'D:/projects/demo', distro: undefined } }
+  const originalOpen = (address: string, options?: unknown) => { calls.push([address, options]) }
+  const originalIn = (id: string, address: string, options?: unknown) => { calls.push([id, address, options]) }
+  const controller = { openResource: originalOpen, openResourceIn: originalIn }
+  const first = mountReferenceNavigation(controller, sessionOf)
+  const previousIn = controller.openResourceIn
+  const laterIn = (id: string, address: string, options?: unknown) => previousIn(id, address, options)
+  controller.openResourceIn = laterIn
+  const second = mountReferenceNavigation(controller, sessionOf)
+  first() // a stale disposer must not remove the newer installation
+  const address = sessionFileAddress('source', '/mnt/d/projects/demo/report.md')
+  const options = { params: { line: 2 }, revealIfOpened: true }
+  controller.openResource(address, options)
+  controller.openResourceIn('target', address, options)
+  assert.equal(lookups, 2)
+  assert.deepEqual(calls, [[sessionFileAddress('source', 'report.md'), options], ['target', sessionFileAddress('source', 'report.md'), options]])
+  second()
+  second() // disposal is idempotent
+  assert.equal(controller.openResource, originalOpen)
+  assert.equal(controller.openResourceIn, laterIn)
+  controller.openResourceIn('target', address)
+  assert.equal(lookups, 2, 'a wrapper retained by another component is inert')
+  assert.equal(calls.at(-1)?.[1], address)
+})
+
+
+test('async internal translation keeps encoded identity, navigation, and metadata/content coordinate', async () => {
+  const calls: string[] = []
+  const source = { cwd: 'D:/projects/demo', distro: undefined }
+  const controller = {
+    openResource(address: string) { calls.push(address) },
+    openResourceIn(_id: string, address: string) { calls.push(address) },
+  }
+  const id = 'source #1'
+  const path = '/root/目录/a b#%?.md'
+  const suffix = '?line=12&column=2#L12'
+  const address = sessionFileAddress(id, path) + suffix
+  const dispose = mountReferenceNavigation(controller, () => source, async sessionId => {
+    assert.equal(sessionId, id)
+    return { ...source, distro: 'Ubuntu-20.04' }
+  })
+  controller.openResource(address)
+  controller.openResourceIn('visible-other-session', address)
+  await new Promise(resolve => setImmediate(resolve))
+  const expected = sessionFileAddress(id, `//wsl.localhost/Ubuntu-20.04${path}`) + suffix
+  assert.deepEqual(calls, [expected, expected])
+  // The metadata provider and document reader both decode this exact pair.
+  assert.deepEqual(calls.map(parseSessionFileAddress), [
+    { sessionId: id, path: `//wsl.localhost/Ubuntu-20.04${path}` },
+    { sessionId: id, path: `//wsl.localhost/Ubuntu-20.04${path}` },
+  ])
+  dispose()
+})
+
+// ── #142 review regressions ───────────────────────────────────────────────
+// The two helpers below are the decisions the browser makes around a click. They were inline in
+// `src/client/index.ts`; the review found three shapes they got wrong, and a predicate that only
+// exists inside a mounted effect cannot be pinned. Each case names the shape it defends.
+
+const VARIANTS = new Set(['wsl-standard', 'wsl-code', 'wsl-minimal'])
+
+test('an unready roster does not demote a wsl-* session to native', () => {
+  // The regression: while `referenceVariants` is still empty (generation running, or a failed
+  // roster read) the old predicate said "no variant -> native", so a WSL session that translated
+  // fine a minute ago handed `/root/a.md` to Windows raw.
+  assert.equal(referenceSourceWorld({
+    preset: 'wsl-standard', rosterReady: false, variants: new Set(), legacyPresetId: 'wsl', registered: true,
+  }), 'wsl')
+  // A plain host preset is native either way — the fallback is a name rule, not a blanket "yes".
+  assert.equal(referenceSourceWorld({
+    preset: 'standard', rosterReady: false, variants: new Set(), legacyPresetId: 'wsl', registered: true,
+  }), 'native')
+})
+
+test('a ready roster decides by health, and the legacy id still counts', () => {
+  assert.equal(referenceSourceWorld({
+    preset: 'wsl-standard', rosterReady: true, variants: VARIANTS, legacyPresetId: 'wsl', registered: true,
+  }), 'wsl')
+  // A broken variant never reaches the roster: a `wsl-*` name alone is not evidence.
+  assert.equal(referenceSourceWorld({
+    preset: 'wsl-broken', rosterReady: true, variants: VARIANTS, legacyPresetId: 'wsl', registered: true,
+  }), 'native')
+  assert.equal(referenceSourceWorld({
+    preset: 'wsl', rosterReady: true, variants: VARIANTS, legacyPresetId: 'wsl', registered: true,
+  }), 'wsl')
+  // An unwritten preset falls back to registration, never to a default distribution.
+  assert.equal(referenceSourceWorld({
+    preset: undefined, rosterReady: true, variants: VARIANTS, legacyPresetId: 'wsl', registered: true,
+  }), 'wsl')
+  assert.equal(referenceSourceWorld({
+    preset: undefined, rosterReady: true, variants: VARIANTS, legacyPresetId: 'wsl', registered: false,
+  }), 'native')
+})
+
+test('reading another distribution does not rebind the session (source-level lock)', () => {
+  // The observation sites are the provider's OWN coordinates: `agent/created`, the shell, the search
+  // tools. `WslFileSystem.translate` used to observe the distro of the path the model *named*, and
+  // conflicting evidence is sticky — one `\\wsl.localhost\Debian\...` read inside an Ubuntu session
+  // turned that session `ambiguous` for good and refused every later internal path. The unit cannot
+  // be built without a host boot, so the lock is on the source shape: `translate` must not observe.
+  const source = readFileSync(new URL('../src/fs.ts', import.meta.url), 'utf8')
+  const body = /private translate\(path: string, cwd\?: string\): Translated \{([\s\S]*?)\n  \}/.exec(source)?.[1]
+  assert.ok(body !== undefined, 'WslFileSystem.translate must exist for the lock to mean anything')
+  // The observation must come from the provider's own selector, not from the path argument.
+  assert.ok(/observeReferenceDistro\(this\.distroFor\(/.test(body),
+    'translate() must record THIS provider\'s selected distribution (this.distroFor(...))')
+  assert.ok(!/parseWslUnc\(|windowsToMntPath\(/.test(body),
+    'translate() must not read a distribution out of the caller-supplied path again')
+})
+
+test('an unknown binding uses the workspace distro, and a plain Windows workspace refuses', () => {
+  // A restored session (or one whose world never published): the workspace registration is a
+  // definite coordinate, so the click works instead of failing after the 8 s wait.
+  assert.deepEqual(
+    referenceCoordinate({ binding: { status: 'unknown' }, workspaceDistro: 'Ubuntu' }),
+    { kind: 'use', distro: 'Ubuntu', stage: 'binding-unknown-workspace-distro' },
+  )
+  // #142's actual subject: a WSL session in an ordinary Windows workspace has no distro anywhere.
+  assert.deepEqual(
+    referenceCoordinate({ binding: { status: 'unknown' }, workspaceDistro: undefined }),
+    { kind: 'refuse', stage: 'binding-unknown' },
+  )
+  // A conflict is never resolved by falling back: two worlds were observed for this session.
+  assert.deepEqual(
+    referenceCoordinate({ binding: { status: 'ambiguous' }, workspaceDistro: 'Ubuntu' }),
+    { kind: 'refuse', stage: 'binding-ambiguous' },
+  )
+  assert.deepEqual(
+    referenceCoordinate({ binding: { status: 'bound', distro: 'Debian' }, workspaceDistro: 'Ubuntu' }),
+    { kind: 'use', distro: 'Debian', stage: 'binding-ready' },
+  )
+  // An old host without the contract keeps the pre-existing workspace rule.
+  assert.deepEqual(
+    referenceCoordinate({ binding: undefined, workspaceDistro: 'Ubuntu' }),
+    { kind: 'use', distro: 'Ubuntu', stage: 'legacy-host-workspace-distro' },
+  )
+  assert.deepEqual(
+    referenceCoordinate({ binding: undefined, workspaceDistro: undefined }),
+    { kind: 'refuse', stage: 'binding-unavailable' },
+  )
 })

@@ -50,6 +50,7 @@ import {
 } from './shared/paths.ts'
 import { pollWatch, directorySignature, fileSignature } from './shared/poll-watch.ts'
 import { defaultDistroSync } from './shared/wsl.ts'
+import { inReferenceExecution, observeReferenceDistro, ownsReferenceWorld } from './shared/reference-world.ts'
 
 /** Plugin config. `cwd`/`distro` are optional because UNC workdirs carry both. */
 export interface Config {
@@ -118,8 +119,26 @@ export class WslFileSystem extends LocalFileSystem {
     super(ctx, config)
     this.distro = config.distro
     this.watchPollMs = config.watchPollMs
+    // The composed WSL world is ready before a new agent can produce links.
+    // Use this provider's own selector (including its cached execution default),
+    // not a separate reference-time guess. Scoped dispatch prevents another
+    // preset's world from contributing a distribution for this session.
+    const initialize = (agent: { session: { id: string; header: { cwd?: string } } }): undefined => {
+      if (!ownsReferenceWorld(ctx, agent, this)) return undefined
+      try { observeReferenceDistro(this.distroFor(agent.session.header.cwd), agent.session.id, 'fs-world-ready') } catch {
+        // A provider with no resolvable coordinate remains unknown.
+      }
+      return undefined
+    }
+    ctx.on('agent/created', ({ agent }) => initialize(agent))
+    // Choosing WSL in an already-created blank Windows session recomposes its
+    // world without another agent/created. The committed selection is post-mount.
+    ctx.on('agent-preset/selected', sessionId => {
+      const agent = ctx.get('agents')?.get(sessionId)
+      if (agent !== undefined) initialize(agent)
+    })
     ctx.on('tools/execute', (exec: ToolDispatchExecution, next: () => Promise<ToolExecutionResult>) => (
-      this.executionCwd.run(exec.agent?.session.header.cwd, next)
+      inReferenceExecution(exec.agent?.session.id, () => this.executionCwd.run(exec.agent?.session.header.cwd, next))
     ))
     // The 9P/drvfs substrate has no hard links and no Win32 security semantics:
     // replace the atomic-publication boundaries the parent's fsio defaults to.
@@ -172,6 +191,19 @@ export class WslFileSystem extends LocalFileSystem {
 
   /** Translate a model/plugin path into Windows-side coordinates. */
   private translate(path: string, cwd?: string): Translated {
+    // Record the distribution THIS provider selected — `distroFor` answers from the configured
+    // selector, the execution cwd or the cached default, which is the same coordinate the world
+    // observation uses. Never the distribution of the path the model happened to *name*:
+    // `observeReferenceDistro` makes conflicting evidence sticky, so one `\\wsl.localhost\Debian\…`
+    // read inside an Ubuntu session would turn that session `ambiguous` for good and refuse every
+    // later internal path. Reading another distribution's file is not a change of world.
+    try { observeReferenceDistro(this.distroFor(cwd ?? this.executionCwd.getStore())) } catch {
+      // No resolvable coordinate stays unknown.
+    }
+    return this.translatePath(path, cwd)
+  }
+
+  private translatePath(path: string, cwd?: string): Translated {
     const unc = parseWslUnc(path)
     if (unc !== null) {
       return { input: joinUnc(unc.distro, unc.linuxPath), cwd: this.cwdOr(cwd) }
