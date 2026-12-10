@@ -443,7 +443,21 @@ node probes/run-all.mjs --from-files   # 只判已录读数，不重跑
 
 **它抓到了一件 L1/L2 抓不到的事**：部署的是 **0.7.12**，而本分支是 **0.7.13**；本分支新加的 `wslConnectionCheck` 在部署上返回 `unknown method`。也就是说——**真机跑的永远不是你的分支，除非你部署它**。这条必须写在最显眼的地方，否则“L3 绿了”会被读成“我的改动没问题”。
 
-**工具级 L3（`probes/L3-tools.mjs`）**：backroom 的门和测试桥默认打开后，`dispatchTool` 走的是宿主自己的 `tools.execute`——也就是模型工具调用同一条路：\n\n| 读数 | 值 |\n|---|---|\n| createSession | `wsl-standard`，cwd `//wsl.localhost/Ubuntu/home/ruler`（复用已有会话，避免 3 枚/小时的名额） |\n| `bash` `pwd; uname -s` | `/mnt/d/MyProject/dsh-wsl-workspace` + `Linux`——真的在发行版里 |\n| 持久 shell | 上一发 `export L3_MARK`，下一发 `echo` 回 `l3-ok` |\n| stdin | `cat` 收到 `hello-l3` |\n| 取消（signalMs 1500） | `ok:false` + `TIMEOUT operation exceeded 1500ms` |\n| `grep` | 真 WSL grep 回 `root` 命中 |\n| `wsl_terminal` / `read_image` | `TOOL_NOT_ALLOWED`——桥的白名单只有 `terminal`，而 WSL 世界里工具叫 `wsl_terminal` |\n\n**桥的三个坑**（都实测过）：请求体是 `{op, params:{...}}`（参数不在顶层，放顶层会回 `CWD_INVALID`）；`bash` 工具要求 `description`，缺了就 `INVALID_ARGS`；建会话 3 枚/小时，探针先读 owned 账本复用，拿不到才新建，429 就具名跳过。\n\n**仍然没覆盖**：`wsl_terminal` 与 `read_image` 被桥的白名单挡在外面——要覆盖它们，要么宿主用 `DSH_BACKROOM_BRIDGE_TOOLS` 放行这两个名字，要么走 sessions 门发一条真 prompt（要模型 token）。
+**工具级 L3（`probes/L3-tools.mjs`）**：backroom 的门和测试桥默认打开后，`dispatchTool` 走的是宿主自己的 `tools.execute`——也就是模型工具调用同一条路：\n\n| 读数 | 值 |\n|---|---|\n| createSession | `wsl-standard`，cwd `//wsl.localhost/Ubuntu/home/ruler`（复用已有会话，避免 3 枚/小时的名额） |\n| `bash` `pwd; uname -s` | `/mnt/d/MyProject/dsh-wsl-workspace` + `Linux`——真的在发行版里 |\n| 持久 shell | 上一发 `export L3_MARK`，下一发 `echo` 回 `l3-ok` |\n| stdin | `cat` 收到 `hello-l3` |\n| 取消（signalMs 1500） | `ok:false` + `TIMEOUT operation exceeded 1500ms` |\n| `grep` | 真 WSL grep 回 `root` 命中 |\n| `wsl_terminal` / `read_image` | `TOOL_NOT_ALLOWED`——桥的白名单只有 `terminal`，而 WSL 世界里工具叫 `wsl_terminal` |\n\n**桥的三个坑**（都实测过）：请求体是 `{op, params:{...}}`（参数不在顶层，放顶层会回 `CWD_INVALID`）；`bash` 工具要求 `description`，缺了就 `INVALID_ARGS`；建会话 3 枚/小时，探针先读 owned 账本复用，拿不到才新建，429 就具名跳过。\n\n**仍然没覆盖**：无——`wsl_terminal` 与 `read_image` 已由 §27.1 的会话路径覆盖。桥的白名单仍只认 `terminal`，但那不再是缺口。
+
+### 27.1 最后两个工具：会话 + 真模型（`probes/L3-session-tools.mjs`）
+
+桥的白名单放不出 `wsl_terminal`/`read_image`，所以走用户真正走的那条：建一个 `wsl-standard` 会话，发一条 prompt，**从模型之外验证副作用**。
+
+| 读数 | 值 |
+|---|---|
+| prompt | `ended:true`、`assistantResponded:true`、13.1 s |
+| `wsl_terminal` | 模型打字进终端 → 发行版里出现 `/tmp/l3-terminal-marker`，内容 `l3-terminal-ok` |
+| `read_image` | 2×2 PNG → 模型把答案写进 `/tmp/l3-image-answer.txt`，内容 **`2x2`** |
+
+验证是外部证据优先：marker 只有真被终端敲进去才会出现；图片尺寸只有真读过图才写得对。模型自己的话只当旁证（这条路线拿不到回复正文，只给字符数）。
+
+**成本控制**（这一轮踩出来的）：桥的建会话是 3 枚/小时、prompt 预算是 60k token/进程——第一版探针每次跑都新建会话、每次都发 prompt，几轮就把两个额度烧光，逼出两次没必要的宿主重启。现在：两个 L3 探针共用一个记在 `probes/.l3-session.json` 的会话；会话探针把「这一代宿主已经证明过」记在 `probes/.l3-proof.json`，同一代宿主重跑只复核文件、不再花 token（846 ms）。
 
 ## 28. 失败分三类 + 前置探针
 

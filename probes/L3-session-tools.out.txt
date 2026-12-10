@@ -1,0 +1,5 @@
+{"id":"create","ok":true,"reused":true,"sessionId":"session-feb33346-a1c8-4808-ac58-9e37f43cfc8a"}
+{"id":"prompt","status":200,"ok":true,"ended":true,"assistantResponded":true,"waitedMs":0,"skippedPrompt":true}
+{"id":"terminal-marker","ok":true,"value":"l3-terminal-ok"}
+{"id":"image-answer","ok":true,"value":"2x2"}
+{"id":"turn-face","ok":true}

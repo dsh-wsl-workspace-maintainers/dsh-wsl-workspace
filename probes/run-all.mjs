@@ -57,6 +57,7 @@ const REQUIRES = {
   'chain8-dispatch.mjs': null,
   'L3-host.mjs': 'P-HOST-UP',
   'L3-tools.mjs': 'P-HOST-UP',
+  'L3-session-tools.mjs': 'P-HOST-UP',
   'L2-extended.mjs': 'P-WSL-UP',
 }
 

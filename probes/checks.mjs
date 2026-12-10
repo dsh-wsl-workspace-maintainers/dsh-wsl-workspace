@@ -159,8 +159,15 @@ export const CHECKS = {
     { id: 'close', expect: { status: 200, ok: true } },
   ],
 
-  'L3-host.mjs': [
-    { id: 'host', expect: { ok: true } },
+  'L3-session-tools.mjs': [
+    { id: 'create', expect: { ok: true } },
+    { id: 'prompt', expect: { status: 200, ok: true, ended: true, assistantResponded: true } },
+    { id: 'terminal-marker', expect: { ok: true, value: 'l3-terminal-ok' } },
+    { id: 'image-answer', expect: { ok: true, value: '2x2' } },
+    { id: 'turn-face', expect: { ok: true } },
+  ],
+
+  'L3-host.mjs': [    { id: 'host', expect: { ok: true } },
     { id: 'describe', expect: { status: 200, ok: true } },
     { id: 'variant-status', expect: { status: 200, state: 'ok' } },
     { id: 'presets', expect: { ok: true } },

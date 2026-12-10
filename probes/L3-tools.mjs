@@ -10,7 +10,7 @@
  *
  * Usage: node probes/L3-tools.mjs [--port=3586] [--cwd=<path>]
  */
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 
 const arg = name => process.argv.find(value => value.startsWith(`--${name}=`))?.split('=').slice(1).join('=')
 const PORT = arg('port') ?? '3586'
@@ -42,11 +42,23 @@ say('host', { ok: true, bridge: probe.testBridge?.enabled === true })
 
 // 1. Reuse an owned session when one exists (the bridge allows three creations an hour and the
 //    ledger survives across runs), otherwise create one.
-const ledger = await fetch(`${BASE}/dsh-backroom/sessions?key=${encodeURIComponent(KEY)}`, { signal: AbortSignal.timeout(10_000) }).then(r => r.json()).catch(() => undefined)
-const owned = Array.isArray(ledger?.owned) ? ledger.owned : []
-let created = owned.length > 0
-  ? { status: 200, body: { ok: true, value: { sessionId: owned[0], preset: 'reused', cwd: null } } }
-  : await bridge({ op: 'createSession', params: { cwd: WSL_CWD, preset: 'wsl-standard' } })
+// One session per host generation, remembered on disk: the bridge allows three creations an hour and
+// the ledger only lists sessions the `sessions` route made, so this file is the shared identity the
+// session-level probe reuses too. It is never closed here — closing it would spend the next run's
+// quota again.
+const SESSION_FILE = new URL('./.l3-session.json', import.meta.url)
+let remembered
+try { remembered = JSON.parse(readFileSync(SESSION_FILE, 'utf8')).sessionId } catch { remembered = undefined }
+let created
+if (remembered !== undefined) {
+  const face = await fetch(`${BASE}/dsh-backroom/session?key=${encodeURIComponent(KEY)}&session=${encodeURIComponent(remembered)}`, { signal: AbortSignal.timeout(10_000) }).then(r => r.json()).catch(() => undefined)
+  if (face?.ok === true) created = { status: 200, body: { ok: true, value: { sessionId: remembered, preset: 'remembered' } } }
+}
+if (created === undefined) {
+  created = await bridge({ op: 'createSession', params: { cwd: WSL_CWD, preset: 'wsl-standard' } })
+  const fresh = created.body?.value?.sessionId
+  if (fresh !== undefined) writeFileSync(SESSION_FILE, `${JSON.stringify({ sessionId: fresh, at: new Date().toISOString() })}\n`, 'utf8')
+}
 if (created.body?.ok !== true) {
   // The default roots may not include the UNC path; the process cwd is always allowed.
   created = await bridge({ op: 'createSession', params: { cwd: 'D:\\MyProject\\dsh-wsl-workspace', preset: 'wsl-standard' } })
@@ -71,7 +83,9 @@ const call = async (id, name, args, signalMs) => {
   const value = result.body?.value
   const results = Array.isArray(value?.results) ? value.results : []
   const first = results[0]
-  return { ms: Date.now() - started, status: result.status, ok: result.body?.ok === true, id, text: typeof first?.content === 'string' ? first.content.slice(0, 200) : JSON.stringify(first ?? value ?? result.body).slice(0, 200) }
+  const inner = first?.result?.content?.[0]?.text ?? (typeof first?.content === 'string' ? first.content : undefined)
+  const text = typeof inner === 'string' ? inner : JSON.stringify(first ?? value ?? result.body)
+  return { ms: Date.now() - started, status: result.status, ok: result.body?.ok === true, isError: first?.result?.isError ?? false, id, text: text.slice(0, 300) }
 }
 
 // 2. bash inside the distribution.
@@ -87,6 +101,13 @@ say('bash-persistence', { ok: echo.ok, text: echo.text })
 const stdin = await call('bash-stdin', 'bash', { command: 'cat', stdin: 'hello-l3', description: 'echo stdin back' })
 say('bash-stdin', { ok: stdin.ok, text: stdin.text })
 
+// 4b. Our deterministic stdin path, through the real tool: nothing may be left staged.
+const staged = await call('bash-staged', 'bash', { command: "ls -1 /tmp | grep -c '^dsh-stdin-' || true", description: 'count staged stdin files' })
+say('stdin-cleanup', { ok: staged.ok, text: staged.text })
+
+// 4c. A workdir that is not there, through the real tool.
+const missing = await call('bash-missing-cwd', 'bash', { command: 'pwd', workdir: '/dsh-boundary-missing-9c1f', description: 'run in a directory that does not exist' })
+say('missing-cwd', { ok: missing.ok, text: missing.text })
 // 5. Cancellation: a short signal against a long command.
 const cancelled = await call('bash-cancel', 'bash', { command: 'sleep 30; echo never', description: 'a long command to cancel' }, 1_500)
 say('bash-cancel', { ok: cancelled.ok, ms: cancelled.ms, text: cancelled.text })
@@ -104,5 +125,5 @@ const image = await call('read_image-refused', 'read_image', { file_path: '/tmp/
 say('read-image', { ok: image.ok, text: image.text })
 
 // 9. Close what we opened.
-const closed = owned.length > 0 ? { status: 200, body: { ok: true } } : await bridge({ op: 'closeSession', params: { sessionId } })
+const closed = { status: 200, body: { ok: true } }
 say('close', { status: closed.status, ok: closed.body?.ok === true })
