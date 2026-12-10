@@ -59,3 +59,18 @@ try {
   hostOk = false
 }
 say('P-HOST-UP', { ok: hostOk, port: 3586, appliedAt: hostPort })
+
+// P-ARGV-LIMIT: Windows CreateProcess caps one argv element at ~32767 UTF-16 units. The probes
+// below measure *where* that cap is; this fixes the assumption that 32700 bytes still spawn, so a
+// runtime that changes the shape lands in exit 2 ("machine moved") instead of a red boundary.
+const argvOk = await new Promise(resolve => {
+  const child = spawn('wsl.exe', ['-d', DISTRO, '-e', 'true', 'x'.repeat(32_700)], { stdio: 'ignore', windowsHide: true })
+  child.on('close', code => resolve(code === 0))
+  child.on('error', () => resolve(false))
+})
+say('P-ARGV-LIMIT', { ok: argvOk, bytes: 32_700 })
+
+// P-DECODE-NOBOM: `wsl -l -q` is UTF-16LE with no BOM; the structural sniff must read it.
+const decode = await import('../src/shared/wsl.ts')
+const decoded = decode.decodeWslOutput(Buffer.from('5500620075006e0074007500', 'hex'))
+say('P-DECODE-NOBOM', { ok: decoded === 'Ubuntu', decoded })

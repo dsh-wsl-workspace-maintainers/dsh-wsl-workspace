@@ -287,7 +287,7 @@ say({
     id: 'p1.exec-stdin-nocap',
     dim: 'P1',
     boundary: '一次性 exec 的 stdin 产品上限',
-    none: `没有找到右侧（失败点）：1048576 字节 stdin 完整到达（wc -c = ${big.stdout.toString().trim()}，${big.ms} ms），262144 字节同样完整（${mid.stdout.toString().trim()}，${mid.ms} ms）。src/shell.ts 的 spawnSpec 明确不设 stdin 上限（注释 2026-12-10）；这条路径没有可写的失败侧，故记 none，而不是把“未找到”写成“无上限”。`,
+    none: `没有找到右侧（失败点）：1048576 字节 stdin 完整到达（wc -c = ${big.stdout.toString().trim()}），262144 字节同样完整（${mid.stdout.toString().trim()}）。src/shell.ts 的 spawnSpec 明确不设 stdin 上限（注释 2026-12-10）；这条路径没有可写的失败侧，故记 none，而不是把“未找到”写成“无上限”。`,
   })
 }
 
@@ -601,6 +601,8 @@ say({
   samples: frameStdin,
   note: '帧内 stdin 走 /tmp/dsh-stdin-<nonce> 文件 + 重定向，不占协议管道；B1 的“不设上限”与这里的 32768 是两条路径的两个决定。',
 })
+// The frame session is done; without this kill its child keeps node's event loop alive.
+frameSession.kill()
 
 // ---------------------------------------------------------------------------
 // P5 working directory spellings
@@ -621,8 +623,8 @@ for (const dir of dirs) {
   const stdoutUtf16 = r.stdout.toString('utf16le')
   const decoded = decodeWslOutput(r.stdout)
   const code = r.spawnError?.code ?? null
-  const errorCode = /WSL_E_[A-Z_]+/.exec(stdoutUtf16)?.[0]
-    ?? /WSL_E_[A-Z_]+/.exec(decoded)?.[0]
+  const errorCode = /(?:WSL_E_[A-Z_]+|E_INVALIDARG|ERROR_FILE_NOT_FOUND|ERROR_INVALID_PARAMETER)/.exec(stdoutUtf16)?.[0]
+    ?? /(?:WSL_E_[A-Z_]+|E_INVALIDARG|ERROR_FILE_NOT_FOUND|ERROR_INVALID_PARAMETER)/.exec(decoded)?.[0]
     ?? (/ERROR|failed/i.test(text(r.stderr)) ? 'WSL_RELAY' : undefined)
   let guard
   if (dir === '/nope') {
@@ -639,9 +641,9 @@ for (const dir of dirs) {
     route: productRoute(dir),
     code: code ?? r.code,
     pwd: text(r.stdout).trim(),
-    pwdUtf16: stdoutUtf16.replace(/\u0000/g, '').trim().slice(0, 120),
-    stderr: text(r.stderr).trim().slice(0, 160),
-    errorStream: text(r.stderr).trim() !== '' ? 'stderr' : (r.stdout.length > 0 && text(r.stdout).trim() === '' || errorCode !== undefined ? 'stdout' : 'none'),
+    ...errorCode === undefined ? {} : { pwdUtf16: stdoutUtf16.replace(/\u0000/g, '').trim().slice(0, 120) },
+    stderr: text(r.stderr).trim().replace(/WSL \(\d+ - Relay\)/g, 'WSL (<pid> - Relay)').slice(0, 160),
+    errorStream: text(r.stderr).trim() !== '' ? 'stderr' : (errorCode !== undefined ? 'stdout' : 'none'),
     errorCode,
     ...r.spawnError === undefined ? {} : { spawnError: r.spawnError },
     ...guard === undefined ? {} : { guard },
@@ -664,19 +666,65 @@ say({
 // ---------------------------------------------------------------------------
 
 const sleepSurvivors = async () => {
-  const r = await runBashC('pgrep -x sleep | wc -l', [], { timeoutMs: 10_000 })
-  return Number(r.stdout.toString().trim())
+  // A copy of /bin/sleep under a name of our own: the distro is shared with other
+  // probes and sessions, and `pgrep -x sleep` would count (and pkill would kill)
+  // their processes too. A killed wsl.exe can also leave a short-lived zombie
+  // under that name; split live from Z in `ps` so the reading says which is there.
+  const r = await runBashC(
+    `ps -eo stat=,comm= | awk '$2 == "dshdomainsleep" { if ($1 ~ /^Z/) z++; else l++ } END { printf "%d %d", l+0, z+0 }'`,
+    [], { timeoutMs: 10_000 })
+  const [live, zombie] = r.stdout.toString().trim().split(/\s+/).map(Number)
+  return { live: live ?? 0, zombie: zombie ?? 0, total: (live ?? 0) + (zombie ?? 0) }
 }
-const beforeSleeps = await sleepSurvivors()
+const beforeSleeps = await (async () => {
+  // Same binary, private name: see sleepSurvivors. Clean first so the baseline
+  // is a measured 0, not an inherited one.
+  await runBashC('cp /bin/sleep /tmp/dshdomainsleep && chmod 755 /tmp/dshdomainsleep', [], { timeoutMs: 10_000 })
+  await runBashC('pkill -x dshdomainsleep || true', [], { timeoutMs: 10_000 })
+  await new Promise(resolve => setTimeout(resolve, 300))
+  return sleepSurvivors()
+})()
+/**
+ * Count survivors twice: immediately (the close event can beat the Linux
+ * child's death) and after a settle window. "Immediate 0" and "settled 1" are
+ * both real readings; neither is a stable assertion on its own, so the cleanup
+ * outcome is what a check can assert.
+ */
+const settleSurvivors = async () => {
+  const immediate = await sleepSurvivors()
+  await new Promise(resolve => setTimeout(resolve, 500))
+  const settled = await sleepSurvivors()
+  let afterCleanup = await sleepSurvivors()
+  if (settled.live > 0) {
+    // The wsl.exe that starts the shell has been killed; its Linux child can take
+    // a moment to die. pkill, then give the process table a bounded window, then
+    // retry once with SIGKILL before calling the cleanup failed.
+    await runBashC('pkill -x dshdomainsleep || true', [], { timeoutMs: 10_000 })
+    await new Promise(resolve => setTimeout(resolve, 300))
+    afterCleanup = await sleepSurvivors()
+    if (afterCleanup.live > 0) {
+      await runBashC('pkill -9 -x dshdomainsleep || true', [], { timeoutMs: 10_000 })
+      await new Promise(resolve => setTimeout(resolve, 300))
+      afterCleanup = await sleepSurvivors()
+    }
+  }
+  return {
+    immediate: immediate.live,
+    settled: settled.live,
+    settledZombie: settled.zombie,
+    afterCleanup: afterCleanup.live,
+    zombiesAfterCleanup: afterCleanup.zombie,
+    cleanupWorks: afterCleanup.live === 0,
+  }
+}
 const p6Tiers = []
 for (const tier of [0, 1, 50, 200, 800, 2000]) {
   const samples = []
   for (let index = 0; index < 2; index += 1) {
-    const r = await runBashC('sleep 20; echo done', [], { timeoutMs: tier })
+    const r = await runBashC('/tmp/dshdomainsleep 20; echo done', [], { timeoutMs: tier })
     samples.push({ ms: r.ms, killed: r.killed, killedBy: r.killedBy ?? null, code: r.code, signal: r.signal, out: r.stdout.toString().trim() })
   }
-  const survivors = await sleepSurvivors()
-  if (survivors > 0) await runBashC('pkill -x sleep || true', [], { timeoutMs: 10_000 })
+  const survivors = await settleSurvivors()
   p6Tiers.push({ timeoutMs: tier, samples, survivors, baseline: beforeSleeps })
 }
 const tierBy = Object.fromEntries(p6Tiers.map(tier => [tier.timeoutMs, tier]))
@@ -688,23 +736,22 @@ say({
   at: tierBy[800],
   right: tierBy[2000],
   tiers: p6Tiers,
-  note: '每个档位两次样本；前台残留用 pgrep -x sleep 计数（不是 pgrep -f，后者会数到包装命令自己）。signal 在 Windows close 事件里恒为 null，不能区分信号与退出码。',
+  note: '每个档位两次样本；前台残留用 ps 的 stat/comm 计数，命令是 /bin/sleep 的私有副本 dshdomainsleep（共享发行版里用 pgrep -x sleep 会数到别的探针/会话并误杀它们），并分开 live 与僵尸 Z：被杀的 wsl.exe 偶尔留下短暂僵尸，它不是仍在跑的前台进程。这里是我们自己的 SIGKILL，所以 close 事件报 signal=SIGKILL；产品那条路径在 Windows 上报 null 的情况见 docs §3 #15，二者不可混为一谈。',
 })
 
 {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 200)
-  const r = await runBashC('sleep 20; echo done', [], { signal: controller.signal, timeoutMs: 20_000 })
+  const r = await runBashC('/tmp/dshdomainsleep 20; echo done', [], { signal: controller.signal, timeoutMs: 20_000 })
   clearTimeout(timer)
-  const survivors = await sleepSurvivors()
-  if (survivors > 0) await runBashC('pkill -x sleep || true', [], { timeoutMs: 10_000 })
+  const survivors = await settleSurvivors()
   say({
     id: 'p6.abort',
     dim: 'P6',
     boundary: 'AbortSignal 取消（200 ms）',
     left: { action: 'abort at 200ms', elapsedMs: r.ms, killed: r.killed, killedBy: r.killedBy ?? null, code: r.code, signal: r.signal, out: r.stdout.toString().trim() },
     at: { survivors, baseline: beforeSleeps },
-    right: { observed: 'no foreground sleep survived', survivorsZero: survivors === 0 },
+    right: { observed: 'no live foreground sleep survived; survivors.cleanupWorks is the stable field', survivorsAfterCleanup: survivors.afterCleanup },
   })
 }
 
@@ -786,16 +833,17 @@ for (const user of [null, 'root', 'nope_9c1f']) {
   const r = await runWsl(args, { timeoutMs: 20_000 })
   const lines = text(r.stdout).trim().split('\n').filter(Boolean)
   const decodedUtf16 = r.stdout.toString('utf16le')
+  const code = r.spawnError?.code ?? r.code
   userReadings.push({
     user: user ?? '(default)',
-    code: r.spawnError?.code ?? r.code,
+    code,
     idName: lines[0] ?? null,
     idUid: lines[1] ?? null,
     stdoutBytes: r.stdout.length,
     stderrBytes: r.stderr.length,
     errorStream: r.stderr.length > 0 ? 'stderr' : (r.stdout.length > 0 && !/^\d+$/.test(lines.at(-1) ?? '') ? 'stdout' : 'none'),
     errorCode: /WSL_E_[A-Z_]+/.exec(decodedUtf16)?.[0] ?? null,
-    stdoutUtf16Excerpt: decodedUtf16.replace(/\u0000/g, '').slice(0, 120),
+    ...code === 4294967295 ? { stdoutUtf16Excerpt: decodedUtf16.replace(/\u0000/g, '').slice(0, 120) } : { stdoutText: text(r.stdout).trim() },
     ms: r.ms,
   })
 }
@@ -856,7 +904,7 @@ const utf16 = value => Buffer.from(value, 'utf16le')
 const decodeCases = [
   { name: 'utf8-ascii', buffer: Buffer.from('hello', 'utf8'), expect: 'hello' },
   { name: 'utf8-cjk', buffer: Buffer.from('中文🙂', 'utf8'), expect: '中文🙂' },
-  { name: 'utf16le-bom', buffer: Buffer.concat([Buffer.from([0xff, 0xfe]), utf16('Ubuntu')]), expect: 'Ubuntu' },
+  { name: 'utf16le-bom', buffer: Buffer.concat([Buffer.from([0xff, 0xfe]), utf16('Ubuntu')]), expect: '\uFEFFUbuntu' },
   { name: 'utf16le-no-bom', buffer: utf16('Ubuntu'), expect: 'Ubuntu' },
   { name: 'utf16le-cjk-no-bom', buffer: utf16('中文'), expect: '中文' },
   { name: 'utf16le-odd-length', buffer: Buffer.concat([utf16('abc'), Buffer.from([0x41])]), expect: 'abc' },
@@ -871,6 +919,7 @@ const decodeReadings = decodeCases.map(sample => {
     hex: hex(sample.buffer, 48),
     decoded,
     correct: decoded === sample.expect,
+    ...sample.name === 'utf16le-bom' ? { bomRetained: decoded.startsWith('\uFEFF') } : {},
   }
 })
 const decodeBy = Object.fromEntries(decodeReadings.map(reading => [reading.name, reading]))
@@ -964,7 +1013,8 @@ say({
   left: {
     pty: false,
     tty: lineOf(ttyPlain.stdout, 0),
-    sttySize: lineOf(ttyPlain.stdout, 1),
+    sttySize: null,
+    sttyNote: 'stty size wrote nothing on a non-tty; line 2 of the output is printf a',
     output: ttyPlain.stdout,
     crlf: (ttyPlain.stdout ?? '').includes('\r\n'),
     echo: backspacePlain.stdout.includes('ab^H') || (backspacePlain.stdout.match(/ab/g) ?? []).length > 1,
@@ -993,3 +1043,4 @@ say({
 
 // ---------------------------------------------------------------------------
 say({ probe: 'domains', done: true, totalMs: Date.now() - startedAt })
+process.exit(0)

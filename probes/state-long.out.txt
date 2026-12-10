@@ -1,0 +1,2 @@
+{"id":"long-run","runs":587,"failures":0,"ms":600536,"rssMbBefore":62,"rssMbAfter":64,"handlesBefore":2,"handlesAfter":5,"stagedBefore":0,"stagedAfter":0,"handlesBounded":false}
+{"id":"many-sessions","sessions":20,"failures":0,"handlesBefore":7,"handlesAfter":8,"stagedBefore":0,"stagedAfter":0,"leaked":0,"handlesBounded":true}

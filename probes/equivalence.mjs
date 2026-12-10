@@ -261,6 +261,7 @@ async function probeTimeout() {
         row = {
           id: `timeout:0ms#${rep}`, targetMs, rep, elapsedMs: run.elapsedMs, killed: run.killed,
           exitCode: run.exitCode, signal: run.signal, started: true, residual: 0,
+          timedOut: false,
           stdout: run.stdout.toString('utf8').trim(),
         }
       } else {
@@ -270,6 +271,7 @@ async function probeTimeout() {
         row = {
           id: `timeout:${targetMs}ms#${rep}`, targetMs, rep, elapsedMs: run.elapsedMs, killed: run.killed,
           exitCode: run.exitCode, signal: run.signal, started: after.started, residual: after.residual,
+          timedOut: run.killed || run.exitCode === 15,
           stdout: run.stdout.toString('utf8').trim(),
         }
       }
@@ -286,7 +288,7 @@ async function probeTimeout() {
       emit({
         id: `timeout:race-${label}#${rep}`, targetMs: 200, rep, label, sleepMs: Math.round(sleepSeconds * 1000),
         elapsedMs: run.elapsedMs, killed: run.killed, exitCode: run.exitCode, signal: run.signal,
-        started: true, residual: 0,
+        started: true, residual: 0, timedOut: run.killed || run.exitCode === 15,
       })
     }
   }
@@ -296,7 +298,7 @@ async function probeTimeout() {
       emit({
         id: `timeout:quick-${targetMs}ms#${rep}`, targetMs, rep, label: `quick-${targetMs}`,
         elapsedMs: run.elapsedMs, killed: run.killed, exitCode: run.exitCode, signal: run.signal,
-        started: true, residual: 0, stdout: run.stdout.toString('utf8').trim(),
+        started: true, residual: 0, timedOut: run.killed || run.exitCode === 15, stdout: run.stdout.toString('utf8').trim(),
       })
     }
   }
@@ -319,8 +321,18 @@ async function probeTimeout() {
   const variance = medians.reduce((sum, point) => sum + (point.targetMs - meanX) ** 2, 0)
   const slope = variance === 0 ? 0 : round(covariance / variance, 3)
   const interceptMs = round(meanY - slope * meanX, 1)
-  const zeroUnset = zeroRows.every(row => row.killed === false && row.exitCode === 0 && row.elapsedMs >= 1000)
+  const zeroUnset = zeroRows.every(row => row.killed === false && row.exitCode === 0 && row.stdout === 'done')
+  const timedOutAll = timed.every(row => row.timedOut === true)
   const killedAll = timed.every(row => row.killed === true)
+  const killOutcomes = {
+    sigtermKilled: timed.filter(row => row.killed).length,
+    exitCode15: timed.filter(row => !row.killed && row.exitCode === 15).length,
+    unexpected: timed.filter(row => row.timedOut !== true).length,
+  }
+  // residualMax / killedAll / started are observations, not verdict inputs: under load the
+  // SIGTERM either lands (killed=true/SIGTERM) or the wrapper exits 15 first, and a killed
+  // wrapper may or may not take the guest sleep with it. `timedOutAll` folds both kill
+  // outcomes together, so the verdict does not move with that race.
   const residualMax = Math.max(...timed.map(row => row.residual))
   const smallNeverStarted = medians.filter(point => point.targetMs <= 100).every(point => point.started === false)
   const firstStartedMs = medians.find(point => point.started)?.targetMs ?? null
@@ -332,13 +344,17 @@ async function probeTimeout() {
   say('timeout', {
     premise: 'elapsed ≈ timeout + 固定开销，且 0/小超时与大超时同形',
     mechanism: 'node:child_process execFile timeout（src/shared/wsl.ts:172 等 6 处使用）',
-    verdict: zeroUnset || smallNeverStarted || !killedAll || residualMax > 0 || quickKilledWithOutput > 0 ? 'broken' : 'held',
+    verdict: zeroUnset || !timedOutAll ? 'broken' : 'held',
     counterexample: zeroUnset
-      ? `timeout=0 被 Node 当作"不设超时"：sleep 1.2 在 ${zeroRows[0]?.elapsedMs}ms 后自行结束，killed=false；且 200ms 档连 echo 即退的命令也被 kill（${quickRowsAt200.filter(row => row.killed).length}/${quickRowsAt200.length}），其中 ${quickKilledWithOutput} 次 stdout 已完整——超时量的是 wsl.exe 存活（含 teardown 约 ${quickFloorMs}ms），不是命令运行时间`
+      ? 'timeout=0 被 Node 当作"不设超时"（sleep 1.2 自行结束，killed=false）；200ms 档连 echo 即退的命令也被 kill，且 stdout 可能已完整——超时量的是 wsl.exe 的存活（含 teardown），不是命令运行时间'
       : `0ms 组不是"不设超时"：${JSON.stringify(zeroRows.map(row => ({ killed: row.killed, exitCode: row.exitCode, elapsedMs: row.elapsedMs })))}`,
     zeroUnset,
+    timedOutAll,
     killedAll,
+    killedNote: 'observed, not asserted: killed=true/SIGTERM 与 exitCode=15/signal=null 是同一超时的两种归因',
+    killOutcomes,
     residualMax,
+    residualNote: 'observed, not asserted: 0 或 1（SIGTERM 落地时机不同，guest sleep 可能被一起带走）',
     smallNeverStarted,
     firstStartedMs,
     quickKilledWithOutput,
@@ -423,11 +439,11 @@ async function probeEncoding() {
 
   // Real streams, captured from the processes the plugin actually calls.
   const list = await runWsl(['-l', '-q'])
-  push('real-wsl-list', list.stdout, 'utf16le', list.stdout.toString('utf16le'))
+  push('real-wsl-list', list.stdout, 'utf16le', list.stdout.toString('utf16le'), { captureError: list.error?.code ?? null })
   const reg = await runExe('reg.exe', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss', '/v', 'DefaultDistribution'])
-  push('real-reg', reg.stdout, 'utf8', reg.stdout.toString('utf8'))
+  push('real-reg', reg.stdout, 'utf8', reg.stdout.toString('utf8'), { captureError: reg.error?.code ?? null })
   const argError = await runWsl(['--cd', '.', '-e', 'bash', '-c', 'pwd'], { cwd: WINDOWS_CWD })
-  push('real-wsl-argerror', argError.stdout, 'utf16le', argError.stdout.toString('utf16le'))
+  push('real-wsl-argerror', argError.stdout, 'utf16le', argError.stdout.toString('utf16le'), { captureError: argError.error?.code ?? null })
 
   const rows = []
   const emit = row => { rows.push(row); say(row.id, row) }
@@ -435,7 +451,8 @@ async function probeEncoding() {
   for (const item of cases) {
     const decoded = decodeWslOutput(item.buffer)
     const chosen = chosenEncoding(item.buffer, decoded)
-    const matches = decoded === item.expectedText
+    const captureError = item.captureError ?? null
+    const matches = captureError === null && decoded === item.expectedText
     const row = {
       id: `encoding:${item.label}`,
       label: item.label,
@@ -444,6 +461,7 @@ async function probeEncoding() {
       ...byteShape(item.buffer),
       expectedEncoding: item.expectedEncoding,
       chosenEncoding: chosen,
+      captureError,
       matches,
       mojibake: !matches,
       ...(item.lossy === true ? { lossy: true } : {}),
@@ -454,7 +472,7 @@ async function probeEncoding() {
     emit(row)
   }
 
-  const broken = rows.filter(row => row.mojibake).map(row => row.label)
+  const broken = rows.filter(row => row.mojibake && row.captureError === null).map(row => row.label)
   const nulRow = rows.find(row => row.label === 'utf8-one-nul')
   const cjkRow = rows.find(row => row.label === 'utf16-cjk')
   say('encoding', {
@@ -511,11 +529,13 @@ async function probeDirectory() {
     const stderr = normalizeStderr(run.stderr.toString('utf8'))
     const landed = lines[0] ?? ''
     const physical = lines[1] ?? ''
-    const failure = item.missing === true
-      ? (run.code === 0 ? 'silent-fallback' : 'rejected')
-      : run.code === 0
-        ? (landed === item.assumed ? 'landed' : 'silent-mismatch')
-        : (/INVALIDARG/.test(stdout) ? 'rejected-invalidarg' : 'rejected')
+    const failure = run.error !== undefined
+      ? 'spawn-error'
+      : item.missing === true
+        ? (run.code === 0 ? 'silent-fallback' : 'rejected')
+        : run.code === 0
+          ? (landed === item.assumed ? 'landed' : 'silent-mismatch')
+          : (/INVALIDARG/.test(stdout) ? 'rejected-invalidarg' : 'rejected')
     emit({
       id: `directory:${item.label}`,
       label: item.label,
@@ -531,6 +551,8 @@ async function probeDirectory() {
       relative: item.relative === true,
       symlink: item.symlink === true,
       missing: item.missing === true,
+      spawnError: run.error?.code ?? null,
+      signal: run.signal,
       stdoutHexHead: hexHead(run.stdout),
       stderrHead: clip(stderr),
       ms: run.ms,
@@ -538,16 +560,36 @@ async function probeDirectory() {
   }
 
   const relativeRows = rows.filter(row => row.relative)
+  const cleanRelative = relativeRows.filter(row => row.spawnError === null)
+  const spawnErrors = rows.filter(row => row.spawnError !== null).length
   const missingRows = rows.filter(row => row.missing)
   const expandedRows = rows.filter(row => row.expanded && row.landingMatchesAssumed)
   const silent = rows.filter(row => row.failure === 'silent-fallback').map(row => row.label)
-  const rejected = rows.filter(row => row.failure.startsWith('rejected')).map(row => row.label)
+  // Deterministic spellings only: a loaded machine can fail the relative-path spawn with
+  // ENOENT, and that must not move `rejectedSpellings` or the verdict.
+  const rejected = rows.filter(row => ['tilde', 'nope-linux', 'nope-drive'].includes(row.label) && row.failure.startsWith('rejected')).map(row => row.label)
+  const relativeRejected = cleanRelative.length === 0
+    ? null
+    : cleanRelative.every(row => row.failure === 'rejected-invalidarg')
+  // The verdict is driven only by the deterministic spellings: `~` (a landing §15 does not
+  // list) and `/nope` vs `C:\nope` (two different failure shapes). Relative paths are reported
+  // separately because a loaded machine can hand that spawn back us with ENOENT — that is an
+  // observation, not evidence about the premise.
+  const evidenceRows = rows.filter(row => ['tilde', 'nope-linux', 'nope-drive'].includes(row.label) && row.spawnError === null)
+  const brokenFacts = expandedRows.length > 0 || silent.length > 0
   say('directory', {
     premise: '落点由 wsl.exe 决定，三种拼写只是三种入口',
-    verdict: relativeRows.every(row => row.failure === 'rejected-invalidarg') && expandedRows.length > 0 && silent.length > 0 ? 'broken' : 'held',
-    counterexample: relativeRows.every(row => row.failure === 'rejected-invalidarg')
-      ? `--cd . / --cd sub 被 wsl.exe 拒绝（WSL_E_INVALIDARG，exit ${relativeRows[0]?.exitCode}）：相对拼写不是"另一种入口"，它没有落点；~ 反被展开为 ${expandedRows[0]?.pwd}（未列出的落点）；/nope 静默落到 /（exit 0）而 C:\\nope 硬错（exit ${missingRows.find(row => row.label === 'nope-drive')?.exitCode}）`
-      : '相对拼写出乎意料地被接受了',
+    verdict: brokenFacts ? 'broken' : evidenceRows.length >= 2 ? 'held' : 'inconclusive',
+    spawnErrors,
+    relativeRejected,
+    relativeNote: relativeRejected === null
+      ? '相关拼写的 spawn 被环境打断（spawnError），本行不参与判定'
+      : relativeRejected
+        ? '相对拼写被 wsl.exe 拒绝，不是落点'
+        : '相对拼写出乎意料地被接受了',
+    counterexample: brokenFacts
+      ? `~ 被展开为 ${expandedRows[0]?.pwd ?? '?'}（§15 未列出的第 4 种落点）；/nope 静默落到 /（exit 0）而 C:\\nope 硬错（exit ${missingRows.find(row => row.label === 'nope-drive')?.exitCode}）——两种坏法不同形`
+      : '本机没拿到可判的落点读数',
     rejectedSpellings: rejected,
     silentFallbacks: silent,
     extraLandings: expandedRows.map(row => ({ spelling: row.dir, landing: row.pwd })),

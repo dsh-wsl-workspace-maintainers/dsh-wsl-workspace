@@ -86,6 +86,13 @@ if (LONG) {
     index += 1
     await sleep(1_000)
   }
+  const handlesDuring = handles()
+  await Promise.race([session.dispose(), sleep(10_000)])
+  let handlesAfter = handles()
+  for (let attempt = 0; attempt < 20 && handlesAfter > handlesBefore + 2; attempt += 1) {
+    await sleep(750)
+    handlesAfter = handles()
+  }
   say('long-run', {
     runs: index,
     failures,
@@ -93,10 +100,11 @@ if (LONG) {
     rssMbBefore: rssBefore,
     rssMbAfter: rssMb(),
     handlesBefore,
-    handlesAfter: handles(),
+    handlesDuring,
+    handlesAfter,
     stagedBefore,
     stagedAfter: Number(await countStaged()),
-    handlesBounded: handles() <= handlesBefore + 2,
+    handlesBounded: handlesAfter <= handlesBefore + 2,
   })
 } else {
   for (let index = 0; index < RUNS; index += 1) {

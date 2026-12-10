@@ -26,18 +26,22 @@ const git = (...gitArgs) => spawnSync('git', gitArgs, { cwd: ROOT, encoding: 'ut
 
 const results = []
 for (const mutation of MUTATIONS) {
-  if (only !== undefined && !`${mutation.id} ${mutation.file}`.includes(only)) continue
+  if (only !== undefined && !`${mutation.id} ${mutation.file} ${mutation.probe}`.includes(only)) continue
   const label = `${mutation.issue === undefined ? '' : `#${mutation.issue} `}${mutation.id}`
   const path = join(ROOT, mutation.file)
   const dirty = git('status', '--porcelain', '--', mutation.file).stdout.trim()
   if (dirty !== '') {
-    results.push({ label, ok: false, reason: `file is dirty before the plant: ${dirty.split('\n')[0]}` })
+    const invalid = { label, ok: false, reason: `file is dirty before the plant: ${dirty.split('\n')[0]}` }
+    results.push(invalid)
+    if (!json) console.log(`INVALID  ${label} — ${invalid.reason}`)
     continue
   }
   const original = readFileSync(path, 'utf8')
   const occurrences = original.split(mutation.find).length - 1
   if (occurrences !== 1) {
-    results.push({ label, ok: false, reason: `find string occurs ${occurrences} times (must be 1)` })
+    const invalid = { label, ok: false, reason: `find string occurs ${occurrences} times (must be 1)` }
+    results.push(invalid)
+    if (!json) console.log(`INVALID  ${label} — ${invalid.reason}`)
     continue
   }
   let outcome

@@ -482,3 +482,229 @@ L2 原来只问「叠在一起时会不会坏」，这一轮补了三个**恢复
 第三条顺带证明了确定性路径没有串号：两个会话的 nonce 不同，文件不同，各自被自己的 `rm -f` 清掉。
 
 **当前锁的总量**：18 个探针运行、**107 条断言**、全跑 **46.5 秒**、18/18 绿。
+
+---
+
+## 30. 输入域：P1–P11 的每一维都有三行读数（2026-12-10）
+
+§3–§8 是**抽样**：每个口岸挑几个代表。这一节把 P1–P11 改成**输入域**：列出边界，测左侧、边界、右侧；测不出两侧的格写 `none: 理由`。探针是 `probes/domains.mjs`（22 条读数，18 条进锁，2 条 `none`），套内 **44.4 秒**，单独三遍 48.4–51.6 秒。
+
+| 维 | 边界 | 左侧 | 边界 | 右侧 | 状态 |
+|---|---|---|---|---|---|
+| P1 | B1 命令长度 | 32725 B → 接受 | **32726 B → `spawn ENAMETOOLONG`** | 65536 B → 同错 | 【测·更正】 |
+| P1 | B1 stdin | 1 MiB → 完整到达 | 262144 → 完整 | 找不到失败侧 | 【测】`none: 无上限` |
+| P1 | B2 帧长 | 262144 B 命令 / 350204 B 帧 | 1048576 / 1398780 B | 1048577 / 1398780 B | 【测】 |
+| P2 | argv 内容 | 10 形全守恒（含 LF/CR/BOM） | 空串守恒 | NUL → `ERR_INVALID_ARG_VALUE`；128k 单参数 → `ENAMETOOLONG` | 【测】 |
+| P2 | 帧内容 | 9 形全守恒 | — | **BOM 开头 → status 127 `Command '﻿printf' not found`** | 【测·分叉】 |
+| P2 | 帧内 NUL | NUL 不进（JS 字符串可含，协议 base64 带得走） | `printf 'a\0b'` → stdout `ab`，**NUL 丢** | — | 【测】 |
+| P3 | argv 名字 | 9 形全守恒（空格/空串/尾反斜杠/制表/LF/CR/#/尾空格/大小写） | 空串 | NUL 被 Node 拒 | 【测】 |
+| P3 | UNC 名字 | 空格/制表/LF/CR/#/尾空格可读 | 尾反斜杠 → `ENOENT`；大小写不符 → `ENOENT`；空名 → `EISDIR` | NUL → `joinUnc` 先拒 + Node `ERR_INVALID_ARG_VALUE` | 【测】 |
+| P4 | B1 stdin | 无 / 空 | 32768 / 32769 全到达 | 262144 全到达 | 【测·更正】 |
+| P4 | B2 帧 stdin | 无 / 空 | 32768 / **32769 全到达** | 262144 全到达 | 【测·更正】 |
+| P5 | 目录拼写 | `/tmp`→`/tmp`；`C:\Windows`→`/mnt/c/Windows`；UNC→`/tmp`；`/tmp/`→`/tmp` | `/nope`：guard 判不存在，但裸 `wsl.exe` 仍 **exit 0 落到 /** | `C:\nope` → **4294967295**；相对 `.`/`sub` → `plan()` 拒（`WSL_E_INVALIDARG`） | 【测·分叉】 |
+| P6 | 时长档位 | 0 ms → 本探针自建 timer 也杀（54–86 ms）；**execFile 路径的 0 = 不设超时**（§31） | 800 ms → killed（851/866 ms） | 2000 ms → killed（2065/2097 ms） | 【测·分叉】 |
+| P6 | 取消 | 200 ms abort → killed、SIGKILL | 0 live survivor | 残留 0 | 【测】 |
+| P7 | 并发 | 1 路 | 2 路 | 3 路，各自输出、无串帧 | 【测】 |
+| P7 | 两会话 | A 只读 A | B 只读 B | 3 路 exec 与两会话混合，无 crossTalk | 【测】 |
+| P8 | 权限 | 默认 `ruler 1000` | root `root 0` | 不存在用户 → 4294967295、错误在 **stdout 的 UTF-16LE** | 【测】 |
+| P9 | 环境 | 裸传不可见 `<unset><unset><unset>` | `WSLENV=FOO` → `<bar><unset><unset>` | `BAR/p` → `<unset></mnt/c/Temp><unset>` | 【测】 |
+| P10 | 解码 | UTF-8 / CJK 正确 | 无 BOM UTF-16LE / 奇数长度正确 | **UTF-8 `a\0b` → 判成 UTF-16LE，解成 `a` 丢 `b`**；UTF-16LE CJK 无 BOM 乱码 | 【测·分叉】 |
+| P10 | 真输出 | `wsl -l -q` UTF-16LE 无 BOM | `reg.exe` UTF-8 + CRLF | 同一函数两种编码都要解对 | 【测】 |
+| P11 | 产品 `wsl_terminal` | 需要宿主 `terminals` 服务 + node-pty + owner | — | 探针进程没有这些 | 【未测】`none: 缺宿主服务` |
+| P11 | `wrapForTty` 有/无 pty | 无 pty：`not a tty`、LF、无回显 | 有 pty：`/dev/pts/7`、`24 80`、CRLF、回显 | 行编辑**没有发生**：`^H` 原样回显 | 【测·分叉】 |
+
+**这一节推翻的三条旧结论**（都写在 §3/§4 的“契约”列里，现在更正）：
+
+1. **B1 不是“不设上限”**：`shell.ts` 不设，但 Windows `CreateProcess` 设。实测边界在一帧 **32726 字符**（`ENAMETOOLONG`），32725 通过。§3 #1 的“262144 字节全部完整到达”只对**stdin**成立，对**命令 argv** 不成立。
+2. **帧内 stdin 的 32768 上限不存在**：32769 和 262144 都完整到达。32768 是 `bash` 工具自己画的护栏，不是帧协议的上限。
+3. **“超时 0”在两条路径上不是一个意思**：`execFile` 的 `timeout: 0` 被 Node 读成“不设超时”（§31 的 `timeout:0ms` 跑满 1.4 s、`killed:false`）；域探针自己装的 timer 则把 0 当“到期”，54–86 ms 就 SIGKILL。另：1/5/50/100 ms 档在 `execFile` 路径上连 `wsl.exe` 都没启动完，100–200 ms 在负载下翻转，200 ms 起稳定真杀；`elapsed ≈ timeout + 开销` 只在 200 ms 以上近似成立（域探针斜率 0.265、截距 123 ms；等价类探针重负载下见过斜率 0.43）。
+
+**P11 的 `none` 是真缺口，不是“通过”**：产品 pty 路径需要 `ctx.terminals`、`node-pty`、relay 解释器和 owner agent，四样都不在探针进程里。目前只能测 `wrapForTty` 这一层（它证明 pty 只解决“有没有终端”，不解决行编辑），产品 `wsl_terminal` 仍由 §27.1 的真会话覆盖。
+
+## 31. 等价类的前提，逐条反证（2026-12-10）
+
+§15 的 8 条外推里有 4 条是“看起来一样所以只测一个”。`probes/equivalence.mjs` 给每条写出**前提**，再造**能推翻前提的输入**。结论：**4 条前提全部被推翻**，所以没有一条可以原样保留；拆类如下。
+
+| # | 原等价类 | 前提 | 反证输入 | 结论 / 拆成几类 |
+|---|---|---|---|---|
+| 1 | argv 名字字符 1 类 | “一个 argv 元素 = 对端一个元素，任意字符都守恒” | `a\0b`；32750 B 单参数；131072 B | **破**：NUL 在 spawn 前拒（`ERR_INVALID_ARG_VALUE`），单参数在 32725/32726 处分叉（`ENAMETOOLONG`）。拆 3 类：**安全字符**（18 形守恒）/ **NUL**（Node 层拒）/ **超长**（Windows 层拒） |
+| 2 | 超时线性 | “elapsed ≈ timeout + 固定开销；0/小/大超时同形” | timeout=0/1/5/50/100/200/800/2000 | **破**：0 = 不设超时；<200 ms 命令根本没启动；斜率 0.265、截距 123 ms。拆 3 类：**未启动**（<200）/ **正常杀**（200–800）/ **长杀**（>800），且 `killed` 不是“超时”的同义词 |
+| 3 | 编码按 NUL 奇偶 | “NUL 的奇偶/密度足以判定 UTF-16LE” | UTF-8 `a\0b`（1 个 NUL，density 0.333） | **破**：guard `parity >= 0.9 && density >= 0.1` 把它判成 UTF-16LE，解码 `a`，丢 `b`。拆 3 类：**BOM**（先看 BOM）/ **高密度 NUL**（结构性 UTF-16）/ **零散 NUL**（必须按 UTF-8，不能嗅） |
+| 4 | 目录三种落点 | “落点由 wsl.exe 决定，三种拼写只是三种入口” | `--cd .`、`--cd sub`、`~`、`/nope` vs `C:\nope` | **破**：相对拼写没有落点（`WSL_E_INVALIDARG`）；`~` 多出 `/home/ruler` 这个未列出的落点；`/nope` 静默落 `/`（exit 0）而 `C:\nope` 硬错。拆 5 类：**存在-Linux** / **存在-盘符** / **存在-UNC** / **不存在-Linux（静默回落）** / **不存在-盘符（硬错）** + **相对（拒绝）** + **`~`（展开）** |
+
+**前提成立的部分固化成前置**（`probes/preconditions.mjs` 新增）：
+
+- `P-ARGV-LIMIT`：32700 B 的单参数仍能 spawn —— 这是“32725 通过”的基线，运行时变了就先报 exit 2，而不是把边界漂移记成代码红。
+- `P-DECODE-NOBOM`：无 BOM 的 UTF-16LE 必须解成 `Ubuntu` —— 编码探针和 §7 的发行版发现都站在这条上。
+
+**没有“看起来一样所以只测一个”了**：四条要么拆成多类并各自有读数，要么前提本身就是错的（0 ms 不是超时、相对路径没有落点）。§15 的旧表保留为“曾经的外推”，本节的表是它的判决书。
+
+## 32. L3 补完：真客户端、skills、preset 正文、版本
+
+### 32.1 客户端：beforeinput 事件链 + 侧栏/对话框/错误条
+
+`probes/client-surface.mjs` 把**已提交的** `lib/client.js` 挂进 jsdom（真实 React 19.3.1，复用 `tests/client-dom.test.mjs` 的 host-entry 契约），一行一个读数，9 条锁：
+
+| 链路 | 读数 | 结论 |
+|---|---|---|
+| 宽侧栏触发器 | `text: "WWSL工作区"`、`accessible_name: "添加 WSL 工作区…"` | 宽形态有字，不是孤零零的 W（#96 宽半） |
+| 折叠 rail | `text: "W"`、`accessible_name: "添加 WSL 工作区…"` | rail 仍保留 W，但语义由 aria-label 承载；**这与 #96 的历史形态不同**，锁的是“有可访问名”而不是“没有 W” |
+| 打开对话框 | `role: "dialog"`、标题 `添加 WSL 工作区`、按钮 `检查`/`取消`/`创建并打开`、触发器 `aria-hidden/tabindex=-1` | #52/#99 的容器面 |
+| beforeinput | 事件送达 `#dww-path`、`defaultPrevented:false`、**客户端不消费**；native setter + `input` 后值 `/mnt/d/x`，点“检查”宿主收到 `/mnt/d/x` | `web-debug.mjs` 的 beforeinput-only 配方对 Lexical composer 有效，对普通 `<input>` **不等价**；这里如实记录，并用真实 React 受控路径完成冒烟 |
+| 健康态错误条 | `drawn:false`、`text:null`、无 Retry | #99 健康态不画空条 |
+| roster 失败 | `wsl-code` + `Cannot find module 'js-yaml'` + `5/6` + Retry | #52；roster-only 分支**按设计不带 n/m**（没有 generation record），读数分开记，不硬凑 |
+| 空消息 | `preset_answer:""`、`drawn:false` | #99 的另一半 |
+| Linux 引用 | `/mnt/d/x`→`D:\x`；`/etc/hosts`→UNC；已是 UNC 的不变；UNC 工作区内相对化 | #49 |
+
+真机浏览器点击在本环境无法自动化，记为**视觉/交互债**，复现命令与“把 snippet 的 composer 选择器换成本 surface 入口”的改法写在 `client-surface.out.txt` 的同目录报告里。
+
+### 32.2 skills：5 个历史缺陷各有锁，其中一条顺带修了
+
+`probes/skills-surface.mjs` 用注入的假文件系统驱动真 `WslSkillsProvider`，不碰 WSL/UNC，14 条读数：
+
+| 缺陷 | 锁 | 读数 |
+|---|---|---|
+| #10 扫描根 | `scan-root-git-ancestor` | 从 `…/nested/proj` 走到 `/repo` 的 `.git`，`firstWalked=/repo`，列出 `foo` |
+| #25 缓存 | `cache-same-cwd` / `cache-distinct-cwd` | 第二次 list `readdirDelta=0`，两次命中返回不同数组，调用方改不坏缓存 |
+| #12 block scalar | `frontmatter-block-scalars` | `|`、`>`、`|+`、`>-`、CRLF、BOM 7/7 |
+| silent-catalog-truncation | `truncation-depth/visited/skill-roots/signal` | 三种预算都实测到截断；**修复前 `silent:true`、0 条信号**；现在 `discoverSkillRoots` 每次有界走查发一条 `console.warn`，`warningCalls:3`、`silent:false` |
+| linked-project-ignored | `linked-project-resolve/unresolved` | `resolveLinks` 把 `/home/u/repo/proj` 解到真实项目，`linked-skill` 出现；悬空链接不抛、不误报 |
+
+**修的是什么**：`discoverSkillRoots` 原来三个预算（depth/roots/visited）都是静默 `return`，目录被截断和“项目根本没有 skills”在模型看来一模一样。现在每次有界走查结束时发一条具名 `console.warn`（depth/roots/visited 三选多），并在 `truncation-signal` 上锁。这条不是新功能，是把 FOUND 缺陷的“沉默”变成可观测。
+
+### 32.3 preset 正文：declarations 是权威，不再打 dump 探针
+
+`probes/preset-surface.mjs` 先打 `GET /dsh-backroom/declarations`，再用纯函数把合成的四种 persona 形状跑一遍。14 条锁：
+
+- **#22 三个 target 字段**：`prefix`/`text`/`suffix` 都能被追加；`complete: true` 的 minimal persona **按设计跳过**（`completeSkipped:true`，不是漏测）。
+- **#87 占位符**：追加句子里 `{{…}}` = false；宿主的 `{{model}}` 原样保留。
+- **#143 委派行窗口**：`hostLacksSubagentGate` 在 `0.2.1-rc.5`/`0.2.2-alpha.1` 为 true，在 `0.2.2-alpha.2`/`0.2.2-rc.5` 为 false；`transformPresetForWsl` 的 `drop` 开关对应保留/丢弃。
+- **#144 发包宿主的识别**：`archiveCandidates` 从 argv 里认出 `…\app.asar\…`；`hostFamilyVersion` 用这条候选从真安装的 `app.asar` 读出 `0.2.2-rc.5`。
+- **#89 裸导入**：`lib/*.js` 的 bare specifier 全在宿主闭包白名单里，`unknown: []`。
+- **#47 依赖范围**：`js-yaml: ^4.3.2`，`pinnedTo4:true`。
+- **#5 producer**：源里有 `tool-jobs` 才挂 `/x/jobs.js`，没有就不挂。
+- **#105 重名**：四个 `wsl-*` 的 `duplicateEntries` 全 0、`read-image-wsl` 各 1。
+
+**一个真机发现（#144 在 Desktop 上是活的）**：宿主日志本轮仍打
+
+```
+dsh-wsl-workspace: host unidentified host; WSL variants drop their copied delegation row
+```
+
+而 `app.asar` 里的宿主是 **0.2.2-rc.5**（`>= 0.2.2-alpha.2`，应该保留委派行）。`declarations` 也显示四个 `wsl-*` 都丢了 `tool-subagent`（源 `standard` 有 3 行）。根因：Desktop 后端以 **plain node** 形态跑时 `process.execPath` 是 runtime node、没有 `resourcesPath`，旧探针只从这两处找 `app.asar`，于是 fail-closed。**已修**：`archiveCandidates` 现在也扫 `argv`/`execArgv` 里的 `…\app.asar\…`；纯函数 fixture 与真 asar 读取都验证到 `0.2.2-rc.5`。**但运行中的宿主加载的是旧 `lib/`，本轮不重启（重启会中止这轮对话），所以真机日志要等下一次启动才会变。** 这是“已实现、未在真机验证”的一格，不写成通过。
+
+### 32.4 版本断言
+
+`L3-host.mjs` 新增：`describe.version` 必须等于工作树 `package.json` 的 `version`。本轮读数 `0.7.13 == 0.7.13`、`versionMatchesWorktree:true`。它抓的是“真机跑的不是你的分支”这一类——4bb 之前部署 0.7.12 而分支 0.7.13 就是被这条抓住的。
+
+## 33. 过程控制：改动映射、状态累积、29 条客诉闭环
+
+### 33.1 改了它要重跑哪些探针
+
+| src 文件（关键函数） | 要重跑的探针 |
+|---|---|
+| `shell.ts`（`resolve`/`run`/`start`/`checkWorkdir`/`assertLinuxCwdExists`） | `exec-boundary`、`gaps`、`integration`、`domains`、`equivalence`、`state-accumulation`、`L2-*` |
+| `host/wsl-bash-session.ts`（帧、kill、dispose、staged stdin） | `session-frame`、`L2-stdin-cleanup`、`L2-stdin-timeout`、`L2-extended`、`state-accumulation`、`domains` |
+| `host/wsl-bash-protocol.ts`（`encodeFrame`/解码） | `session-frame`、`L2-stdin-cleanup`、`domains`（P2 帧） |
+| `shared/wsl-stdin.ts`（`stdinRefusal`） | `session-frame`、`domains`（P4） |
+| `shared/wsl.ts`（`decodeWslOutput`、发行版列表、execFile 超时） | `discovery-share`、`domains`（P10）、`equivalence`、`gaps` |
+| `shared/paths.ts`（`joinUnc`/`uncToLinux`） | `unc-names`、`chain3-9`、`skills-surface`、`domains`（P3） |
+| `index.ts`（路由、`readBody`、dispatch、materialize） | `chain8-dispatch`、`chain10-materialize`、`preset-surface`、`L3-host` |
+| `host/variants.ts`（persona/委派/world） | `preset-surface`、`chain10-materialize` |
+| `host/host-version.ts`（宿主版本探针） | `preset-surface`、`L3-host` |
+| `host/wsl-skills.ts`（扫描/缓存/frontmatter/预算） | `skills-surface`、`L3-session-tools`（skills 面） |
+| `host/wsl-search.ts` | `chain3-9`、`L3-tools` |
+| `host/wsl-image-tool.ts` | `chain4-5`、`L3-session-tools` |
+| `host/wsl-jobs.ts` | `chain2-jobs`、`L3-tools` |
+| `host/wsl-terminal-tool.ts` | `chain4-5`、`L3-session-tools`、`domains`（P11 none） |
+| `host/wsl-run-code-guard.ts` | `chain3-9` |
+| `src/fs.ts` | `chain7-10`、`L3-session-tools` |
+| `client/AddWslWorkspace.tsx` / `client/index.ts` / `client/references.ts` | `client-surface` |
+| `host/wsl-bash-tty.ts` / `pty-readiness.ts` / `shared/relay-node.ts` | `domains`（P11）、`session-frame`、`L3-tools` |
+
+### 33.2 长跑后的句柄、临时文件、内存
+
+`probes/state-accumulation.mjs`：一条持久会话连跑 **200 条帧**，再连开 **20 个短会话**。
+
+| 读数 | 值 |
+|---|---|
+| 200 帧 | `failures:0`、`mismatches:0`、4.5 s |
+| staged stdin | `stagedBefore:0 → stagedAfter:0` |
+| 句柄 | `handlesBefore:2 → during:5 → after:2`（`handlesBounded:true`） |
+| RSS | `rssMbBefore:57 → rssMbAfter:62`（`rssBounded:true`，阈值 64 MiB） |
+| 20 个短会话 | `failures:0`、`leaked:0`、`handlesBefore:4 → after:4`、`handlesBounded:true` |
+
+10 分钟长跑用 `node probes/state-accumulation.mjs --long`（每秒一帧，600 s）：**587 帧、0 失败、600.5 s、staged stdin 0 → 0、RSS 62 → 64 MiB**。那一版的句柄读数是在会话仍开着时取的（5 个里 3 个是它的 stdio）；现在探针改成先 `dispose()` 再回读，200 帧档已证明回到 +0。长跑**不进 run-all**（套件预算 155 s），读数单独记。
+
+### 33.3 29 条历史缺陷 → 锁
+
+口径是 `docs/issue-matrix-2026-11-29.md` 的 29 行（23 个 issue + 4 个 FOUND + #143/#144 计入）。`直接` = 删实现/改输入会让这条断言红；`间接` = 经过一条链路把结果打红；`无` = 写清为什么抓不到。
+
+| # | 缺陷 | 锁 | 状态 |
+|---|---|---|---|
+| #20 | presets-namespace | `L3-host.presets` + `preset-surface.declarations` | 间接（服务读错 → 变体不生成 → 两处红） |
+| #22 | persona-target-fields | `preset-surface.persona-fields` | 直接 |
+| #35 | execfile-result-shape | `discovery-share.list-distros` | 间接 |
+| #47 | js-yaml-unpinned | `preset-surface.package-deps` | 直接 |
+| #56 | jobs-pull-sources | `chain2-jobs.job-request` | 直接 |
+| #89 | undeclared-bare-import | `preset-surface.bare-imports` | 直接 |
+| #5 | jobs-producer-without-tools | `preset-surface.jobs-producer` | 直接 |
+| #12 | frontmatter-block-scalar | `skills-surface.frontmatter-block-scalars` | 直接 |
+| #87 | persona-placeholder | `preset-surface.persona-placeholder` | 直接 |
+| #10 | skill-scan-root | `skills-surface.scan-root-git-ancestor` | 直接 |
+| #25 | skill-cache-serve | `skills-surface.cache-same-cwd` | 直接 |
+| #49 | reference-translation | `client-surface.reference-linux` | 直接 |
+| #52 | roster-failure-anonymous | `client-surface.error-strip-roster` | 直接 |
+| #54 | image-row-unmounted | `chain4-5.image-io` + `L3-session-tools.image-answer` + `preset-surface` imageRows | 直接 + 真机 |
+| #78 | run-code-guard-shape | `chain3-9.guard-*` | 直接 |
+| #86 | drive-cwd-refused | `chain3-9.guard-allow-drive` / `guard-root` | 直接 |
+| #99 | empty-error-strip | `client-surface.error-strip-healthy` / `error-strip-blank` | 直接 |
+| #36 | wsl-exe-path-fallback | `gaps.path-fallback` + `domains.p10.real` | 间接 |
+| #40 | fallback-interpreter-demotes | 无独立锁 | **无**：需要“probe 说 PTY 可用、但解释器是 Electron”的真实宿主姿态；探针进程构造不出 relay 的 fallback 分支，`L3-tools.bash` 只能证明当前宿主能跑 |
+| #50 | shell-seam-and-tier | `session-frame` + `L3-tools.bash` | 间接（pipe 层 + 真宿主工具层） |
+| #95 | stale-bundle-ships | `L3-host.describe.versionMatchesWorktree` | **部分**：版本一致；不比对 `lib/` 与 `src/` 的内容差异（那是 `verify-lib-sync` 的职责） |
+| #96 | rail-letter-blank | `client-surface.sidebar-wide` / `sidebar-rail` | 直接（宽形态必须有字；rail 有可访问名） |
+| #105 | duplicate-tool-name | `preset-surface.wsl-variant.duplicateEntries` / `imageRows` | 直接 |
+| FOUND | silent-catalog-truncation | `skills-surface.truncation-*` | 直接（已修） |
+| #143 | delegation-row-window | `preset-surface.delegation-window` | 直接 |
+| #144 | fail-closed-gate-detection | `preset-surface.host-identify` / `archive-candidates` | 直接（并抓到真机 unidentified） |
+| FOUND | attachment-host-path-identity | `L3-session-tools.image-answer` + `chain4-5.image-io` | 真机 + 桩 |
+| FOUND | skills-linked-project-ignored | `skills-surface.linked-project-*` | 直接 |
+| FOUND | backslash-name-readdressed | `unc-names.read`（one-backslash ENOENT） | 直接 |
+
+**28/29 有锁，1 条（#40）明确无锁**；#95 是部分（版本面），不冒充全锁。
+
+## 34. 变异测试台：每条新锁都真的咬人
+
+`probes/mutations.mjs` 是表，`probes/mutate.mjs` 是跑法：**删/改实现 → 只跑该探针 → 必须变红 → 原样还原**；`find` 不唯一或文件不干净会报 `INVALID`，不算抓住。
+
+| # | 变异 | 变红的探针 | 结果 |
+|---|---|---|---|
+| #22 | `PERSONA_TARGET_FIELDS` 缩成 `['text']` | `preset-surface` | CAUGHT |
+| #87 | 追加句子里塞回 `{{cwd}}` | `preset-surface` | CAUGHT |
+| #143 | 委派门恒为“丢” | `preset-surface` | CAUGHT |
+| #144 | `archiveCandidates` 不再看 argv | `preset-surface` | CAUGHT |
+| #47 | `js-yaml` 范围改成 `*` | `preset-surface` | CAUGHT |
+| #5 | producer 探测改成 `tool-jobs-none` | `preset-surface` | CAUGHT |
+| #89 | `lib/` 里加 `js-yaml-safe` | `preset-surface` | CAUGHT |
+| #10 | scanRoot 退回 cwd | `skills-surface` | CAUGHT |
+| #25 | 命中缓存不再返回拷贝 | `skills-surface` | CAUGHT |
+| #12 | block scalar 只接受 `>` | `skills-surface` | CAUGHT |
+| FOUND | 删掉截断 `console.warn` | `skills-surface` | CAUGHT |
+| FOUND | 不解析 symlink | `skills-surface` | CAUGHT |
+| #96 | 宽触发器去掉文字 | `client-surface` | CAUGHT |
+| #99 | 空串也画错误条 | `client-surface` | CAUGHT |
+| #52 | 丢掉宿主原话 | `client-surface` | CAUGHT |
+| #52 | 丢掉 5/6 计数 | `client-surface` | CAUGHT |
+| #49 | 引用不翻译 | `client-surface` | CAUGHT |
+| #36 | `decodeWslOutput` 恒 UTF-8 | `equivalence` | CAUGHT |
+
+**18/18 CAUGHT**，每次还原后 `git diff` 为空。变异台默认不进 `run-all`（它要改源码，不能和全跑并发），单独 `node probes/mutate.mjs`。
+
+## 35. 剩余风险
+
+1. **#40 无锁**（理由见 §33.3）；**#95 只锁版本**，不锁 `lib/` 与 `src/` 内容。
+2. **P11 产品 pty** 仍未在探针里构造：`none: 缺宿主 terminals/node-pty/owner`；只有 `wrapForTty` 层与 §27.1 真会话。
+3. **真机客户端点击**：jsdom 覆盖了渲染与事件链，真浏览器点击是视觉/交互债，复现命令在 `probes/client-surface.out.txt` 同目录。
+4. **#144 的修复未在运行中的宿主验证**：源码与纯函数已绿，真机日志仍是 `unidentified host`，下一次启动才生效。
+5. **契约漂移**：`run-all` 仍会在 WSL/内核变了时打 exit 2，旧读数要重读；本轮新增的日期/版本读数都带“测于”。

@@ -62,6 +62,8 @@ const REQUIRES = {
   'L2-extended.mjs': 'P-WSL-UP',
   'state-accumulation.mjs': 'P-WSL-UP',
   'preset-surface.mjs': 'P-HOST-UP',
+  'domains.mjs': 'P-WSL-UP',
+  'equivalence.mjs': 'P-WSL-UP',
 }
 
 /** How one expectation reads an actual value. */

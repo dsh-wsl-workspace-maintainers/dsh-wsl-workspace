@@ -129,6 +129,34 @@ if (existsSync(realArchive)) {
   say('host-identify', { none: `no packaged Desktop at ${realArchive}` })
 }
 
+// #47: the range, not "some js-yaml", is the install-time contract.
+const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+say('package-deps', {
+  jsYaml: manifest.dependencies?.['js-yaml'] ?? null,
+  pinnedTo4: /^\^4\./.test(manifest.dependencies?.['js-yaml'] ?? ''),
+})
+
+// #5: the producer row follows the source's own job tools, not a guess from the world group.
+const jobsSource = `- id: persona
+  name: '@deepseek-ai/dsh-persona'
+  config:
+    prefix: 'p'
+- id: tool-jobs
+  name: '@deepseek-ai/dsh-tool-jobs'
+`
+const noJobsSource = `- id: persona
+  name: '@deepseek-ai/dsh-persona'
+  config:
+    prefix: 'p'
+`
+const persistent = { relayPath: '/x/relay.js', nodePath: '/x/node', sandboxPath: '/x/sandbox.js', bashPath: '/x/bash.js', terminalTool: '/x/terminal.js', mode: 'session' }
+const jobsKept = transformPresetForWsl(jobsSource, '/x/shell.js', '/x/fs.js', persistent, undefined, '/x/jobs.js')
+const jobsDropped = transformPresetForWsl(noJobsSource, '/x/shell.js', '/x/fs.js', persistent, undefined, '/x/jobs.js')
+say('jobs-producer', {
+  withJobs: jobsKept.includes('/x/jobs.js'),
+  withoutJobs: jobsDropped.includes('/x/jobs.js'),
+})
+
 // #89: the mounted files may only import what the host closure or this package declares.
 const allowedBare = new Set([
   '@deepseek-ai/dsh-client-ui-primitives',
