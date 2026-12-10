@@ -728,11 +728,11 @@ dsh-wsl-workspace: host unidentified host; WSL variants drop their copied delega
 
 | 指标 | 本轮之前 | 现在 |
 |---|---|---|
-| 探针运行 | 19 | **28** |
-| 断言 | 114 | **213** |
-| 全跑 | ~50 s | **157 s**（28/28 绿） |
+| 探针运行 | 19 | **30** |
+| 断言 | 114 | **221** |
+| 全跑 | ~50 s | **170 s**（30/30 绿） |
 | 前置 `P-` | 4 | **6**（+`P-ARGV-LIMIT`、`P-DECODE-NOBOM`） |
-| 变异测试 | 3 条手测 | **22 条自动**（`node probes/mutate.mjs`，22/22 CAUGHT） |
+| 变异测试 | 3 条手测 | **22 条自动**（`node probes/mutate.mjs`，135 s，22/22 CAUGHT） |
 | CI | — | `npm run test:probes:pure`（9 个无需 WSL/宿主的探针） |
 | `none` 格 | 2 | **2**（B1 stdin 没有失败侧；P11 产品 pty 缺宿主服务） |
 
@@ -813,7 +813,7 @@ density = 1 / 3        = 0.333   ≥ 0.1
 npm run test:probes:pure      # node probes/run-all.mjs --pure
 ```
 
-`--pure` 只跑 `REQUIRES` 为空的探针（9 个：chain2、chain4-5、chain8、chain10×2、install、relay、skills、client），跳过前置与 `contract.json`（CI runner 没有 `wsl.exe`，拿它比契约只会制造假红）。WSL/宿主探针仍留在有那台机器的环境里跑，不进 GitHub runner。
+`--pure` 只跑在裸 `npm ci` 上能解析的探针（4 个：install、relay、skills、client）。chain2/4/5/8/10 虽然逻辑是桩驱动，但 import 了 `@deepseek-ai/cordis`，CI 的 profile 不装这个宿主包，所以留在有宿主闭包的机器上，跳过前置与 `contract.json`（CI runner 没有 `wsl.exe`，拿它比契约只会制造假红）。WSL/宿主探针仍留在有那台机器的环境里跑，不进 GitHub runner。
 
 ## 39. 会诊摘要：把“不可穷举”降成“可审计”（外部模型建议，2026-12-07）
 
@@ -843,3 +843,31 @@ npm run test:probes:pure      # node probes/run-all.mjs --pure
 **自欺陷阱**：把“每维测过”当“交互覆盖”；把随机次数当覆盖率；把 pairwise 当时序充分条件；断言精确时间点；把“等价类被推翻”当成“不能抽象”；用平均成功率掩盖高严重度；只看最终状态不看中间事件；把“不适用”偷偷算进覆盖率；只测正常调度；把 10 分钟长跑当状态空间证明。
 
 **据此的下一步（尚未做，按预算排序）**：① 冻结一页行为契约；② 把 P1–P11 落成语义类表（每维 5–10 类，带风险标签）；③ 补 6 组高风险 3-way（timeout×cancel×reuse、stdin×编码×分块、并发×权限×清理、pty×stdin×取消、路径×环境×子进程启动）；④ 给竞态定重复次数、给资源定上界与观察窗口；⑤ 最小风险台账只留五项字段。
+
+## 40. 把会诊建议落成代码（2026-12-10）
+
+上一节的五项已按“最小、只做必要”落地：
+
+| 会诊建议 | 落地 |
+|---|---|
+| 一页行为契约 | 新 [behavior-contract.zh.md](behavior-contract.zh.md)：终止分类互斥、先后、复用；资源预算；B1–B8 一致性；P1–P11 语义类（5–10 类/维）；“不适用”清单；五项风险台账 |
+| 高风险 3-way | 新 `probes/three-way.mjs`，7 条读数（见下） |
+| 竞态重复次数 | 新 `probes/races.mjs`：100 次 timeout×cancel，`relabelled:0`、`neither:0`、两类都出现过（本次 42 超时 / 58 取消） |
+| 资源上界与窗口 | 契约 §2 写死：前台子进程 0（2 s）、staged stdin 增量 0、句柄基线 +2（15 s）、RSS ≤+64 MiB |
+| 最小台账 | 契约 §5 只留五项，每项带“替代证据/触发重评” |
+
+**3-way 读数**（一次全跑 8.4 s）：
+
+| 组合 | 读数 |
+|---|---|
+| timeout × cancel × reuse | `timedOut:true, aborted:false, both:false`，随后 `after-3way`、exit 0 |
+| stdin × 编码 × 分块 | 11 B（`开头\0中\n`），在 `中` 的第 1 个字节处切开两次写；`bytes:"11"`、NUL 在、`complete:true` |
+| 并发 × 权限 × 清理 | root `0/secret`，默认用户 `1/Permission denied`，staged stdin `0→0` |
+| pty × stdin × cancel | `cancelled:true`，`script` 残留 `0` |
+| dispose × detached child | `setsid bash -c 'sleep 20 # token' &` 后 dispose，残留 `0` |
+| 路径 × 环境 × 子进程查找 | `bar|/tmp`，`FOO` 可见、cwd 正确、空 PATH 下 `command -v bash` 为空 |
+| 编码 × 输出分块 | 一个“中”字跨两次 stdout 写，最终 `stdout:"中好"` |
+
+**这一轮的一个“未采纳”**：曾给 `dispose()` 加 `await this.reapDetached()`，想清掉 pty 的 `script` 残留。变异测试删掉这行后，锁**仍然绿**——说明在这个路径上 `kill()` 已经带走了 `script`；`WSLENV` 里没有 `DSH_WSL_SESSION` 时的残留是探针没按生产 env 桥接造成的假象。**改动已回滚**，只保留 3-way 读数；不把“没被变异咬住”的代码留在产品里。
+
+**CI 收窄**：`test:probes:pure` 从 9 个收窄到 **4 个**（install/relay/skills/client）。chain2/4/5/8/10 虽然逻辑是桩驱动，但 import 了 `@deepseek-ai/cordis`，裸 `npm ci` 的 CI profile 不装这个宿主包；把它们放进 CI 会在 runner 上以模块解析失败告红，属于假红。4 个纯探针本地 **4/4 绿、约 4 s**。

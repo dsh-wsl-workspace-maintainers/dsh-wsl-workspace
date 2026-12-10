@@ -25,6 +25,13 @@ const fromFiles = args.includes('--from-files')
 const pure = args.includes('--pure')
 const json = args.includes('--json')
 
+/**
+ * The CI subset: probes that resolve on a bare `npm ci` checkout (no WSL, no host, no host packages).
+ * The chains import `@deepseek-ai/cordis`, which is a peer the CI profile does not install, so they
+ * stay on the machine that has the host closure even though their own logic is hostless.
+ */
+const PURE_PROBES = new Set(['install-surface.mjs', 'relay-surface.mjs', 'skills-surface.mjs', 'client-surface.mjs'])
+
 /** Probes the runner drives; a probe may be listed twice with different arguments. */
 const RUNS = [
   ...Object.keys(CHECKS).filter(name => CHECKS[name].length > 0 && !name.includes(' ')).map(file => ({ file, args: [] })),
@@ -68,6 +75,7 @@ const REQUIRES = {
   'equivalence.mjs': 'P-WSL-UP',
   'pairwise.mjs': 'P-WSL-UP',
   'three-way.mjs': 'P-WSL-UP',
+  'races.mjs': 'P-WSL-UP',
 }
 
 /** How one expectation reads an actual value. */
@@ -148,9 +156,10 @@ for (const run of RUNS) {
   const label0 = `${run.file} ${run.args.join(' ')}`
   const checks = CHECKS[label0] ?? CHECKS[run.file] ?? []
   const requirement = REQUIRES[label0] ?? REQUIRES[run.file] ?? null
-  // `--pure` is the CI subset: a probe that needs WSL or a running host is not attempted at all,
-  // so the runner neither waits for a machine nor reports an environment failure as a code failure.
-  if (pure && requirement !== null) continue
+  // `--pure` is the CI subset: a probe that needs WSL, a running host, or a host package is not
+  // attempted at all, so the runner neither waits for a machine nor reports an environment failure
+  // as a code failure.
+  if (pure && !PURE_PROBES.has(run.file)) continue
   if (requirement !== null && preconditions[requirement] === false) {
     results.push({ label: label0, ok: true, skipped: true, reason: `skipped — ${requirement} not met` })
     continue
