@@ -1,0 +1,5 @@
+{"id":"directory-mode-stub","registerType":"undefined","home":"D:\\Temp\\dsh-chain10-home-gEh15e"}
+dsh-wsl-workspace: persistent shell: session probe skipped, no subprocess service to probe with; mounted unverified
+dsh-wsl-workspace: host 0.2.2-rc.5; WSL variants keep their copied delegation row (upstream gate present, see #144)
+dsh-wsl-workspace: WSL preset variants: 1/1 registered
+{"id":"directory-mode","registered":0,"registeredId":null,"registeredPlugins":null,"written":["wsl-standard"],"writtenHasComposition":true,"writtenCompositionHead":["- id: tool-fs-image","# ── WSL execution world (dsh-wsl-workspace variant) ─────────────────────","# The shell and fs services are provided entry-locally (the isolate","# realm); host services (tools registry, shell-env, jobs) fall through."],"status":{"state":"ok","produced":1,"sources":1,"failed":0}}

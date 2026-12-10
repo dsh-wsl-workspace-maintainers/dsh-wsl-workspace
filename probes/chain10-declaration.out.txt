@@ -1,0 +1,6 @@
+{"id":"declaration-mode-stub","registerType":"function","home":"D:\\Temp\\dsh-chain10-home-jBXXSC"}
+dsh-wsl-workspace: persistent shell: session probe skipped, no subprocess service to probe with; mounted unverified
+dsh-wsl-workspace: host 0.2.2-rc.5; WSL variants keep their copied delegation row (upstream gate present, see #144)
+REGISTER-CALLED wsl-standard 2
+dsh-wsl-workspace: WSL preset variants: 1/1 registered
+{"id":"declaration-mode","registered":1,"registeredId":"wsl-standard","registeredPlugins":2,"written":[],"writtenHasComposition":false,"writtenCompositionHead":null,"status":{"state":"ok","produced":1,"sources":1,"failed":0}}
