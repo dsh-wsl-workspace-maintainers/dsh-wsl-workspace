@@ -1,10 +1,11 @@
 {
   "note": "derived by `node scripts/check-host-contract.mjs --update`; the contract this plugin stands on, as the pinned host carried it. Do not hand-edit.",
-  "host": "dsh@0.2.2-rc.1",
+  "host": "dsh@0.2.2-rc.5",
   "contract": {
-    "host": "dsh@0.2.2-rc.1",
+    "host": "dsh@0.2.2-rc.5",
     "services": [
       "agentPresets",
+      "agents",
       "attachments",
       "connection",
       "fs",
