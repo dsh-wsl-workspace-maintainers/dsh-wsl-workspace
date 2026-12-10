@@ -48,6 +48,15 @@ export const MUTATIONS = [
     note: 'the argv candidate disappears, so the packaged host reads as unidentified',
   },
   {
+    id: 'dispose-skips-detached-reap',
+    issue: 50,
+    file: 'src/host/wsl-bash-session.ts',
+    find: '    await this.reapDetached()\n    this.closeSpills()',
+    replace: '    this.closeSpills()',
+    probe: 'three-way',
+    note: 'dispose no longer stops a pty wrapper that outlived the shell',
+  },
+  {
     id: 'install-patch-row-renamed',
     issue: 20,
     file: 'cordis.patch.yml',

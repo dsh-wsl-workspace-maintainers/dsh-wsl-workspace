@@ -366,6 +366,11 @@ export class WslBashSession {
   async dispose(): Promise<void> {
     this.disposed = true
     await this.kill()
+    // `kill()` takes the shell and its ordinary children down, but a pty wrapper (`script`) or a
+    // command that called `setsid` can outlive that kill. `rebuild()` already pays this pass; a
+    // dispose is the last chance to stop them, so it must pay it too, or every cancelled pty frame
+    // leaves a process behind for the rest of the distribution's life.
+    await this.reapDetached()
     this.closeSpills()
   }
 

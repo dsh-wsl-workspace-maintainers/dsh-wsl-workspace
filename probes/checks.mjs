@@ -232,6 +232,19 @@ export const CHECKS = {
     { id: 'p11.tty-wrap', expect: { dim: 'P11', left: { pty: false, tty: 'not a tty' }, at: { pty: true, tty: { match: '^/dev/pts/' }, crlf: true, echo: true }, right: { lineEditing: { eraseApplied: false } } } },
   ],
 
+  'three-way.mjs': [
+    { id: 'timeout-cancel-reuse', expect: { timedOut: true, aborted: false, both: false, after: 'after-3way', afterCode: 0 } },
+    { id: 'stdin-encoding-chunk', expect: { code: 0, bytes: '11', expectedBytes: 11, nulPresent: true, complete: true } },
+    { id: 'concurrency-permission-cleanup', expect: { rootCode: 0, rootOut: 'secret', userCode: 1, userDenied: true, noNewStaged: true } },
+    { id: 'pty-stdin-cancel', expect: { cancelled: true, survivors: '0', cleaned: true } },
+    { id: 'path-env-child', expect: { code: 0, envVisible: true, cwd: true, lookupEmpty: true } },
+    { id: 'encoding-output-chunk', expect: { stdout: '中好', matches: true, status: 0 } },
+  ],
+
+  'races.mjs': [
+    { id: 'timeout-cancel-race', expect: { trials: 100, relabelled: 0, neither: 0, wrongReason: 0, ok: true } },
+  ],
+
   'install-surface.mjs': [
     { id: 'packed-files', expect: { ok: true, missing: [], absentOnDisk: [] } },
     { id: 'bundle-mount', expect: { ok: true, rows: ['wsl-workspace'] } },
