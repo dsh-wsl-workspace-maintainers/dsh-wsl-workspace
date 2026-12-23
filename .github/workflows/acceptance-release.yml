@@ -63,7 +63,6 @@ jobs:
     env:
       DSH_DRILL_DISTRO: Ubuntu-24.04
       DSH_EXPECT_WSL_VERSION: 2
-      DSH_HOST_CACHE_ROOT: ${{ runner.temp }}/dsh-host-cache
     defaults:
       run:
         shell: pwsh
@@ -88,7 +87,7 @@ jobs:
           Push-Location $env:RUNNER_TEMP; pnpm --version; Pop-Location
       - uses: actions/cache@v4
         with:
-          path: ${{ runner.temp }}/dsh-host-cache/pnpm-store
+          path: ~/.dsh-acceptance-host-cache/pnpm-store
           key: acceptance-pnpm-store-${{ runner.os }}-${{ hashFiles('ci/pinned-deps.json') }}
           restore-keys: acceptance-pnpm-store-${{ runner.os }}-
       - name: provision WSL2 Ubuntu-24.04
@@ -122,7 +121,6 @@ jobs:
     env:
       DSH_DRILL_DISTRO: Ubuntu-24.04
       DSH_EXPECT_WSL_VERSION: 2
-      DSH_HOST_CACHE_ROOT: ${{ runner.temp }}/dsh-host-cache
     defaults:
       run:
         shell: pwsh
@@ -147,7 +145,7 @@ jobs:
           Push-Location $env:RUNNER_TEMP; pnpm --version; Pop-Location
       - uses: actions/cache@v4
         with:
-          path: ${{ runner.temp }}/dsh-host-cache/pnpm-store
+          path: ~/.dsh-acceptance-host-cache/pnpm-store
           key: acceptance-pnpm-store-${{ runner.os }}-${{ hashFiles('ci/pinned-deps.json') }}
           restore-keys: acceptance-pnpm-store-${{ runner.os }}-
       - name: provision WSL2 Ubuntu-24.04

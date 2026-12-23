@@ -116,6 +116,17 @@ test('every check script is either on CI or declared as a maintainer act', () =>
   assert.deepEqual(stale, [], `MAINTAINER_ONLY declares scripts the manifest no longer offers: ${stale.join(', ')}`)
 })
 
+test('job-level env never uses the step-only runner context', () => {
+  // GitHub rejects this at zero jobs (measured on run 51365843137); js-yaml alone accepts it.
+  const offenders = []
+  for (const { name, doc } of workflows()) {
+    for (const [job, spec] of Object.entries(doc.jobs ?? {})) {
+      if (JSON.stringify(spec.env ?? {}).includes('runner.')) offenders.push(`${name}#${job}`)
+    }
+  }
+  assert.deepEqual(offenders, [], `jobs.*.env references runner.* (unrecognized named-value on GitHub):\n${offenders.join(', ')}`)
+})
+
 test('the workflow that publishes the package still gates on the two readings', () => {
   const release = workflows().find(entry => entry.name === 'release.yml')
   assert.ok(release !== undefined, 'release.yml disappeared — the readings gate has no home then')

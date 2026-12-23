@@ -34,7 +34,7 @@ function Install-AcceptancePnpmWrapper([string]$BinDir) {
 
 function Get-AcceptanceNpmHost([string]$Root) {
   $pin = (Get-Content (Join-Path $Root 'ci\pinned-deps.json') -Raw | ConvertFrom-Json).deps.'@deepseek-ai/dsh'
-  $cacheBase = $env:DSH_HOST_CACHE_ROOT ?? (Join-Path $script:ScratchRoot 'dsh-acceptance-host-cache')
+  $cacheBase = $env:DSH_HOST_CACHE_ROOT ?? (Join-Path ($env:HOME ?? $script:ScratchRoot) '.dsh-acceptance-host-cache')
   $runtimeRoot = Join-Path $cacheBase "dsh-$pin"
   $cli = Join-Path $runtimeRoot 'node_modules\@deepseek-ai\dsh\lib\bin.js'
   $manifest = Join-Path $runtimeRoot 'node_modules\@deepseek-ai\dsh\package.json'
