@@ -63,6 +63,11 @@ try {
   config:
     provider: l3stub
     model: l3-stub
+- id: ui-settings-account
+  name: '@deepseek-ai/dsh-client-ui-settings-account'
+  config:
+    version: 1
+    step: done
 "@ | Set-Content -Path "$armHome\profiles\web\cordis.patch.yml" -Encoding utf8
 
   $hostRun = Start-AcceptanceWebHost $nodeExe $cliPath $armHome $appdata $port ([bool]$PackagedRuntime) $false 'stub-key'

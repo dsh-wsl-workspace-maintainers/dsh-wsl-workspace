@@ -69,10 +69,14 @@ await runProbe('P17-PTY-RELAY', async () => {
 
   try {
     await until(() => chunks.join('').includes(']133;D;') && text().includes('dsh> '), 20_000, 'readiness OSC + controlled prompt')
-    await send(`export PTY_STATE='${stateToken}'; tty > '${linuxDir}/tty'; pwd -P > '${linuxDir}/pwd'`, 'ONE', token)
+    await send(`export PTY_STATE='${stateToken}'; tty > '${linuxDir}/tty'; if [ -t 0 ]; then echo yes > '${linuxDir}/isatty'; else echo no > '${linuxDir}/isatty'; fi; pwd -P > '${linuxDir}/pwd'`, 'ONE', token)
     const ttyText = (await readBytes(`${linuxDir}/tty`)).toString('utf8').trim()
     const pwdText = (await readBytes(`${linuxDir}/pwd`)).toString('utf8').trim()
-    expect(/^\/dev\/pts\/\d+$/.test(ttyText), { ttyText }, 'PTY child is not attached to a /dev/pts terminal')
+    const isatty = (await readBytes(`${linuxDir}/isatty`)).toString('utf8').trim()
+    // WSL2 names PTYs /dev/pts/N; WSL1 under ConPTY can report /dev/ttyN. Both are terminal
+    // devices; pipes report "not a tty" and fail [ -t 0 ] regardless of naming convention.
+    expect(isatty === 'yes' && /^\/dev\/(?:pts\/\d+|tty\d+)$/.test(ttyText),
+      { ttyText, isatty, tail: text().slice(-500) }, 'PTY child stdin is not a real terminal device')
     expect(pwdText === linuxDir, { pwdText, linuxDir }, 'relay lost the session workspace cwd')
 
     // Prompt built with octal escapes so "Secret:" is absent from the echoed command line.

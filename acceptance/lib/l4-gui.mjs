@@ -91,23 +91,38 @@ export async function connectCdp(cdp, url) {
 
 export async function dismissDialogs(gui) {
   await sleep(1500) // first-run dialogs mount after the initial React render
-  for (let i = 0; i < 10; i += 1) {
-    // The W sidebar entry also has role=dialog; only dismiss real modal notices.
+  for (let i = 0; i < 14; i += 1) {
+    // OnboardingModal (Preview Notice / API-key welcome) does not always expose role=dialog,
+    // and its Continue click persists welcomeNoticeVersion asynchronously. Handle it explicitly
+    // with real CDP mouse clicks, plus role=dialog/alertdialog fallbacks.
     const target = await gui.evaluate(`(() => {
-      const ds = [...document.querySelectorAll('[role=dialog]')]
-        .filter(d => !/^工作区\\s*W$/.test((d.innerText||'').trim()));
-      if (!ds.length) return null;
-      const d = ds[0];
-      const bs = [...d.querySelectorAll('button,[role=button]')].filter(b => !b.disabled);
-      const byLabel = bs.find(b => /continue|close|got it|continue|继续|关闭|明白|同意|开始|知道了|跳过/i.test((b.innerText||'') + ' ' + (b.getAttribute('aria-label')||'')));
-      const pick = byLabel || bs[bs.length - 1];
+      document.querySelectorAll('[data-d8-dismiss]').forEach(el => el.removeAttribute('data-d8-dismiss'));
+      const visible = b => { const r = b.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !b.disabled };
+      const labelOf = b => ((b.innerText || '') + ' ' + (b.getAttribute('aria-label') || '')).trim();
+      const text = document.body?.innerText || '';
+      let pick = null;
+      if (/Preview Notice|预览版说明/.test(text)) {
+        pick = [...document.querySelectorAll('button')].find(b => visible(b) && /^(continue|继续)$/i.test((b.innerText || '').trim()));
+      } else if (/Add an API key to get started|添加一个 API Key 开始使用/.test(text)) {
+        pick = [...document.querySelectorAll('button')].find(b => visible(b) && /later|稍后/i.test(labelOf(b)));
+      }
+      if (!pick) {
+        const ds = [...document.querySelectorAll('[role=dialog],[role=alertdialog]')]
+          .filter(d => !/^工作区\\s*W$/.test((d.innerText || '').trim()));
+        for (const d of ds) {
+          const bs = [...d.querySelectorAll('button,[role=button]')].filter(visible);
+          pick = bs.find(b => /continue|close|got it|继续|关闭|明白|同意|开始|知道了|跳过|later|稍后/i.test(labelOf(b))) || bs[bs.length - 1];
+          if (pick) break;
+        }
+      }
       if (!pick) return null;
       pick.setAttribute('data-d8-dismiss', '1');
-      return d.innerText.slice(0, 60);
+      return (pick.innerText || pick.getAttribute('aria-label') || 'button').slice(0, 60);
     })()`)
     if (!target) return
     await gui.clickSelector('[data-d8-dismiss="1"]')
-    await sleep(500)
+    // Give the acknowledgement settings write time to complete and re-render.
+    await sleep(1000)
   }
 }
 

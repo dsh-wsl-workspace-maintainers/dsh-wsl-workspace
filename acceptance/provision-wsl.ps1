@@ -14,8 +14,15 @@ function Get-DistroWslVersion {
 
 $before = Get-DistroWslVersion
 if ($before -ne $WslVersion) {
-  wsl.exe --set-version $Distro "$WslVersion" 2>&1 | Out-Null
-  if ($LASTEXITCODE -ne 0) { throw "wsl --set-version $Distro $WslVersion failed with exit $LASTEXITCODE" }
+  # No pipe/redirect on wsl.exe: background WSL helpers can inherit stdout and hold EOF
+  # forever. Start-Process -WaitForExit with no redirection waits only the child handle.
+  $proc = Start-Process -FilePath wsl.exe -ArgumentList @('--set-version', $Distro, "$WslVersion") -PassThru
+  if (-not $proc.WaitForExit(180000)) {
+    & taskkill.exe /PID $proc.Id /T /F 2>$null | Out-Null
+    throw "wsl --set-version $Distro $WslVersion exceeded 180s"
+  }
+  $proc.Refresh()
+  if ($proc.ExitCode -ne 0) { throw "wsl --set-version $Distro $WslVersion failed with exit $($proc.ExitCode)" }
 }
 wsl.exe --set-default $Distro | Out-Null
 $after = Get-DistroWslVersion
