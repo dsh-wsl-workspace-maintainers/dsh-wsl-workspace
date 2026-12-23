@@ -29,7 +29,16 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  release-acceptance:
+    name: blocking cross-system and browser preflight
+    uses: ./.github/workflows/acceptance-release.yml
+    with:
+      ref: ${{ github.event.inputs.tag || github.ref }}
+    permissions:
+      contents: read
+
   publish:
+    needs: release-acceptance
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

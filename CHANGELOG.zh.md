@@ -4,6 +4,12 @@
 
 > **这是一份只追加的历史，不是一组链接。** 较早条目点到的仓库内文件（`src/…`、`tests/…`、`docs/…`）与维护者本机上的读数文件，都是"当时量到了什么"的记录；它们以及本包之外的任何路径都**不随包发布**。本包发布的是 `lib/`、两份 README、`TESTING.md`、两份 CHANGELOG 与 `docs/driving.*`。
 
+## 0.7.15 — 2026-12-23
+
+- **修复：含 NUL 字节的奇数长度 UTF-8 输出不再被误当成 UTF-16LE。** `decodeWslOutput` 在做奇偶/密度判定前先排除奇数字节长度。像 `61 00 62`（`a\0b`，共 3 字节）这样的输入以前会解码成 `"a"`、悄悄丢掉尾字节，现在完整保留每一个字节。
+- **修复：宿主没有 `webServer` 服务时插件加载不再崩溃。** `apply` 在注册对话框路由前检查可选的 `webServer` 服务；没有路由服务的宿主现在会收到点名 `webServer` 与对话框路由的告警，只跳过这一条路由，前面已完成的 `shellEnv` 等注册保持有效。
+- **跨系统验收与发布门禁。** 新增 `acceptance/`：验收只读独立旁路事实（另起 `wsl.exe` 做参考执行、`sha256sum`、`/proc` 进程 token 扫描、磁盘登记文件与全新页面重查），包含隔离运行的 L0 产物同一性门禁、L2 边界探针（含真实 ConPTY relay 与 `read -s` 不回显证明）、L3 宿主集成、L4 浏览器 E2E S1–S7（含搜索全链路与 `wsl_terminal` 交互终端），以及 8 个故障注入 drill。它们已接入 `checks`、新的 `acceptance-nightly` WSL1/WSL2 矩阵，以及 `release.yml` 中阻断发布的 `acceptance-release-preflight`。版本号升至 0.7.15，`lib/` 已重建。
+
 ## 0.7.14 — 2026-12-10
 
 - **可选：工具要执行的程序改在发行版内运行（`DSH_WSL_SUBPROCESS=1`）。** 世界替换了 `fs`、`sandbox`、`shell` 与 `terminals`，却没有替换 `subprocess`，于是任何要执行可执行文件的工具——worktree 运行时、`run_code`、以及别的——都在 Windows 侧对着一份 Linux 工作区起进程。失败是实测的，不是推断的：Windows 的 git 建出的 worktree，`.git` 里写 `gitdir: //wsl.localhost/…`，发行版自己的 git 随后回 `fatal: not a git repository`，而 `git worktree list` 把那个 worktree 标成 `prunable`（[#146](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/issues/146)）。现在世界自带 `subprocess` 运行时——`wsl.exe -d <发行版> --cd <Linux cwd> -- <argv…>`——可执行文件、它读的路径与它写的路径因此属于同一个 realm。终端分配**故意**委托回宿主运行时：本世界的 PTY 门是宿主注册表驱动 Windows 侧的 relay，另起 Linux 侧分配器会让同一个 pty 有两个主人。这一档在宿主按 [#153](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/issues/153) 把 worktree 运行时改到 `agent.ctx` 之前保持可选；不带这个环境变量时，生成的世界与原来逐字一致。

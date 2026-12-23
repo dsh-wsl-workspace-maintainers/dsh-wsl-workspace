@@ -1,0 +1,178 @@
+/** Minimal CDP driver for the shipped web client (no Playwright dependency). */
+export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+export async function connectCdp(cdp, url) {
+  const targets = await fetch(`${cdp}/json/list`).then(r => r.json())
+  const origin = new URL(url).origin
+  const page = targets.find(t => t.type === 'page' && t.url.startsWith(origin))
+    ?? targets.find(t => t.type === 'page' && !t.url.startsWith('edge://'))
+  if (!page) throw new Error(`no CDP page at ${cdp}`)
+  const socket = new WebSocket(page.webSocketDebuggerUrl)
+  await new Promise((resolve, reject) => {
+    socket.addEventListener('open', resolve, { once: true })
+    socket.addEventListener('error', reject, { once: true })
+  })
+  let seq = 0
+  const pending = new Map()
+  socket.addEventListener('message', event => {
+    const msg = JSON.parse(event.data)
+    const waiter = pending.get(msg.id)
+    if (!waiter) return
+    pending.delete(msg.id)
+    msg.error ? waiter.reject(new Error(JSON.stringify(msg.error))) : waiter.resolve(msg.result)
+  })
+  const send = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = ++seq
+    pending.set(id, { resolve, reject })
+    socket.send(JSON.stringify({ id, method, params }))
+  })
+  const evaluate = async expression => {
+    const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
+    if (r.exceptionDetails) throw new Error(r.exceptionDetails.text ?? 'evaluate failed')
+    return r.result?.value
+  }
+  await send('Page.enable')
+  await send('Runtime.enable')
+  await send('Page.navigate', { url })
+  return {
+    evaluate,
+    async insertText(text) {
+      await evaluate(`(() => {
+        const ed = document.querySelector('[contenteditable][data-lexical-editor]')
+          || [...document.querySelectorAll('[contenteditable][role=textbox]')][0];
+        if (!ed) return false;
+        ed.focus();
+        const range = document.createRange(); range.selectNodeContents(ed); range.collapse(false);
+        const sel = getSelection(); sel.removeAllRanges(); sel.addRange(range);
+        return true;
+      })()`)
+      await send('Input.insertText', { text })
+    },
+    async clickSelector(selector) {
+      const rect = await evaluate(`(() => {
+        const e = document.querySelector(${JSON.stringify(selector)});
+        if (!e) return null;
+        const r = e.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height };
+      })()`)
+      if (!rect || rect.w <= 0 || rect.h <= 0) return false
+      await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: rect.x, y: rect.y, button: 'left', clickCount: 1 })
+      await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: rect.x, y: rect.y, button: 'left', clickCount: 1 })
+      return true
+    },
+    async doubleClickSelector(selector) {
+      const rect = await evaluate(`(() => {
+        const e = document.querySelector(${JSON.stringify(selector)});
+        if (!e) return null;
+        const r = e.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height };
+      })()`)
+      if (!rect || rect.w <= 0 || rect.h <= 0) return false
+      // Real CDP mouse events at fixed coordinates: a second click still lands even
+      // if the first submit removes or disables the send control.
+      for (const clickCount of [1, 2]) {
+        await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: rect.x, y: rect.y, button: 'left', clickCount })
+        await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: rect.x, y: rect.y, button: 'left', clickCount })
+      }
+      return true
+    },
+    close() { socket.close() },
+    async until(expr, timeoutMs = 20000) {
+      const deadline = Date.now() + timeoutMs
+      while (Date.now() < deadline) {
+        const val = await evaluate(expr)
+        if (val) return val
+        await sleep(200)
+      }
+      return false
+    },
+  }
+}
+
+export async function dismissDialogs(gui) {
+  await sleep(1500) // first-run dialogs mount after the initial React render
+  for (let i = 0; i < 10; i += 1) {
+    // The W sidebar entry also has role=dialog; only dismiss real modal notices.
+    const target = await gui.evaluate(`(() => {
+      const ds = [...document.querySelectorAll('[role=dialog]')]
+        .filter(d => !/^工作区\\s*W$/.test((d.innerText||'').trim()));
+      if (!ds.length) return null;
+      const d = ds[0];
+      const bs = [...d.querySelectorAll('button,[role=button]')].filter(b => !b.disabled);
+      const byLabel = bs.find(b => /continue|close|got it|continue|继续|关闭|明白|同意|开始|知道了|跳过/i.test((b.innerText||'') + ' ' + (b.getAttribute('aria-label')||'')));
+      const pick = byLabel || bs[bs.length - 1];
+      if (!pick) return null;
+      pick.setAttribute('data-d8-dismiss', '1');
+      return d.innerText.slice(0, 60);
+    })()`)
+    if (!target) return
+    await gui.clickSelector('[data-d8-dismiss="1"]')
+    await sleep(500)
+  }
+}
+
+export async function createAndSelectWorkspace(gui, path, wsName) {
+  const created = await gui.evaluate(`(async () => {
+    const r = await fetch('/api/workspace/create', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'client-request', rpcId: crypto.randomUUID(), method: 'workspace/create', payload: { args: { request: { path: ${JSON.stringify(path)} } } } })
+    });
+    return { status: r.status, text: (await r.text()).slice(0, 400) };
+  })()`)
+  if (created.status >= 400) return { created, selected: false }
+  // Start a new session inside exactly this workspace (structural aria-label, language-neutral enough).
+  const clicked = await gui.until(`(() => {
+    const buttons = [...document.querySelectorAll('button[aria-label]')];
+    const b = buttons.find(x => x.getAttribute('aria-label').includes(${JSON.stringify(wsName)}) && /新建会话|new session/i.test(x.getAttribute('aria-label')));
+    if (!b) return false;
+    b.click();
+    return true;
+  })()`, 15000)
+  if (!clicked) return { created, selected: false, reason: 'new-session button not found' }
+  await dismissDialogs(gui)
+  const enabled = await gui.until(`(() => {
+    const ed = document.querySelector('[contenteditable][data-lexical-editor]')
+      || [...document.querySelectorAll('[contenteditable][role=textbox]')][0];
+    return Boolean(ed && ed.getAttribute('contenteditable') === 'true');
+  })()`, 15000)
+  await sleep(500)
+  return { created, selected: enabled }
+}
+
+export async function sendPrompt(gui, text) {
+  let last = null
+  for (let i = 0; i < 4; i += 1) {
+    await dismissDialogs(gui)
+    await gui.insertText(text)
+    await sleep(250)
+    last = await gui.evaluate(`(() => {
+      const ed = document.querySelector('[contenteditable][data-lexical-editor]')
+        || [...document.querySelectorAll('[contenteditable][role=textbox]')][0];
+      const send = [...document.querySelectorAll('button[aria-label]')]
+        .find(b => /send|发送/i.test(b.getAttribute('aria-label')) && !b.disabled);
+      if (!send) return { ok: false, reason: 'send control not found', composerText: ed?.innerText };
+      send.click();
+      return { ok: true, sendLabel: send.getAttribute('aria-label') };
+    })()`)
+    if (last.ok) return last
+    await sleep(500)
+  }
+  return last
+}
+
+export async function clickCancel(gui) {
+  const label = await gui.evaluate(`(() => {
+    const candidates = [...document.querySelectorAll('button[aria-label],button')]
+      .filter(x => !x.disabled)
+      .map(x => ({ x, text: (x.getAttribute('aria-label')||'') + ' ' + (x.innerText||'') }))
+      .filter(({ text }) => !/取消固定|unpin|取消置顶/i.test(text));
+    const b = (candidates.find(({ text }) => /stop|停止|interrupt/i.test(text))
+      ?? candidates.find(({ text }) => /cancel|取消/i.test(text)))?.x;
+    if (!b) return null;
+    b.setAttribute('data-d8-cancel', '1');
+    return b.getAttribute('aria-label') || b.innerText;
+  })()`)
+  if (!label) return { ok: false }
+  await gui.clickSelector('[data-d8-cancel="1"]')
+  return { ok: true, label }
+}
