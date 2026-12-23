@@ -48,26 +48,14 @@ jobs:
           key: pinned-deps-${{ runner.os }}-${{ hashFiles('ci/deps/package-lock.json') }}
       - name: install pinned host packages
         run: node ci/install-pinned.mjs
-      - name: provision WSL${{ matrix.wslVersion }} Ubuntu-24.04
+      - name: provision Ubuntu-24.04 (WSL generation pinned next)
         uses: Vampire/setup-wsl@v3
         with:
-          wsl-version: ${{ matrix.wslVersion }}
           distribution: Ubuntu-24.04
           set-as-default: 'true'
-          systemd: 'false'
-          use-headless: 'false'
+          use-cache: 'false'
       - name: pin distro to requested WSL generation and keep 9P warm
-        env:
-          WANT: ${{ matrix.wslVersion }}
-        run: |
-          $list = (wsl.exe -l -v | Out-String).Replace("`0", '')
-          if ($list -notmatch "Ubuntu-24\.04\s+\S+\s+$WANT") {
-            wsl.exe --set-version Ubuntu-24.04 $WANT 2>&1 | Out-Null
-          }
-          wsl.exe --set-default Ubuntu-24.04
-          $check = (wsl.exe -l -v | Out-String).Replace("`0", '')
-          if ($check -notmatch "Ubuntu-24\.04\s+\S+\s+$WANT") { throw "Distro not pinned to WSL$WANT:`n$check" }
-          wsl.exe -d Ubuntu-24.04 -- bash -c 'mkdir -p /tmp/dsh-wsl-compat /tmp/dsh-wsl-relay-ws; (nohup sleep 2400 >/dev/null 2>&1 & echo kept-alive)'
+        run: ./acceptance/provision-wsl.ps1 -Distro Ubuntu-24.04 -WslVersion ${{ matrix.wslVersion }}
       - name: run nightly L2 extensions, races and contract drift
         run: ./acceptance/run-nightly.ps1 -Root "$PWD"
       - uses: actions/upload-artifact@v4
@@ -114,15 +102,11 @@ jobs:
       - name: provision WSL2 Ubuntu-24.04
         uses: Vampire/setup-wsl@v3
         with:
-          wsl-version: 2
           distribution: Ubuntu-24.04
           set-as-default: 'true'
-          systemd: 'false'
-          use-headless: 'false'
-      - name: keep 9P warm and force default distro
-        run: |
-          wsl.exe --set-default Ubuntu-24.04
-          wsl.exe -d Ubuntu-24.04 -- bash -c 'mkdir -p /tmp/dsh-wsl-compat /tmp/dsh-wsl-relay-ws; (nohup sleep 2400 >/dev/null 2>&1 & echo kept-alive)'
+          use-cache: 'false'
+      - name: keep 9P warm and force WSL2 default distro
+        run: ./acceptance/provision-wsl.ps1 -Distro Ubuntu-24.04 -WslVersion 2
       - name: L3 real host integration
         run: ./acceptance/run-l3.ps1 -Root "$PWD"
       - name: L4 browser session E2E S1-S7

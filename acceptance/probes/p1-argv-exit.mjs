@@ -5,7 +5,8 @@ import { mountShell } from '../lib/subject.mjs'
 
 await runProbe('P1-ARGV-EXIT', async () => {
   const { shell } = await mountShell(ROOT, { maxOutputBytes: 4096 })
-  const workdir = '\\\\wsl.localhost\\Ubuntu\\tmp'
+  const distro = process.env.DSH_DRILL_DISTRO ?? 'Ubuntu'
+  const workdir = `\\\\wsl.localhost\\${distro}\\tmp`
   const script = "printf '%s\\0' 'a b' '\"q\"' '$HOME' '中文' 'trail ' ''"
   const plan = shell.plan(shell.resolve({ command: script, workdir }))
   const shellFlag = plan.argv.includes('-lc') ? '-lc' : '-c'

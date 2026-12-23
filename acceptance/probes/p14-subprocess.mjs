@@ -20,7 +20,7 @@ await runProbe('P14-SUBPROCESS', async () => {
   const marker = `/tmp/dsh-drill-p14-${token}`
   const h1 = runtime.spawn({
     argv: ['bash', '-c', `printf '%s' '${token}' > '${marker}'; printf 'WORLD=OK'`],
-    cwd: '\\\\wsl.localhost\\Ubuntu\\tmp',
+    cwd: `\\\\wsl.localhost\\${DISTRO}\\tmp`,
     stdio: { stdin: 'ignore', stdout: { maxBytes: 4096 }, stderr: { maxBytes: 4096 } },
   })
   const o1 = await h1.done

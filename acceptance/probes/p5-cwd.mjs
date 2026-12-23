@@ -13,7 +13,8 @@ await runProbe('P5-CWD', async () => {
   const canonicalTmp = nativeLink.text.trim()
 
   // UNC workdir -> Linux /tmp
-  const uncWorkdir = '\\\\wsl.localhost\\Ubuntu\\tmp'
+  const distro = process.env.DSH_DRILL_DISTRO ?? 'Ubuntu'
+  const uncWorkdir = `\\\\wsl.localhost\\${distro}\\tmp`
   const planUnc = shell.plan(shell.resolve({ command: 'pwd -P', workdir: uncWorkdir }))
   expect(planUnc.linuxCwd === canonicalTmp, { plan: planUnc.linuxCwd, native: canonicalTmp }, 'UNC cwd landed elsewhere')
   const rUnc = await shell.run(shell.resolve({ command: `pwd -P > '${marker}'`, workdir: uncWorkdir }))
@@ -31,7 +32,7 @@ await runProbe('P5-CWD', async () => {
   // Symlink workdir -> canonical target
   const link = `/tmp/dsh-drill-link-${token}`
   await wsl(`ln -s /tmp '${link}'`)
-  const linkUnc = `\\\\wsl.localhost\\Ubuntu\\tmp\\dsh-drill-link-${token}`
+  const linkUnc = `\\\\wsl.localhost\\${distro}\\tmp\\dsh-drill-link-${token}`
   const rLink = await shell.run(shell.resolve({ command: `pwd -P > '${marker}'`, workdir: linkUnc }))
   const rLinkViaSymlink = await reference(`cd '${link}' && pwd -P`)
   const actualLinkCwd = rLink.exitCode === 0 ? (await readBytes(marker)).toString('utf8').trim() : null

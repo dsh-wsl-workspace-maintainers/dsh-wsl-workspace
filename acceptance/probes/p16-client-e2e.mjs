@@ -1,5 +1,5 @@
 /** D8 / P16-L4: real browser GUI -> real host -> real WSL, with side-channel verification. */
-import { expect, emit, reference } from '../lib/oracle.mjs'
+import { expect, emit, nonce, reference } from '../lib/oracle.mjs'
 import { ROOT } from '../lib/probe.mjs'
 
 const HOST_URL = process.env.DSH_DRILL_HOST_URL
@@ -60,6 +60,8 @@ async function main() {
   // The error strip lives inside the dialog; a healthy install renders zero rows.
   const healthyErrors = await evaluate(`document.querySelectorAll('.dww-error').length`)
 
+  const markerDir = `d8-fresh-${nonce()}`
+  await reference(`mkdir -p '/tmp/${markerDir}'`)
   await evaluate(`(() => {
     const input = document.querySelector('#dww-path');
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
@@ -70,16 +72,21 @@ async function main() {
     return true;
   })()`)
 
+  // A fast runner can already have rows from the dialog's initial root listing. Only
+  // this round's random directory name proves the /tmp response actually arrived.
   let rows = []
-  for (let i = 0; i < 40; i += 1) {
+  for (let i = 0; i < 60; i += 1) {
     await sleep(200)
     rows = await evaluate(`[...document.querySelectorAll('.dww-dir-row')].map(e => e.textContent.trim()).filter(Boolean)`)
-    if (rows.length > 0) break
+    if (rows.some(row => row.includes(markerDir))) break
   }
   const oracle = await reference('ls -1 /tmp')
   const oracleNames = oracle.text.trim().split('\n').map(s => s.trim()).filter(Boolean)
+  await reference(`rm -rf '/tmp/${markerDir}'`)
+  const sawMarker = rows.some(row => row.includes(markerDir))
   const matched = rows.filter(row => oracleNames.some(name => name && row.includes(name)))
-  const reading = { healthyErrors, rows: rows.slice(0, 8), matched: matched.length }
+  const reading = { healthyErrors, sawMarker, rows: rows.slice(0, 8), matched: matched.length }
+  expect(sawMarker, reading, 'GUI directory listing never showed this round random /tmp entry (stale initial listing)')
   expect(matched.length > 0, reading, 'GUI directory listing did not match the real /tmp observed from a separate WSL process')
   expect(healthyErrors === 0, reading, `healthy client rendered ${healthyErrors} error strip(s)`)
   emit('P16-CLIENT-E2E', { ok: true, reading })

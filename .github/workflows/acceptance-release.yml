@@ -93,15 +93,11 @@ jobs:
       - name: provision WSL2 Ubuntu-24.04
         uses: Vampire/setup-wsl@v3
         with:
-          wsl-version: 2
           distribution: Ubuntu-24.04
           set-as-default: 'true'
-          systemd: 'false'
-          use-headless: 'false'
-      - name: set default distro and keep 9P warm
-        run: |
-          wsl.exe --set-default Ubuntu-24.04
-          wsl.exe -d Ubuntu-24.04 -- bash -c 'mkdir -p /tmp/dsh-wsl-compat /tmp/dsh-wsl-relay-ws; (nohup sleep 2400 >/dev/null 2>&1 & echo kept-alive)'
+          use-cache: 'false'
+      - name: set default distro, pin WSL2 and keep 9P warm
+        run: ./acceptance/provision-wsl.ps1 -Distro Ubuntu-24.04 -WslVersion 2
       - run: node acceptance/run-l2.mjs
       - run: ./acceptance/run-l3.ps1 -Root "$PWD"
       - run: ./acceptance/run-l4.ps1 -Root "$PWD"
@@ -151,20 +147,18 @@ jobs:
       - name: provision WSL2 Ubuntu-24.04
         uses: Vampire/setup-wsl@v3
         with:
-          wsl-version: 2
           distribution: Ubuntu-24.04
           set-as-default: 'true'
-          systemd: 'false'
-          use-headless: 'false'
-      - name: set default distro and keep 9P warm
-        run: |
-          wsl.exe --set-default Ubuntu-24.04
-          wsl.exe -d Ubuntu-24.04 -- bash -c 'mkdir -p /tmp/dsh-wsl-compat; (nohup sleep 2400 >/dev/null 2>&1 & echo kept-alive)'
+          use-cache: 'false'
+      - name: set default distro, pin WSL2 and keep 9P warm
+        run: ./acceptance/provision-wsl.ps1 -Distro Ubuntu-24.04 -WslVersion 2
       - run: ./acceptance/run-drills.ps1 -Root "$PWD"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: release-drill-reports
-          path: acceptance/results/drills-*.json
+          path: |
+            acceptance/results/drills-*.json
+            acceptance/results/d8-*.json
           if-no-files-found: warn
           retention-days: 14

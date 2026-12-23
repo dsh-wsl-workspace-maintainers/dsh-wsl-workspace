@@ -7,7 +7,8 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 await runProbe('P8-ISOLATION', async () => {
   const { shell } = await mountShell(ROOT, { maxOutputBytes: 4096 })
-  const workdir = '\\\\wsl.localhost\\Ubuntu\\tmp'
+  const distro = process.env.DSH_DRILL_DISTRO ?? 'Ubuntu'
+  const workdir = `\\\\wsl.localhost\\${distro}\\tmp`
   const tA = nonce(); const tB = nonce(); const tC = nonce()
   const mA = `/tmp/dsh-drill-p8a-${tA}`; const mB = `/tmp/dsh-drill-p8b-${tB}`; const mC = `/tmp/dsh-drill-p8c-${tC}`
   const controller = new AbortController()
