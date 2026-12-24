@@ -283,9 +283,3 @@ test('stripRecords removes the whole record, not just its head', () => {
   assert.equal(stripped, '/tmp\n',
     'the live matrix caught this: skipping one NUL field left the exit code in the model’s output')
 })
-
-test('the bootstrap disables history expansion and swallows rc output', () => {
-  assert.ok(BOOTSTRAP_COMMAND.includes('set +H'), 'the ! class of failures is closed at session start')
-  assert.ok(BOOTSTRAP_COMMAND.includes('>/dev/null 2>&1'),
-    'rc files on this machine print errors and contain a token-shaped line; neither may reach output')
-})

@@ -44,14 +44,15 @@ const MAINTAINER_ONLY = {
   'lint:portability': 'the advisory scan; the enforceable subset runs in `test:unit` via `check-portable-spelling.test.mjs`.',
   'lint:portability:strict': 'the advisory pass with nothing waived.',
   'typecheck:gate': '`runtime-tests` runs the plain gate; this is the manual spelling.',
-  'test:wsl': '`wsl-gate` runs the individual drivers directly with the plane and distribution in the environment; the bucket is the local one-command form.',
-  'test:realm-probe': 'driven by `test:seams`, which is the CI home; the single-command form exists to re-measure one arm.',
-  'test:confine-probe': 'driven by `test:seams`.',
-  'test:rc2-consumers': 'driven by `test:seams`.',
+  'test:wsl': '`compat-wsl-matrix` in `acceptance-nightly.yml` runs the individual drivers directly with the plane and distribution in the environment; the bucket is the local one-command form.',
+  'test:realm-probe': 'driven by `test:host-seams`, which is its nightly CI home; the single-command form exists to re-measure one arm.',
+  'test:confine-probe': 'driven by `test:host-seams`.',
+  'test:rc2-consumers': 'driven by `test:host-seams`.',
 }
 const RUNS_INSIDE_A_BUCKET = {
   'typecheck': '`runtime-tests` runs `node scripts/typecheck-gate.mjs`, which is the same check against a recorded budget; the raw count is the local reading.',
   'release:readings': 'a pre-tag act by design: it runs the replay, which rewrites the working tree. What CI checks is its recorded output.',
+  'test:profile': '`test:host-seams` runs `tests/host-profile-isolation.mjs` on nightly; the named script is the local spelling.',
 }
 
 /** Every npm script the manifest offers. */

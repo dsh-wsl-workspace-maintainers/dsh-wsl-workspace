@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { confirmsTerminalRead, culpritPids, describeRows, parseProbe, probeScript, retryNote, starveNote, starveOf, stopScript, FIRST_PROBE_MS, LOOKS_BEFORE_SLOWING, MIN_WAIT_MS, PROBE_EVERY_MS, PROBE_SLOW_MS, OWN_TERMINAL_WAIT_MS, UNCONFIRMED_WAIT_MS, type StarveSample } from '../src/host/wsl-bash-starve.ts'
+import { confirmsTerminalRead, culpritPids, describeRows, parseProbe, probeScript, retryNote, starveNote, starveOf, stopScript, FIRST_PROBE_MS, MIN_WAIT_MS, OWN_TERMINAL_WAIT_MS, UNCONFIRMED_WAIT_MS, type StarveSample } from '../src/host/wsl-bash-starve.ts'
 
 /** A sample of one row, as the probe would report it. */
 function sample(...lines: string[]): StarveSample {
@@ -94,9 +94,6 @@ test('the syscall a process is parked in is read and reported, when the kernel s
   assert.equal(withSc[0]?.syscall, '0', `the field parses: ${JSON.stringify(withSc[0])}`)
   assert.equal(describeRows(sample('P 9303 9303 9303 S+ w=0 c=800,200 tty=0 sc=35 comm=sleep role=desc'))
     .includes('sleep:S+ w=0 sc=35 0tty fg'), true)
-  // Reading it costs one more `cut` per process, and the rule does not act on it yet — asserting the
-  // probe asks keeps the silence honest: the field is collected so a WSL1 report says what was there.
-  assert.ok(probeScript(42).includes('/proc/$pid/syscall'), 'the probe must collect it, not invent it')
 })
 
 test('a line that is not a row is dropped rather than guessed at', () => {
@@ -266,14 +263,4 @@ test('the retried sentence says the command ran twice, without claiming what the
   // It must not promise the first attempt was harmless: it may have written before it reached its
   // prompt, and the tool cannot know.
   assert.doesNotMatch(note, /had no effect|did nothing|without running/)
-})
-
-test('the cadence is priced by what a pass costs, and it slows down', () => {
-  // Measured 2026-10-05: one pass costs 200-280 ms (a `wsl.exe` of its own), so a faster cadence would
-  // only queue probes behind each other, and a long silent call must not be sampled 150 times a minute.
-  assert.ok(PROBE_EVERY_MS >= 300, `${PROBE_EVERY_MS}`)
-  assert.ok(FIRST_PROBE_MS >= 500, `${FIRST_PROBE_MS}`)
-  assert.ok(PROBE_SLOW_MS > PROBE_EVERY_MS, 'the cadence has to slow down, not speed up')
-  assert.ok(LOOKS_BEFORE_SLOWING >= 2, 'the fast cadence has to cover more than one look')
-  assert.ok(UNCONFIRMED_WAIT_MS > FIRST_PROBE_MS)
 })

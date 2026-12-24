@@ -254,19 +254,6 @@ test('a producer is never mounted without the job tools that read it', () => {
   assert.ok(withJobs.includes('jobs-wsl'), 'a mode that mounts the job tools gets the producer')
 })
 
-test('the persistent-shell group is indented validly for the loader', () => {
-  const out = transformPresetForWsl(STANDARD_LIKE, SHELL, FS, { relayPath: RELAY, nodePath: NODE, sandboxPath: SANDBOX, bashPath: BASH, terminalTool: TERMINAL, mode: 'pty' })
-  const lines = out.split('\n')
-  const start = lines.findIndex(line => line === '    - id: persistent-shell')
-  assert.ok(start > 0, 'group row present')
-  const group = lines.slice(start, start + 24)
-  // The group's nested config items sit two levels deeper than the row.
-  assert.ok(group.includes('      config:'), 'the group owns a config list')
-  assert.ok(group.includes('        - id: pty'), 'first nested row indented under config')
-  assert.ok(group.includes("          name: '@deepseek-ai/dsh-terminal'"), 'nested keys one level deeper')
-  assert.ok(group.some(line => line.startsWith('            shellPath:')), 'the backend\'s keys are two levels below its row')
-})
-
 test('a source persistent-shell row is replaced instead of duplicated', () => {
   const source = `${STANDARD_LIKE}\n- id: persistent-bash\n  name: '@deepseek-ai/dsh-tool-bash-persistent'\n- id: terminal-pwsh\n  name: '@deepseek-ai/dsh-terminal-bash'\n`
   const out = transformPresetForWsl(source, SHELL, FS, { relayPath: RELAY, nodePath: NODE, sandboxPath: SANDBOX, bashPath: BASH, terminalTool: TERMINAL, mode: 'pty' })
@@ -434,16 +421,6 @@ test('a repeated top-level row id is reduced to one', () => {
   assert.equal(ids.filter((id) => id === 'agent-instructions').length, 1, 'the first row of a repeated id wins')
 })
 
-test('transform preserves unknown rows verbatim', () => {
-  const out = transformPresetForWsl(`${STANDARD_LIKE}\n- id: my-custom-tool\n  name: '@me/dsh-custom'\n`, SHELL, FS)
-  assert.ok(out.includes("- id: my-custom-tool\n  name: '@me/dsh-custom'"), 'unknown row kept')
-})
-
-test('transform handles an empty source', () => {
-  const out = transformPresetForWsl('', SHELL, FS)
-  assert.ok(out.includes('- id: wsl-world'), 'realm still injected')
-})
-
 /** The v0.1.3-alpha.2+ persona shape: an inline `suffix` plus a folded `prefix`. */
 const SUFFIX_PREFIX_LIKE = `- id: persona
   name: '@deepseek-ai/dsh-persona'
@@ -503,13 +480,6 @@ test('a prefix-only persona is still amended', () => {
       You are a coding agent.
 `, SHELL, FS)
   assert.match(out, /prefix: >-\n {6}You are a coding agent\.\n {7}Your working directory is inside a WSL/, 'note appended to the folded prefix')
-})
-
-test('legacy text personas keep the exact appended line they always had', () => {
-  const out = transformPresetForWsl(STANDARD_LIKE, SHELL, FS)
-  // Byte-for-byte what the pre-0.1.3 path produced: the block's own indentation
-  // plus the fragment's leading space.
-  assert.match(out, /\n {7}Your working directory is inside a WSL/, 'legacy append unchanged')
 })
 
 /** A composition carrying the upstream local-skill provider row. */

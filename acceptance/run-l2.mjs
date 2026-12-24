@@ -13,6 +13,7 @@ const ROOT = process.env.DSH_DRILL_ROOT ?? dirname(SUITE_DIR)
 const PROBES = [
   ['P1-ARGV-EXIT', 'p1-argv-exit.mjs'],
   ['P2-ENCODING', 'p2-encoding.mjs'],
+  ['P2B-UTF8-ENV', 'p2b-utf8-env.mjs'],
   ['P3-TRUNCATION', 'p3-truncation.mjs'],
   ['P4-STDIN', 'p4-stdin.mjs'],
   ['P5-CWD', 'p5-cwd.mjs'],
