@@ -1,0 +1,122 @@
+param(
+  [string]$Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path,
+  [switch]$PackagedRuntime,
+  [string[]]$Only = @()
+)
+
+# L4 GUI E2E gate: S1 normal / S2 timeout / S3 cancel / S4 repeat / S5 truncation /
+# S6 isolation / S7 advanced tools (search + interactive PTY).
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'lib\host-env.ps1')
+. (Join-Path $PSScriptRoot 'lib\npm-host.ps1')
+$ports = Get-FreeTcpPorts 3
+$stubPort = $ports[0]; $port = $ports[1]; $cdpPort = $ports[2]
+
+$armHome = Join-Path $ScratchRoot ("dsh-l4-$([guid]::NewGuid().ToString('N').Substring(0,8))")
+$bin = Join-Path $armHome 'bin'; $appdata = Join-Path $armHome 'appdata'
+New-Item -ItemType Directory -Force $bin, $appdata | Out-Null
+
+Push-Location $Root
+try {
+  npm pack --ignore-scripts --pack-destination "$armHome" 2>$null | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw 'npm pack failed before L4' }
+} finally { Pop-Location }
+$tgz = (Get-ChildItem "$armHome" -Filter 'dsh-wsl-workspace-*.tgz' | Select-Object -First 1).FullName
+
+$stubLog = Join-Path $armHome 'stub.log'
+[Environment]::SetEnvironmentVariable('DSH_L3_STUB_LOG', $stubLog, 'Process')
+$nodeBin = (Get-Command node).Source
+$stubProc = Start-Process -FilePath $nodeBin -ArgumentList @((Join-Path $Root 'acceptance\lib\model-stub.mjs'), "--port=$stubPort") -WorkingDirectory $armHome -PassThru -RedirectStandardOutput "$armHome\stub.out" -RedirectStandardError "$armHome\stub.err"
+[Environment]::SetEnvironmentVariable('DSH_L3_STUB_LOG', $null, 'Process')
+
+try {
+  if ($PackagedRuntime) {
+    Install-AcceptancePnpmWrapper $bin | Out-Null
+    $dshCli = Join-Path $Root 'ci\deps\node_modules\.bin\dsh.cmd'
+    $env:PATH = "$bin;$env:PATH"; $env:DSH_HOME = $armHome
+    Push-Location $armHome
+    & $dshCli plugin --profile web add $tgz *> (Join-Path $armHome 'plugin-add-web.log')
+    Pop-Location
+    if ($LASTEXITCODE -ne 0) { throw 'Packaged profile plugin add failed' }
+    $nodeExe = $script:RuntimeNode; $cliPath = $script:HostCli
+  } else {
+    $hostInfo = Get-AcceptanceNpmHost $Root
+    Install-AcceptancePlugin $armHome $bin $hostInfo.Node $hostInfo.Cli $tgz | Out-Null
+    $nodeExe = $hostInfo.Node; $cliPath = $hostInfo.Cli
+  }
+
+  @"
+- id: llm-pi-ai
+  name: '@deepseek-ai/dsh-llm-pi-ai'
+  config:
+    providers:
+      l3stub:
+        api: openai-completions
+        baseURL: http://127.0.0.1:$stubPort/v1
+        apiKeyEnv: DSH_L3_STUB_KEY
+        models:
+          - id: l3-stub
+            contextWindow: 131072
+            maxTokens: 8192
+- id: agent-default-model
+  name: '@deepseek-ai/dsh-agent-default-model'
+  config:
+    provider: l3stub
+    model: l3-stub
+- id: ui-settings-account
+  name: '@deepseek-ai/dsh-client-ui-settings-account'
+  config:
+    version: 1
+    step: done
+"@ | Set-Content -Path "$armHome\profiles\web\cordis.patch.yml" -Encoding utf8
+
+  $hostRun = Start-AcceptanceWebHost $nodeExe $cliPath $armHome $appdata $port ([bool]$PackagedRuntime) $false 'stub-key'
+  $url = Wait-AcceptanceWebUrl $hostRun $port
+
+  $edgeProc = Start-Process -FilePath $EdgeExe -ArgumentList @('--headless=new', '--disable-gpu', '--disable-sync', '--no-first-run', "--remote-debugging-port=$cdpPort", "--user-data-dir=$armHome\edge", $url) -WorkingDirectory $armHome -PassThru -RedirectStandardOutput "$armHome\edge.out" -RedirectStandardError "$armHome\edge.err"
+  for ($i = 0; $i -lt 40; $i++) {
+    try { $v = Invoke-RestMethod -Uri "http://127.0.0.1:$cdpPort/json/version" -TimeoutSec 2; if ($v) { break } } catch {}
+    Start-Sleep -Milliseconds 500
+  }
+
+  $env:DSH_DRILL_ROOT = $Root
+  $env:DSH_DRILL_HOME = $armHome
+  $env:DSH_DRILL_HOST_URL = $url
+  $env:DSH_DRILL_CDP = "http://127.0.0.1:$cdpPort"
+  $env:DSH_DRILL_STUB_URL = "http://127.0.0.1:$stubPort"
+  $probes = @(
+    'p16-s1-normal.mjs', 'p16-s2-timeout.mjs', 'p16-s3-cancel.mjs', 'p16-s4-repeat.mjs',
+    'p16-s5-truncation.mjs', 'p16-s6-isolation.mjs', 'p16-s7-tools.mjs'
+  )
+  if ($Only.Count -gt 0) { $probes = @($probes | Where-Object { $Only -contains $_ }) }
+  $results = @()
+  foreach ($p in $probes) {
+    $budget = if ($p -eq 'p16-s7-tools.mjs') { 320 } elseif ($p -eq 'p16-s6-isolation.mjs') { 280 } else { 150 }
+    $reading = Invoke-AcceptanceProbe $nodeBin (Join-Path $Root "acceptance\probes\$p") $budget $Root
+    $results += $reading
+    "$($reading.id) | ok=$($reading.ok) | $(if($reading.ok){($reading.reading | ConvertTo-Json -Compress)}else{$reading.error})"
+  }
+} finally {
+  Stop-AcceptanceProcessTree $edgeProc
+  Stop-AcceptanceProcessTree $hostRun.Process
+  Stop-AcceptanceProcessTree $stubProc
+  Stop-AcceptanceProcesses @($port, $stubPort, $cdpPort)
+  Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'msedge.exe' -and $_.CommandLine -match "--remote-debugging-port=$cdpPort" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+  foreach ($name in @('DSH_DRILL_HOME', 'DSH_DRILL_HOST_URL', 'DSH_DRILL_CDP', 'DSH_DRILL_STUB_URL', 'DSH_DRILL_ROOT')) {
+    [Environment]::SetEnvironmentVariable($name, $null, 'Process')
+  }
+  if (Test-Path $stubLog) { Copy-Item $stubLog "$Root\acceptance\results\l4-stub-last.log" -Force }
+  if ($hostRun) {
+    if (Test-Path $hostRun.StdOut) { Copy-Item $hostRun.StdOut "$Root\acceptance\results\last-l4-web.out" -Force -ErrorAction SilentlyContinue }
+    if (Test-Path $hostRun.StdErr) { Copy-Item $hostRun.StdErr "$Root\acceptance\results\last-l4-web.err" -Force -ErrorAction SilentlyContinue }
+  }
+  Remove-Item -LiteralPath $armHome -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+$resultsDir = Join-Path $Root 'acceptance\results'
+New-Item -ItemType Directory -Force $resultsDir | Out-Null
+$report = Join-Path $resultsDir ("l4-{0}.json" -f ((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH-mm-ss-fffZ')))
+@{ at = (Get-Date).ToUniversalTime().ToString('o'); layer = 'L4'; runtime = $(if ($PackagedRuntime) { 'packaged' } else { 'npm' }); results = $results } | ConvertTo-Json -Depth 8 | Out-File -FilePath $report -Encoding utf8
+$green = @($results | Where-Object { $_.ok -eq $true }).Count
+"L4: $green/$($results.Count) green; report: $report"
+exit $(if ($results.Count -gt 0 -and $green -eq $results.Count) { 0 } else { 1 })

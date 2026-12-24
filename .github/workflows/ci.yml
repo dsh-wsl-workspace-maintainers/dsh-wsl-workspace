@@ -3,7 +3,7 @@ name: checks
 # TESTING.md and docs/CHECK-CATALOG.md advertise for local use.
 on:
   push:
-    branches: [main, 'ci/**']
+    branches: [main, 'ci/**', 'release/**']
   pull_request:
   workflow_dispatch:
 
@@ -109,6 +109,8 @@ jobs:
       # held are carried by install-shapes plus the host-interface contract.
       - name: install shapes (manifest surface + a profile-shaped load)
         run: npm run test:install
+      - name: full typecheck is clean (zero TS errors)
+        run: npm run typecheck
       - name: typecheck does not grow past its recorded baseline
         run: node scripts/typecheck-gate.mjs
       - name: clean npm install of the packed tarball
@@ -460,3 +462,73 @@ jobs:
           name: wsl-gate-logs-wsl${{ matrix.wslVersion }}-${{ matrix.plane }}
           path: logs/
           retention-days: 7
+
+  acceptance-l0:
+    name: cross-system L0 artifact identity + clean install (ubuntu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: committed lib equals HEAD before any pack step can rebuild it
+        run: node scripts/verify-lib-sync.mjs --check-only
+      - name: L0 isolated three-way pack hash and clean install
+        run: node acceptance/run-l0.mjs
+
+  acceptance-wsl2-core:
+    name: cross-system L2 + L3 core (windows + real WSL2)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      DSH_DRILL_DISTRO: Ubuntu-24.04
+      DSH_EXPECT_WSL_VERSION: 2
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - uses: actions/cache@v4
+        with:
+          path: ci/deps/node_modules
+          key: pinned-deps-${{ runner.os }}-${{ hashFiles('ci/deps/package-lock.json') }}
+      - name: install pinned host packages into root links
+        run: node ci/install-pinned.mjs
+      - name: install pnpm for the isolated npm-host plugin manager
+        run: |
+          npm i -g pnpm@11
+          Push-Location $env:RUNNER_TEMP; pnpm --version; Pop-Location
+      - uses: actions/cache@v4
+        with:
+          path: ~/.dsh-acceptance-host-cache/pnpm-store
+          key: acceptance-pnpm-store-${{ runner.os }}-${{ hashFiles('ci/pinned-deps.json') }}
+          restore-keys: acceptance-pnpm-store-${{ runner.os }}-
+      - name: provision WSL2 Ubuntu-24.04
+        uses: Vampire/setup-wsl@v3
+        with:
+          distribution: Ubuntu-24.04
+          set-as-default: 'true'
+          use-cache: 'false'
+      - name: pin WSL2 generation, default distro and 9P keep-warm
+        run: ./acceptance/provision-wsl.ps1 -Distro Ubuntu-24.04 -WslVersion 2
+      - name: L2 real WSL boundary probes (including real ConPTY relay)
+        run: node acceptance/run-l2.mjs
+      - name: L3 real host integration probes (npm-installed pinned host)
+        run: ./acceptance/run-l3.ps1 -Root "$PWD"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: acceptance-wsl2-core
+          path: |
+            acceptance/results/l2-*.json
+            acceptance/results/l3-*.json
+          if-no-files-found: warn
+          retention-days: 14

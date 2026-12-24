@@ -2,6 +2,8 @@
 
 > **Repository-only paths.** The package publishes only `lib/`, `cordis.patch.yml`, both READMEs, this file, both CHANGELOGs, `LICENSE`, `NOTICE` and `docs/driving.*`. Everything below that names `src/`, `tests/`, `scripts/`, `ci/` or the rest of `docs/` is a repository coordinate and is **not published** — those commands need the repository, not the tarball.
 
+> **Cross-system acceptance layer (0.7.15+).** Independent-oracle gates live under `acceptance/` (repo-only, not shipped in the npm tarball): `run-l0.mjs` (artifact identity), `run-l2.mjs` (real WSL incl. ConPTY relay), `run-l3.ps1` / `run-l4.ps1` (npm-pinned host + browser E2E S1–S7), `run-nightly.ps1`, `run-drills.ps1`, and `run-m.ps1` (Desktop). They run alongside the existing buckets below in `checks` and gate publishing through workflow `acceptance-release-preflight` (`.github/workflows/acceptance-release.yml`). Design and boundaries: `docs/cross-system-test-architecture.zh.md`.
+
 This document describes how to verify `dsh-wsl-workspace` after a change or before a release. The suite covers unit tests, the two preset-channel integration tests (the retired directory generation and the declaration generation), a real-WSL smoke test, and a post-build lib verification gate.
 
 > **Fast path (same commands CI runs):** after `npm ci && node ci/install-pinned.mjs`,

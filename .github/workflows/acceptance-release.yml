@@ -1,0 +1,164 @@
+name: acceptance-release-preflight
+
+# Called by release.yml before publish, and runnable manually on a release branch
+# before tagging. L4 browser E2E and all 8 fault-injection drills must pass here.
+on:
+  push:
+    branches: ['release/**']
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Tag, branch or commit SHA to check (empty = caller ref)'
+        required: false
+        type: string
+        default: ''
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Branch, tag or commit SHA to check (empty = selected ref)'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  artifact-identity:
+    name: release L0 artifact identity + static typecheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: committed lib matches HEAD before any build
+        run: node scripts/verify-lib-sync.mjs --check-only
+      - uses: actions/cache@v4
+        with:
+          path: ci/deps/node_modules
+          key: pinned-deps-${{ runner.os }}-${{ hashFiles('ci/deps/package-lock.json') }}
+      - name: pinned host tree for full typecheck
+        run: node ci/install-pinned.mjs
+      - run: npm run typecheck
+      - run: node acceptance/run-l0.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-l0-reports
+          path: acceptance/results/l0-*.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  cross-system-e2e:
+    name: release L2 + L3 + L4 (S1-S7) on real WSL2
+    runs-on: windows-latest
+    timeout-minutes: 45
+    needs: artifact-identity
+    env:
+      DSH_DRILL_DISTRO: Ubuntu-24.04
+      DSH_EXPECT_WSL_VERSION: 2
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - uses: actions/cache@v4
+        with:
+          path: ci/deps/node_modules
+          key: pinned-deps-${{ runner.os }}-${{ hashFiles('ci/deps/package-lock.json') }}
+      - name: install pinned host packages
+        run: node ci/install-pinned.mjs
+      - name: install pnpm
+        run: |
+          npm i -g pnpm@11
+          Push-Location $env:RUNNER_TEMP; pnpm --version; Pop-Location
+      - uses: actions/cache@v4
+        with:
+          path: ~/.dsh-acceptance-host-cache/pnpm-store
+          key: acceptance-pnpm-store-${{ runner.os }}-${{ hashFiles('ci/pinned-deps.json') }}
+          restore-keys: acceptance-pnpm-store-${{ runner.os }}-
+      - name: provision WSL2 Ubuntu-24.04
+        uses: Vampire/setup-wsl@v3
+        with:
+          distribution: Ubuntu-24.04
+          set-as-default: 'true'
+          use-cache: 'false'
+      - name: set default distro, pin WSL2 and keep 9P warm
+        run: ./acceptance/provision-wsl.ps1 -Distro Ubuntu-24.04 -WslVersion 2
+      - run: node acceptance/run-l2.mjs
+      - run: ./acceptance/run-l3.ps1 -Root "$PWD"
+      - run: ./acceptance/run-l4.ps1 -Root "$PWD"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-cross-system-reports
+          path: acceptance/results/
+          if-no-files-found: warn
+          retention-days: 14
+
+  detection-drills:
+    name: release fault-injection detection strength (D1-D8)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    needs: artifact-identity
+    env:
+      DSH_DRILL_DISTRO: Ubuntu-24.04
+      DSH_EXPECT_WSL_VERSION: 2
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - uses: actions/cache@v4
+        with:
+          path: ci/deps/node_modules
+          key: pinned-deps-${{ runner.os }}-${{ hashFiles('ci/deps/package-lock.json') }}
+      - name: install pinned host packages
+        run: node ci/install-pinned.mjs
+      - name: install pnpm
+        run: |
+          npm i -g pnpm@11
+          Push-Location $env:RUNNER_TEMP; pnpm --version; Pop-Location
+      - uses: actions/cache@v4
+        with:
+          path: ~/.dsh-acceptance-host-cache/pnpm-store
+          key: acceptance-pnpm-store-${{ runner.os }}-${{ hashFiles('ci/pinned-deps.json') }}
+          restore-keys: acceptance-pnpm-store-${{ runner.os }}-
+      - name: provision WSL2 Ubuntu-24.04
+        uses: Vampire/setup-wsl@v3
+        with:
+          distribution: Ubuntu-24.04
+          set-as-default: 'true'
+          use-cache: 'false'
+      - name: set default distro, pin WSL2 and keep 9P warm
+        run: ./acceptance/provision-wsl.ps1 -Distro Ubuntu-24.04 -WslVersion 2
+      - run: ./acceptance/run-drills.ps1 -Root "$PWD"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-drill-reports
+          path: |
+            acceptance/results/drills-*.json
+            acceptance/results/d8-*.json
+          if-no-files-found: warn
+          retention-days: 14

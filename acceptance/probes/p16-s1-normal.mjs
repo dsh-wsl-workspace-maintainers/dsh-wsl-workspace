@@ -1,0 +1,68 @@
+/** L4 S1: GUI prompt -> deterministic model tool call -> real WSL execution -> side-channel proof. */
+import { expect, emit, nonce, readBytes, wsl } from '../lib/oracle.mjs'
+import { connectCdp, createAndSelectWorkspace, dismissDialogs, sendPrompt, sleep } from '../lib/l4-gui.mjs'
+
+const HOST_URL = process.env.DSH_DRILL_HOST_URL
+const CDP = process.env.DSH_DRILL_CDP ?? 'http://127.0.0.1:9241'
+const STUB = process.env.DSH_DRILL_STUB_URL ?? 'http://127.0.0.1:4455'
+const DISTRO = process.env.DSH_DRILL_DISTRO ?? 'Ubuntu'
+
+function toolMessage(command, id) {
+  return { role: 'assistant', content: null, tool_calls: [{ id, type: 'function', function: { name: 'bash', arguments: JSON.stringify({ command, description: 'L4 probe command' }) } }] }
+}
+
+async function main() {
+  if (!HOST_URL) {
+    emit('S1-NORMAL', { ok: false, skipped: true, reason: 'set DSH_DRILL_HOST_URL' })
+    return
+  }
+  const token = nonce()
+  const marker = `/tmp/dsh-drill-s1-${token}`
+  const wsName = `dsh-l4-ws-${token}`
+  const wsLinux = `/tmp/${wsName}`
+  const wsUnc = `\\\\wsl.localhost\\${DISTRO}\\tmp\\${wsName}`
+  await wsl(`mkdir -p '${wsLinux}'`)
+
+  const q = await fetch(`${STUB}/__queue`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ messages: [
+      toolMessage(`printf '%s' '${token}' > '${marker}'; printf 'S1_DONE'`, 'call_s1_1'),
+      { role: 'assistant', content: 'S1_UI_DONE' },
+    ] }),
+  }).then(r => r.json())
+  expect(q.queued === 2, q, 'stub queue failed')
+
+  const gui = await connectCdp(CDP, HOST_URL)
+  try {
+    await dismissDialogs(gui)
+    const ws = await createAndSelectWorkspace(gui, wsUnc, wsName)
+    expect(ws.selected, ws, 'workspace not selected / composer disabled')
+    const sent = await sendPrompt(gui, 'run the S1 WSL check')
+    expect(sent.ok, sent, 'composer send failed')
+
+    let observed = null
+    for (let i = 0; i < 120; i += 1) {
+      try {
+        const bytes = await readBytes(marker)
+        observed = bytes.toString('utf8')
+        if (observed === token) break
+      } catch { /* marker not written yet */ }
+      await sleep(500)
+    }
+    let uiText = ''
+    let uiSignal = false
+    for (let i = 0; i < 20 && !uiSignal; i += 1) {
+      uiText = await gui.evaluate(`document.body?.innerText || ''`)
+      uiSignal = uiText.includes('S1_DONE') || uiText.includes('S1_UI_DONE')
+      if (!uiSignal) await sleep(250)
+    }
+    expect(observed === token, { observed, token, uiSignal, uiSnippet: uiText.slice(-300) },
+      'GUI-triggered tool call did not execute inside WSL with the expected nonce')
+    emit('S1-NORMAL', { ok: true, reading: { nonceLanded: true, uiSignal, sendLabel: sent.sendLabel } })
+  } finally {
+    gui.close()
+    await wsl(`rm -rf '${wsLinux}' '${marker}'`)
+  }
+}
+
+main().catch(error => emit('S1-NORMAL', { ok: false, error: error.message, reading: error.reading ?? null }))

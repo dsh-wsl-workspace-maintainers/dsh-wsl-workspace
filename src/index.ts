@@ -1430,7 +1430,13 @@ export function apply(ctx: Context, config: Config): void {
     }), 'dsh-wsl-workspace: per-session distro env fact')
   }
 
-  const webServer = ctx.get('webServer') as unknown as WebServerService
+  // Optional service: a headless/non-web host mounts no HTTP router. Skip only the dialog route,
+  // and say so by name rather than throwing at plugin load or pretending a route exists.
+  const webServer = ctx.get('webServer') as unknown as WebServerService | undefined
+  if (webServer === undefined) {
+    console.warn('dsh-wsl-workspace: this host exposes no webServer service; the dialog data route is not registered')
+    return
+  }
   ctx.effect(() => webServer.register({
     kind: 'exact',
     path: resolved.route,

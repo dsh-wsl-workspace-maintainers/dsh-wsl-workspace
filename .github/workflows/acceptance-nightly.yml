@@ -1,0 +1,122 @@
+name: acceptance-nightly
+
+on:
+  push:
+    branches: ['release/**']
+  schedule:
+    - cron: '23 2 * * *'
+  workflow_dispatch:
+    inputs:
+      includeHost:
+        description: 'Run host L3 + browser L4 + mutation drills as well (default true)'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: acceptance-nightly-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  boundary-matrix:
+    name: nightly boundaries WSL${{ matrix.wslVersion }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        wslVersion: [1, 2]
+    env:
+      DSH_DRILL_DISTRO: Ubuntu-24.04
+      DSH_EXPECT_WSL_VERSION: ${{ matrix.wslVersion }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - uses: actions/cache@v4
+        with:
+          path: ci/deps/node_modules
+          key: pinned-deps-${{ runner.os }}-${{ hashFiles('ci/deps/package-lock.json') }}
+      - name: install pinned host packages
+        run: node ci/install-pinned.mjs
+      - name: provision Ubuntu-24.04 (WSL generation pinned next)
+        uses: Vampire/setup-wsl@v3
+        with:
+          distribution: Ubuntu-24.04
+          set-as-default: 'true'
+          use-cache: 'false'
+      - name: pin distro to requested WSL generation and keep 9P warm
+        run: ./acceptance/provision-wsl.ps1 -Distro Ubuntu-24.04 -WslVersion ${{ matrix.wslVersion }}
+      - name: run nightly L2 extensions, races and contract drift
+        run: ./acceptance/run-nightly.ps1 -Root "$PWD"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: acceptance-nightly-wsl${{ matrix.wslVersion }}
+          path: acceptance/results/nightly-*.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  host-and-detector:
+    name: nightly host L3 + GUI L4 + 8 mutation drills (WSL2)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.includeHost }}
+    env:
+      DSH_DRILL_DISTRO: Ubuntu-24.04
+      DSH_EXPECT_WSL_VERSION: 2
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - uses: actions/cache@v4
+        with:
+          path: ci/deps/node_modules
+          key: pinned-deps-${{ runner.os }}-${{ hashFiles('ci/deps/package-lock.json') }}
+      - name: install pinned host packages
+        run: node ci/install-pinned.mjs
+      - name: install pnpm
+        run: |
+          npm i -g pnpm@11
+          Push-Location $env:RUNNER_TEMP; pnpm --version; Pop-Location
+      - uses: actions/cache@v4
+        with:
+          path: ~/.dsh-acceptance-host-cache/pnpm-store
+          key: acceptance-pnpm-store-${{ runner.os }}-${{ hashFiles('ci/pinned-deps.json') }}
+          restore-keys: acceptance-pnpm-store-${{ runner.os }}-
+      - name: provision WSL2 Ubuntu-24.04
+        uses: Vampire/setup-wsl@v3
+        with:
+          distribution: Ubuntu-24.04
+          set-as-default: 'true'
+          use-cache: 'false'
+      - name: keep 9P warm and force WSL2 default distro
+        run: ./acceptance/provision-wsl.ps1 -Distro Ubuntu-24.04 -WslVersion 2
+      - name: L3 real host integration
+        run: ./acceptance/run-l3.ps1 -Root "$PWD"
+      - name: L4 browser session E2E S1-S7
+        run: ./acceptance/run-l4.ps1 -Root "$PWD"
+      - name: 8 historical fault-injection drills (detection strength)
+        run: ./acceptance/run-drills.ps1 -Root "$PWD"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: acceptance-nightly-host-detector
+          path: acceptance/results/
+          if-no-files-found: warn
+          retention-days: 14

@@ -126,6 +126,27 @@
         "worlds": 8,
         "collisions": 0
       }
+    },
+    "0.7.15": {
+      "takenAt": "2026-12-23 1512",
+      "head": "ac61650",
+      "tableSha": "7e05f8910fac",
+      "replay": {
+        "caught": 20,
+        "total": 20,
+        "strict": 10,
+        "misses": [],
+        "extras": [
+          "#95 caught",
+          "#96 caught",
+          "#105 caught"
+        ]
+      },
+      "contract": {
+        "services": 22,
+        "worlds": 8,
+        "collisions": 0
+      }
     }
   }
 }
