@@ -18,6 +18,9 @@ let perTurnToolBaseline = null
 let lastScripted = { role: 'assistant', content: 'STUB_FALLBACK' }
 let lastToolTexts = []
 const seen = []
+// Per-conversation scripts for multi-session tests (S6). Keyed by a unique token in
+// the session's user prompt so interleaved sessions never overwrite each other's cursor.
+const sessionScripts = new Map()
 
 function sendJson(res, status, body) {
   const text = JSON.stringify(body)
@@ -52,7 +55,16 @@ const server = http.createServer(async (req, res) => {
   let json = {}
   try { json = JSON.parse(body || '{}') } catch { /* ignore */ }
 
+  if (req.method === 'POST' && req.url === '/__session') {
+    if (json.reset === true) sessionScripts.clear()
+    if (typeof json.key === 'string' && Array.isArray(json.steps) && json.steps.length >= 1) {
+      sessionScripts.set(json.key, { steps: json.steps, lastToolCount: null, pos: 0 })
+    }
+    sendJson(res, 200, { ok: true, sessions: sessionScripts.size })
+    return
+  }
   if (req.method === 'POST' && req.url === '/__queue') {
+    sessionScripts.clear()
     queue = Array.isArray(json.messages) ? [...json.messages] : []
     perTurn = Array.isArray(json.perTurn) && json.perTurn.length >= 2 ? [...json.perTurn] : null
     perTurnToolBaseline = null
@@ -82,7 +94,23 @@ const server = http.createServer(async (req, res) => {
     if (perTurn && perTurnToolBaseline === null) perTurnToolBaseline = toolCount
     const advanced = perTurn !== null && toolCount > perTurnToolBaseline
     if (advanced) perTurnToolBaseline = toolCount
+    let sessionMessage = null
+    if (!isTitle && sessionScripts.size > 0) {
+      const userText = (json.messages ?? [])
+        .filter(m => m.role === 'user')
+        .map(m => typeof m.content === 'string' ? m.content : JSON.stringify(m.content))
+        .join('\n')
+      for (const [key, st] of sessionScripts) {
+        if (!userText.includes(key)) continue
+        const tc = toolCount
+        if (st.lastToolCount === null) st.lastToolCount = tc
+        else if (tc > st.lastToolCount) { st.pos += (tc - st.lastToolCount); st.lastToolCount = tc }
+        sessionMessage = st.steps[Math.min(st.pos, st.steps.length - 1)]
+        break
+      }
+    }
     const message = isTitle ? { role: 'assistant', content: 'L4 session' }
+      : sessionMessage !== null ? sessionMessage
       : perTurn ? (advanced ? perTurn[perTurn.length - 1] : perTurn[0])
       : (queue.shift() ?? lastScripted)
     if (LOGFILE) {

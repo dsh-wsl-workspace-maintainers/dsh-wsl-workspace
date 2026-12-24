@@ -14,12 +14,12 @@ function toolMessage(command, timeoutMs, id) {
   return { role: 'assistant', content: null, tool_calls: [{ id, type: 'function', function: { name: 'bash', arguments: JSON.stringify({ command, description: 'L4 isolation probe', timeoutMs }) } }] }
 }
 
-async function queueTurn(command, timeoutMs, id, finalText) {
-  const q = await fetch(`${STUB}/__queue`, {
+async function queueSessionScript(key, command, timeoutMs, id, finalText) {
+  const r = await fetch(`${STUB}/__session`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ perTurn: [toolMessage(command, timeoutMs, id), { role: 'assistant', content: finalText }] }),
-  }).then(r => r.json())
-  expect(q.queued === 0, q, 'stub perTurn setup failed')
+    body: JSON.stringify({ key, steps: [toolMessage(command, timeoutMs, id), { role: 'assistant', content: finalText }] }),
+  }).then(x => x.json())
+  expect(r.ok === true, r, 'stub per-session script setup failed')
 }
 
 async function main() {
@@ -40,13 +40,19 @@ async function main() {
   try {
     await dismissDialogs(gui)
 
-    // Session A: long-running child in workspace A.
-    await queueTurn(
-      `export DSH_DRILL_TOKEN='${tA}'; printf '%s|%s\\n' '${tA}' "$PWD" > '${markerA}'; sleep 25; printf '%s' '${tA}' > '${doneA}'`,
-      30_000, 'call_s6_a', 'S6_A_DONE')
+    // A must still be running after B's cold workspace creation on a slow runner, so
+    // it sleeps well past any plausible B setup time and only ends by our explicit cancel.
+    await fetch(`${STUB}/__session`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ reset: true }),
+    })
+    const keyA = `S6KEYA_${tA}`
+    const keyB = `S6KEYB_${tB}`
+    await queueSessionScript(keyA,
+      `export DSH_DRILL_TOKEN='${tA}'; printf '%s|%s\\n' '${tA}' "$PWD" > '${markerA}'; sleep 600; printf '%s' '${tA}' > '${doneA}'`,
+      240_000, 'call_s6_a', 'S6_A_DONE')
     const a = await createAndSelectWorkspace(gui, `\\\\wsl.localhost\\${DISTRO}\\tmp\\${wsA}`, wsA)
     expect(a.selected, a, 'workspace A not selected')
-    const sentA = await sendPrompt(gui, 'run the S6 session A long check')
+    const sentA = await sendPrompt(gui, `run the S6 session A long check ${keyA}`)
     expect(sentA.ok, sentA, 'session A send failed')
     let startedA = false
     for (let i = 0; i < 40 && !startedA; i += 1) {
@@ -61,10 +67,10 @@ async function main() {
     expect(Boolean(sessionAKey), { sessionAKey }, 'session A row not found')
 
     // Session B: concurrent workspace/session while A still holds a Linux child.
-    await queueTurn(`printf '%s|%s\\n' '${tB}' "$PWD" > '${markerB}'`, 10_000, 'call_s6_b', 'S6_B_DONE')
+    await queueSessionScript(keyB, `printf '%s|%s\\n' '${tB}' "$PWD" > '${markerB}'`, 20_000, 'call_s6_b', 'S6_B_DONE')
     const b = await createAndSelectWorkspace(gui, `\\\\wsl.localhost\\${DISTRO}\\tmp\\${wsB}`, wsB)
     expect(b.selected, b, 'workspace B not selected')
-    const sentB = await sendPrompt(gui, 'run the S6 session B check')
+    const sentB = await sendPrompt(gui, `run the S6 session B check ${keyB}`)
     expect(sentB.ok, sentB, 'session B send failed')
     let bText = ''
     let uiB = false
@@ -88,8 +94,12 @@ async function main() {
     await sleep(600)
     const cancel = await clickCancel(gui)
     expect(cancel.ok, cancel, 'cancel control not found for session A')
-    await sleep(1500)
-    const survivors = await procToken(tA)
+    let survivors = { count: -1 }
+    for (let i = 0; i < 20; i += 1) {
+      await sleep(500)
+      survivors = await procToken(tA)
+      if (survivors.count === 0) break
+    }
     expect(survivors.count === 0, survivors, 'Linux child of session A survived GUI cancel')
     const bStillIntact = (await readBytes(markerB)).toString('utf8').trim() === expectedB
     expect(bStillIntact, { bStillIntact }, 'cancelling session A damaged session B output')
@@ -138,6 +148,11 @@ async function main() {
     } })
   } finally {
     gui.close()
+    try {
+      const left = await procToken(tA)
+      const pids = left.lines.map(line => line.split(':')[0]).filter(pid => /^\d+$/.test(pid))
+      if (pids.length > 0) await wsl(`kill -9 ${pids.join(' ')} 2>/dev/null || true`)
+    } catch { /* best-effort cleanup after an already-recorded failure */ }
     await wsl(`rm -rf '${wsALinux}' '${wsBLinux}' '${markerA}' '${doneA}' '${markerB}'`)
   }
 }

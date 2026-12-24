@@ -91,7 +91,7 @@ try {
   if ($Only.Count -gt 0) { $probes = @($probes | Where-Object { $Only -contains $_ }) }
   $results = @()
   foreach ($p in $probes) {
-    $budget = if ($p -eq 'p16-s7-tools.mjs') { 320 } else { 150 }
+    $budget = if ($p -eq 'p16-s7-tools.mjs') { 320 } elseif ($p -eq 'p16-s6-isolation.mjs') { 280 } else { 150 }
     $reading = Invoke-AcceptanceProbe $nodeBin (Join-Path $Root "acceptance\probes\$p") $budget $Root
     $results += $reading
     "$($reading.id) | ok=$($reading.ok) | $(if($reading.ok){($reading.reading | ConvertTo-Json -Compress)}else{$reading.error})"
