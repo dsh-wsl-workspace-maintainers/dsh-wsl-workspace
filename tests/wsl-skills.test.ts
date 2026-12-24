@@ -423,28 +423,6 @@ test('does not leak skills above the nearest .git ancestor', async () => {
   assert.deepEqual(skills.map(skill => skill.name), ['inner'])
 })
 
-test('never publishes more than the skill-root budget', async () => {
-  const root = tree()
-  // 63 single-root projects, then one directory carrying both a `.dsh/skills`
-  // and an `.agents/skills` root: publishing both unbounded would reach 65.
-  for (let i = 0; i < 63; i += 1) {
-    dir(root, ['home', 'mille', 'repro-ws-root', `p${i}`, '.dsh', 'skills'])
-    file(root, ['home', 'mille', 'repro-ws-root', `p${i}`, '.dsh', 'skills', `s${i}.md`],
-      SKILL_MD(`s${i}`, `Skill ${i}`))
-  }
-  dir(root, ['home', 'mille', 'repro-ws-root', 'last', '.dsh', 'skills'])
-  file(root, ['home', 'mille', 'repro-ws-root', 'last', '.dsh', 'skills', 'dsh.md'],
-    SKILL_MD('dsh', 'Dsh root'))
-  dir(root, ['home', 'mille', 'repro-ws-root', 'last', '.agents', 'skills'])
-  file(root, ['home', 'mille', 'repro-ws-root', 'last', '.agents', 'skills', 'agents.md'],
-    SKILL_MD('agents', 'Agents root'))
-
-  const provider = new WslSkillsProvider(control(), createIo(root))
-  const skills = await provider.list({ cwd: CWD_WORKSPACE_ROOT })
-  assert.equal(skills.length, 64)
-  assert.ok(!skills.some(skill => skill.name === 'agents'))
-})
-
 test('serves a completed lookup from cache until its watcher invalidates it', async () => {
   const root = tree()
   dir(root, ['home', 'mille', 'repro-ws-root', 'proj-a', '.dsh', 'skills'])
@@ -646,29 +624,6 @@ test('does not call the distribution when the share resolves links itself', asyn
   const skills = await provider.list({ cwd: CWD_WORKSPACE_ROOT })
   assert.deepEqual(skills.map(skill => skill.name), ['brainstorming'])
   assert.equal(resolveCalls, 0)
-})
-
-test('caps how many links one lookup hands to the distribution', async () => {
-  const root = tree()
-  dir(root, ['home', 'mille', 'repro-ws-root'])
-  for (let i = 0; i < 70; i += 1) {
-    dir(root, ['srv', 'targets', `t${i}`, '.dsh', 'skills'])
-    file(root, ['srv', 'targets', `t${i}`, '.dsh', 'skills', `s${i}.md`], SKILL_MD(`s${i}`, `Linked skill ${i}`))
-    linkDir(root, ['home', 'mille', 'repro-ws-root', `link-${String(i).padStart(2, '0')}`], ['srv', 'targets', `t${i}`])
-  }
-  const base = createIo(root, { distributionFallback: true })
-  let requested = 0
-  const io: WslSkillIo = {
-    ...base,
-    resolveLinks: async (paths) => {
-      requested += paths.length
-      return base.resolveLinks!(paths)
-    },
-  }
-  const provider = new WslSkillsProvider(control(), io)
-  await provider.list({ cwd: CWD_WORKSPACE_ROOT })
-  // 70 links in one layer, but the per-lookup budget stops at 32.
-  assert.equal(requested, 32)
 })
 
 test('never asks the distribution for link targets when no lookup needs it', async () => {

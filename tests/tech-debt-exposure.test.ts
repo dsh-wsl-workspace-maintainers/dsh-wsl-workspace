@@ -1,20 +1,11 @@
 /**
- * Tech-debt exposure: the four hazards named in the 2026-10-01 review pass, turned into tests,
- * plus the two boundary cases from that review's own list (interpreter metacharacters, and an
- * existing path past MAX_PATH) that the four numbered hazards do not reach.
+ * Tech-debt exposure: the product-side hazards from the 2026-10-01 review that still have
+ * detection value — two call-site scanners (no argv through a shell, no discarded child reason)
+ * and two decoder contracts (UTF-16LE registry answer, NUL-bearing UTF-8 stream).
  *
- * CONTRACT OF THIS FILE — read before triaging a red.
- *   Nothing here fixes product code. A red line is the reproduction, and the repair direction is
- *   written next to it. Do not weaken an assertion to make CI green, and do not "fix" it inside
- *   the test either. 绝对不要修改业务源代码：这些测试只负责让脆弱写法原形毕露。
- *
- * Every expectation below was measured on Win10 19045 + WSL 2.1.5 + node 24.21.0 before it was
- * written, and two suspects came out sound. The report predicted that `mklink /J` would crash on
- * spaced paths; it does not, because `shell:false` still goes through CreateProcess and Node
- * quotes argv entries containing spaces. The boundary list flagged long paths; a 300-character
- * existing path is read by `statSync` without help. Both are recorded as green contract lines
- * rather than quietly dropped — a suite is allowed to correct the person who wrote the ticket,
- * and a hand-quoted 'fix' for a non-bug would have regressed it.
+ * The two assertions that only measured Node / the OS themselves (spaced operands through
+ * `mklink`, and `statSync` past MAX_PATH) were retired with the deliberate-red ledger: they could
+ * not redden from a product regression, only from an environment change.
  *
  *   node --test --experimental-strip-types tests/tech-debt-exposure.test.ts
  */
@@ -22,17 +13,14 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { readdirSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { decodeWslOutput } from '../src/shared/wsl.ts'
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const isWin = process.platform === 'win32'
 const nul = String.fromCharCode(0)
-
-/** A scratch root whose own name contains a space — the shape CI runners never have. */
 
 /**
  * Every source file these rules are about, with comments blanked rather than deleted.
@@ -85,12 +73,6 @@ function sitesMatching(roots: readonly string[], shape: (line: string) => boolea
   return hits
 }
 
-function spacedScratch(prefix: string): string {
-  const outer = mkdtempSync(join(tmpdir(), `${prefix} with space-`))
-  mkdirSync(join(outer, 'sub dir'))
-  return outer
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // 技术债 A —《npm.cmd 的逃逸》
 // `scripts/verify-install.mjs:43-50` and `scripts/verify-artifact-identity.mjs:45-52` fall back
@@ -137,58 +119,9 @@ test('A+E: no call site hands an argument list to a command interpreter', () => 
       + `Sites found: ${hits.join(', ') || 'none'}`)
 })
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 技术债 B —《空格路径处的 mklink 惨案》, ci/install-pinned.mjs:122-124.
-//
-// MEASURED, PREDICTION REFUTED: the report expected cmd.exe to split the spaced operands and
-// mklink to fail. It does not fail.
-//   cmd /c mklink /J "<dst with space>" "<src with space>"  → status 0, junction created,
-//                                                            resolves as a directory
-// `shell:false` still builds a CreateProcess command line, and Node quotes argv entries that
-// contain whitespace, so mklink receives two operands, not four. The line below therefore asserts
-// the WORKING contract: it is the guard against someone hand-quoting the operands on the strength
-// of the report (Node would then double-quote and mklink really would fail).
-//
-// The debt that IS real, and red in the next test: `{ stdio: 'ignore' }` throws away the only
-// explanation the child can give. Junction links fail for ordinary reasons on a real machine —
-// destination exists, source missing, non-admin account without the privilege, an antivirus
-// holding the path — and all the operator gets is `install-pinned: linking <src> -> <dst> failed`
-// plus exit 1. Measured: the same failing call with stdio captured does carry cmd's own line.
-// Same class as #44's "a red nobody can attribute".
-//
-// REPAIR DIRECTION: drop cmd.exe here entirely. `fs.symlinkSync(src, dst, 'junction')` is the
-// node.exe equivalent (measured: same spaced paths, works), needs no shell, no quoting, and throws
-// an Error carrying `EEXIST`/`EPERM`/`ENOENT` instead of a bare status number. If a real `mklink`
-// semantic is ever required, capture stderr and print it.
-// ─────────────────────────────────────────────────────────────────────────────
-test('B: spaced operands DO reach mklink intact (the refuted prediction, pinned as a contract)', () => {
-  const work = spacedScratch('dsh-tde-mklink')
-  try {
-    const srcDir = join(work, 'linked src')
-    const dst = join(work, 'linked dst')
-    mkdirSync(srcDir)
-    if (isWin) {
-      const linked = spawnSync('cmd', ['/c', 'mklink', '/J', dst, srcDir], { stdio: 'ignore', shell: false })
-      assert.equal(linked.status, 0,
-        `cmd /c mklink /J with spaced operands must succeed (measured status ${linked.status})`)
-      assert.ok(existsSync(dst) && statSync(dst).isDirectory(), 'the junction resolves as a directory')
-      // The trap this line exists to prevent: pre-quoting the operands on top of Node's own quoting
-      // makes it four tokens to mklink. Assert the naive "fix" is not how this works.
-      const preQuoted = spawnSync('cmd', ['/c', 'mklink', '/J', JSON.stringify(dst), JSON.stringify(srcDir)],
-        { stdio: 'ignore', shell: false })
-      assert.notEqual(preQuoted.status, 0,
-        'hand-quoting already-quoted argv must NOT be the repair (it double-quotes); if this goes green, '
-          + 'Node changed its argv quoting and the contract above needs re-measuring')
-    } else {
-      const linked = spawnSync('ln', ['-s', srcDir, dst], { stdio: 'ignore' })
-      assert.equal(linked.status, 0, `ln -s with spaced operands must succeed (status ${linked.status})`)
-      assert.ok(existsSync(dst), 'the link was created')
-    }
-  } finally {
-    rmSync(work, { recursive: true, force: true })
-  }
-})
-
+// 技术债 B — `{ stdio: 'ignore' }` throws away the only explanation the child can give, leaving
+// an operator with an exit number and no cause (the same class as #44's "a red nobody can
+// attribute").
 test('B: no call site discards the reason a child process gave', () => {
   const hits = sitesMatching(['src', 'scripts', 'ci'], line =>
     /stdio:\s*['"]ignore['"]/.test(line) && !/portability-allow/.test(line))
@@ -353,30 +286,3 @@ test('D: a NUL inside a UTF-8 stream does not flip the decode to UTF-16LE', () =
 // rather than as input. `spawn-through-a-shell-with-args` in the scanner lists the sites.
 // ─────────────────────────────────────────────────────────────────────────────
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 边界探测 —《极长路径》, measured rather than assumed.
-// A path built past 300 characters — well over the 260 MAX_PATH line — is still readable by
-// statSync on this machine, so `check` sees it and answers honestly today. This line is GREEN on
-// purpose: it is the tier declaration, and it is the assertion that flips if the volume ever
-// loses long-path transparency. At that point the review's `exists:false` fold becomes reachable
-// from an ordinary deep working tree, and this becomes the red the product round needs.
-// ─────────────────────────────────────────────────────────────────────────────
-test('boundary: an existing path past the 260-character line is still seen as existing', () => {
-  const work = mkdtempSync(join(tmpdir(), 'dsh-tde-longpath-'))
-  try {
-    let cursor = work
-    for (let depth = 0; depth < 40 && cursor.length <= 300; depth += 1) {
-      cursor = join(cursor, 'segment-directory-name')
-      mkdirSync(cursor)
-    }
-    assert.ok(cursor.length > 260, `the fixture is past MAX_PATH (${cursor.length} characters)`)
-    const leaf = join(cursor, 'leaf.txt')
-    writeFileSync(leaf, 'x', 'utf8')
-    assert.equal(existsSync(leaf), true, 'the deep file exists as far as the OS is concerned')
-    assert.doesNotThrow(() => statSync(leaf),
-      `statSync must read a ${cursor.length}-character path — measured today it does; if this `
-        + 'goes red, src/index.ts:319-325 is reachable from an ordinary deep tree')
-  } finally {
-    rmSync(work, { recursive: true, force: true })
-  }
-})

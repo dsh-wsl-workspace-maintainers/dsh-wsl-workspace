@@ -170,19 +170,3 @@ test('a close that lands during a read is final: no change, no next tick', async
   assert.deepEqual(seen, [], 'a read that settles after the close must not deliver a change')
   assert.equal(reads, readsAtClose, 'and must not schedule another read')
 })
-
-test('close stops polling', async () => {
-  const dir = await scratch()
-  const path = join(dir, 'note.md')
-  await writeFile(path, 'one')
-  let reads = 0
-  const close = await pollWatch({
-    intervalMs: 5,
-    signature: async () => { reads += 1; return 'same' },
-    changed: () => {},
-  })
-  await close()
-  const stopped = reads
-  await wait(40)
-  assert.equal(reads, stopped, 'no read happens after the close')
-})

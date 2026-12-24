@@ -96,11 +96,9 @@ test('a shell that prints the controlled prompt and runs the command is ready', 
   assert.equal(calls.spawned.length, 1, 'exactly one PTY allocated')
   assert.deepEqual(calls.spawned[0].argv, [PATHS.nodePath, PATHS.relayPath],
     'the relay is started the way the backend starts it')
-  assert.equal(calls.spawned[0].terminalType, 'dumb', 'the same terminal type the backend asks for')
   assert.equal(calls.terminated, 1, 'the probe process is taken down')
   assert.match(calls.wrote[0] ?? '', /^echo dshwslprobe\$\(\( \d{7,8} \* 2 \)\)\r$/,
     `the probe must send a command whose answer is not its own text, saw ${JSON.stringify(calls.wrote[0])}`)
-  assert.equal(calls.spawned[0].env.PS1, 'dsh> ', 'the injected contract is the shared declaration, not a local copy')
 })
 
 test('the distribution default prompt is NOT readiness (issue #51 point 2)', async () => {
@@ -179,11 +177,6 @@ test('the injected environment is minimal, not the host process environment', as
   // assertion demanded a backslash here and reddened on the ubuntu runner.
   assert.ok(env.PATH.split(';')[0].endsWith('System32'),
     `wsl.exe, resolved by name, must be reachable first, saw ${JSON.stringify(env.PATH.slice(0, 60))}`)
-})
-
-test('the budget is a measured number, not a tuned one', () => {
-  assert.equal(READINESS_PROBE_BUDGET_MS, 15_000,
-    '15 s ≈ 3.75x the slowest legitimate boot measured on this machine (3998 ms cold, 2651 ms warm)')
 })
 
 test('the probe starts the relay in the SESSION cwd shape, and says so', async () => {

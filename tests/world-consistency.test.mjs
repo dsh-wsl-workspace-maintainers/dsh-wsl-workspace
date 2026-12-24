@@ -20,8 +20,7 @@
  *
  * Two cells are known to disagree with the table. They are registered with the reason and the owning
  * ticket instead of being softened into the expectation: `REGISTERED_GAPS` must redden when the cell
- * starts agreeing, so a paid debt cannot be left declared (the arithmetic `tests/deliberate-reds.mjs`
- * established for the seam suite).
+ * starts agreeing, so a paid debt cannot be left declared (bidirectional red arithmetic).
  *
  * The fixture models a **session**, which is why the drive cells set `DSH_WSL_DISTRO`: the host's own
  * env contributor derives it from the same store (`src/index.ts` `shellEnv.register`), and a session

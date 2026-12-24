@@ -85,8 +85,8 @@ L0 产物同一性      源码重建 == 提交的 lib == 打包 tarball（哈希
 | 层 | 运行环境 | 被测 | 独立验收依据（Oracle） | 能发现 | 不能发现 | CI 位置 |
 |---|---|---|---|---|---|---|
 | **L0 产物同一性** | ubuntu，无 WSL | 打包产物 | 同一源码两次独立重建的 `lib/` 哈希；`npm pack` 结果解包后与提交 `lib/` 逐字节；安装后解析到的文件哈希。**不读产品自检脚本的结论** | F7：陈旧的 `lib/`、漏 chunk、`files` 漏项、tarball 与提交不一致 | 运行时行为、装不装得上 | PR（分钟级） |
-| **L1 边界原语** | ubuntu，纯 Node | 路径映射、编码嗅探、帧编解码、stdin 上限判定、spill 指针文本 | 数学性质（往返恒等、合法域上互逆、帧中无 LF）+ 用真实工具产出的**固定字节**（如 `wsl -l -q` 的 UTF-16LE、`od` 的字节）作期望；与原生命令输出比对 | F1/F2 的纯逻辑错误；回归的快速护栏 | 任何跨进程/传输/宿主/权限问题；**不算验收证据** | PR（秒级） |
-| **L2 真实边界探针** | Windows + 真发行版，不启宿主 | 产品边界原语：一次性 exec、持久管道 shell、stdin 暂存、取消/超时、发行版查询与编码、UNC 共享读写/搜索 | **第二进程旁路**：另一条 `wsl.exe -d <d> -e bash /tmp/ref.sh` 跑同一脚本文件（不经被测 argv 拼装）做参考执行；独立 `wsl.exe` 读文件 `sha256sum`/`stat`/`find`；`/proc/*/cmdline|environ` 扫随机 token；Windows 侧进程表查遗留 `wsl.exe` | F1 的解析与落点、F2 字节/编码/截断与 spill 完整性、F3 终止分类/取消/清理/复用、F5 轮询与单次副作用 | 宿主服务装配、路由/工具层、客户端、Desktop 特有路径 | PR（WSL2 核心集）+ nightly（WSL1/2 全量、竞态重复） |
+| **L1 边界原语** | ubuntu，纯 Node | 路径映射、编码嗅探、帧编解码、stdin 上限判定、spill 指针文本 | 数学性质（往返恒等、合法域上互逆、帧中无 LF）+ 用真实工具产出的**固定字节**（如 `wsl -l -q` 的 UTF-16LE、`od` 的字节）作期望；与原生命令输出比对 | F1/F2 的纯逻辑错误；回归的快速护栏 | 任何跨进程/传输/宿主/权限问题；**不算验收证据** | PR（秒级，`test:unit` 压缩后的纯逻辑桶 + `test:seams` 离线接缝） |
+| **L2 真实边界探针** | Windows + 真发行版，不启宿主 | 产品边界原语：一次性 exec、持久管道 shell、stdin 暂存、取消/超时、发行版查询与编码、UNC 共享读写/搜索 | **第二进程旁路**：另一条 `wsl.exe -d <d> -e bash /tmp/ref.sh` 跑同一脚本文件（不经被测 argv 拼装）做参考执行；独立 `wsl.exe` 读文件 `sha256sum`/`stat`/`find`；`/proc/*/cmdline|environ` 扫随机 token；Win32_Process 进程表独立观测 Windows 侧句柄（P18，nightly 非阻塞，见 §9） | F1 的解析与落点、F2 字节/编码/截断与 spill 完整性、F3 终止分类/取消/清理/复用、F5 轮询与单次副作用 | 宿主服务装配、路由/工具层、客户端、Desktop 特有路径 | PR（WSL2 核心集）+ nightly（WSL1/2 全量、竞态重复） |
 | **L3 宿主集成** | Windows + 真宿主实例（`dsh web` 或 headless host）+ 真 WSL，必要时真安装 tarball | 插件装载/生成、fs/shell/sandbox/skills/search/image/jobs/subprocess/route；工作区登记与模式；会话世界解析；watch 轮询 | **旁路事实**：直接 `wsl.exe` 看 Linux 文件/进程；独立 HTTP 客户端带 token 调路由并核对响应；从 `DSH_HOME` 磁盘记录核对登记/删除；对安装路径文件算哈希；用随机 nonce 标记「只有真执行才写得出」 | F1、F2 末段、F3 清理、F4 装配/注册/服务缺席、F5 副作用/登记、F6 的后端部分（状态与刷新） | 真实用户点击路径、浏览器渲染/交互、Desktop 打包形态 | PR（核心 4–6 条）+ nightly 全量 |
 | **L4 浏览器会话 E2E** | Windows + 真宿主 `dsh web` + 无头 Chromium/Edge（CDP）+ 真 WSL + 真安装产物 | 从安装插件到界面操作、会话创建、工具执行、结果展示、刷新/重启恢复的整条链路 | **双证并行**：界面只作信号；验收读旁路：`wsl.exe` 读文件 nonce/哈希/退出码、`/proc` 无残留进程、临时文件增量 0、独立 HTTP 路由与磁盘会话记录；刷新后由**新页面实例**重查状态与再次执行副作用 | F6 的界面与恢复、F4 在真实装载/派发路径的形状、F3 在会话层的清理与归因、#129/#142/#150 类链路缺陷 | 像素/布局细节、真实模型答案质量、桌面壳专属行为、偶发率低于阈值的竞态 | 发布前（必跑核心场景）；PR 可选 1 条最短链路（若时间允许） |
 | **M 周期/发布后置** | 自托管或 `windows-latest` 尝试 | 官方 Desktop 安装包（Electron/asar/PTY relay）、多上游版本、多发行版 | Desktop 安装包内真实 `app.asar` 读出的宿主版本、真实 Desktop 进程与日志、旁路 WSL 事实 | Desktop 特有：Electron 解释器选择、asar 读取、PTY 启停 | 对下层不是前提；不把它当日常门禁 | 周期/发布前；失败记录为已知缺口而非主门禁红 |
@@ -160,8 +160,8 @@ Mock/替身只能出现在 L1 的纯逻辑与 L4 的模型桩（固定输出工�
 
 | 触发 | 跑什么 | 预算目标 | 说明 |
 |---|---|---|---|
-| **PR（每次）** | ① ubuntu：L0 产物同一性 + L1；② windows-latest + WSL2：L2 核心（P1–P8 中 5–6 条）+ L3 核心（P11/P12/P14 中 2–3 条，真宿主、真安装产物） | 墙钟 ≤ 12–15 分钟；探针脚本 ≤ 6 个 | 只保「改坏了立刻红」的高价值机制；不跑 WSL1、不跑竞态重复、不跑浏览器（除非单条最短链路能压进 5 分钟内） |
-| **nightly / 手动** | L2 + L3 全量（WSL1 与 WSL2 各一遍；多发行版可选）；P6/P8/P15 的 50–100 次竞态实验；契约漂移检查（上游版本变了必须显式失败） | 30 分钟内 | WSL1/WSL2 结果分开记录（`wchan`/PTY/时序语义不同，是**合法的平台差异**）；每条读数带「测于」版本/内核 |
+| **PR（每次）** | ① ubuntu：L0 产物同一性 + L1（压缩后的纯逻辑桶 + 离线接缝）；② windows-latest + WSL2：L2 核心 + L3 核心（真宿主、真安装产物） | 墙钟 ≤ 12–15 分钟 | 只保「改坏了立刻红」的高价值机制；不跑旧真机兼容矩阵、宿主接缝探针、WSL1、竞态重复、浏览器 |
+| **nightly / 手动** | 旧真机兼容矩阵（`compat-wsl-matrix`：WSL1/WSL2 × src/lib 全量）+ 宿主接缝（`host-seams`：realm/confine/rc2/profile 隔离）；L2 + L3 全量（WSL1/2）；P6/P8/P15 竞态实验；契约漂移检查；P18 句柄观测（`continue-on-error`，见 §9） | 30–60 分钟 | WSL1/WSL2 结果分开记录（`wchan`/PTY/时序语义不同，是**合法的平台差异**）；每条读数带「测于」版本/内核；PR 保留的 L2/L3 核心与 nightly 全量互补 |
 | **发布前** | L0 + L2/L3 全量 + **L4 会话 E2E**（真实 tarball 安装 → `dsh web` → 无头浏览器 CDP → WSL 执行 → 独立核验 → 刷新/重启恢复）；可选 M（Desktop/跨版本） | 30–45 分钟 | L4 失败阻断发布；M 结果单列，失败登记为发布风险由人决定，不与底层混淆 |
 | **周期 M** | 官方 Desktop 安装包解包运行、跨上游 dsh 版本、第二发行版/机器 | 独立预算 | 不进入 PR 关键路径 |
 
@@ -237,6 +237,9 @@ F1 世界/路径错位；F2 字节/编码/截断/spill 不完整；F3 终止归�
 - 升级/回滚、多用户切换、多发行版并存的全矩阵；只做事前声明的前置与抽样。
 - 契约过期：若产品/宿主升级改变了行为而探针未更新，会表现为红（正确，作为 drift）或若前置层被判 SKIP 则必须显式标注「未验证」，禁止算作通过。
 
+**已观测到的上游/宿主侧差距（非本插件可修，不阻塞门禁）**
+- P18（`probes/p18-win32-handles.mjs`）以 Win32_Process 进程表为独立读数，对发布产物 `lib/wsl-relay.js` 做 6 轮自然退出（不调用 `terminal.kill()`）。2026-12-24 本机实测 2 轮即留下 2 个 `conhost.exe --headless --width 80 --height 24`，数量与轮数一致，命令行尺寸与探针终端尺寸精确对应；而 P17 在 `finally` 中调用 `terminal.kill()` 后无残留。根因是 node-pty #965（自然退出不调用 `ClosePseudoConsole`），DSH 宿主 `dsh-subprocess-local/src/terminal.ts` 的 `dispose()` 通过 `kill()` + 进程表验证规避了强杀路径，但无法修复用户自行 `exit` 的自然退出路径。P18 保留严格判据，挂在 `acceptance-nightly.yml` 的 `continue-on-error` 观测步，不制造永久红灯，也不把泄漏记作通过。
+
 **主要自欺风险与防线**
 | 风险 | 防线 |
 |---|---|
@@ -252,7 +255,7 @@ F1 世界/路径错位；F2 字节/编码/截断/spill 不完整；F3 终止归�
 ## 10. 实施顺序（只有过门槛才开工）
 
 1. **§8 的 8 个 drill 已通过（8/8 CAUGHT）**，入口 `acceptance/run-drills.ps1`（D8 需顶层 PowerShell 启动 Electron，以 `| Out-File` 保活并隔离 `APPDATA`）。
-2. **最小切片已实施并在 D1/D6 修复后全绿（2026-12-23）**：L2 P1–P8 加 P17 真 ConPTY relay（`node acceptance/run-l2.mjs`）；L3 P11A/P11/P12/P14（`pwsh -File acceptance/run-l3.ps1`，4/4 绿）；L4 S1–S6 加 S7（搜索全链路 + `wsl_terminal` 交互终端，共 7/7 绿，`pwsh -File acceptance/run-l4.ps1`）。L0 由 `node acceptance/run-l0.mjs` 在一次性源码副本里跑三路打包成员哈希、干净安装和工作树零改动校验；`lib == HEAD` 在 CI 检出后由 `verify-lib-sync` 先行检查。
+2. **最小切片已实施并在 D1/D6 修复后全绿（2026-12-23）**：L2 P1–P8 + P2B（`WSL_UTF8=1` 双向编码真机验证）加 P17 真 ConPTY relay（`node acceptance/run-l2.mjs`）；P18 为 nightly 非阻塞句柄观测；L3 P11A/P11/P12/P14（`pwsh -File acceptance/run-l3.ps1`，4/4 绿）；L4 S1–S6 加 S7（搜索全链路 + `wsl_terminal` 交互终端，共 7/7 绿，`pwsh -File acceptance/run-l4.ps1`）。L0 由 `node acceptance/run-l0.mjs` 在一次性源码副本里跑三路打包成员哈希、干净安装和工作树零改动校验；`lib == HEAD` 在 CI 检出后由 `verify-lib-sync` 先行检查。
 3. **nightly 与 GitHub Actions 已落地（2026-12-23）**：`pwsh -File acceptance/run-nightly.ps1` 串起 P1–P8、P9/P10/P13/P15/P17、60 次竞态与契约/能力漂移检查，本机 **15/15 绿**；`-WithHost` 通过**独立 `pwsh -File` 子进程**追加 L3 与 L4（避免共享 runspace 串扰）。正式工作流：`.github/workflows/ci.yml` 内的 `acceptance-l0`、`acceptance-wsl2-core`（并给静态桶新增零豁免 `npm run typecheck`）、`.github/workflows/acceptance-nightly.yml`（WSL1/WSL2 矩阵 + L3/L4 + drills）、`.github/workflows/acceptance-release.yml`（L0 + L2/L3/L4 + drills），后者在 `release.yml` 中作为 `publish.needs` 阻断发版。L3/L4/D8 默认通过 `acceptance/lib/npm-host.ps1` 用 pnpm 安装钉版 `@deepseek-ai/dsh` 完整闭包（`ci/pinned-deps.json`），不再绑死本机 Desktop 安装目录。
 4. **门禁取舍（0.7.15 修订）**：新跨系统验收作为硬门禁接入 `checks` 与发布流程；旧 `tests/` 中的廉价静态/行为桶**本版本保留**，不在同一发版中删除安全网。原因：新套件已证明发现力更强且体量约 1/11，但 replay 20 缺陷语料、locales/文案、安全与升级回滚仍不在新探针内；后续单独评审退役范围。`typecheck`（0 错误）、`verify-lib`、可移植性强制子集保持必跑。M 项按发布节奏单列，不阻塞 L2/L3。
 5. **M 层 Desktop/Electron 真实桌面会话已实施（2026-12-23）**：入口 `powershell -File acceptance/run-m.ps1`，探针 `acceptance/probes/m-desktop-e2e.mjs`（`M-DESKTOP`）。启动完整打包桌面壳（非 `dsh web`），真实 OS 窗口 + `dsh-app://app/` 自定义协议渲染进程 + CDP 直连窗口驱动；`profiles/desktop` 用 `dsh plugin --profile web add` 安装 tarball 后按桌面主进程规则插入 `@deepseek-ai/dsh-desktop-host` bundle 构建（`dsh plugin --profile desktop add` 被宿主禁止）。验收读数：① OS 窗口句柄属于本隔离实例（`--user-data-dir` 匹配）且 `lib/index.js` 含 tarball 标记，`.dww-action` 对话框在健康桌面壳下零 `.dww-error`；② 桌面窗口内 GUI 发提示触发 WSL 命令，nonce 落盘由独立 `wsl.exe` 读回，2 s 超时后 `/proc` token 进程 0；③ GUI 取消后 `/proc` token 进程 0，窗口 `location.reload()` 后插件入口恢复。关键环境陷阱：WorkBuddy 会话进程继承 `ELECTRON_RUN_AS_NODE=1`，必须 `Remove-Item Env:ELECTRON_RUN_AS_NODE` 才能进入 Electron 桌面模式（否则以 Node 模式静默 exit 0，报 `bad option: --remote-debugging-port`）。M 仍不阻塞 L2/L3/L4。

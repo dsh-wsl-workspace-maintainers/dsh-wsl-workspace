@@ -9,10 +9,10 @@
 | 类别 | 闸（npm script） | 跑在哪 |
 | --- | --- | --- |
 | A 宿主漂移（契约、名字、注册） | `test:contract` `test:readings` `test:unit` `test:node` `verify:install` `test:compat` `upstream-drift`（drift.yml，每周三） | ubuntu + pinned 闭包；compat 每周 windows；drift 每周 ubuntu |
-| B 断言不可能失败（空断言、假绿） | `test:replay`（尺子本身） `test:docs-claims` `deliberate-reds` 台账（`test:seams` 末尾） `typecheck:gate` | 维护者本地 / ubuntu |
+| B 断言不可能失败（空断言、假绿） | `test:replay`（尺子本身） `test:docs-claims` `test:seams`（零红门禁） `typecheck:gate` | 维护者本地 / ubuntu |
 | C 输入形状（工作区路径、盘符、UNC） | `test:world` `test:shapes` `test:install` | ubuntu + pinned 闭包；`test:shapes` 真机臂本地 |
 | C 前端状态机（渲染出的文字） | `test:client` | ubuntu |
-| D 真机现形（发行版、9P、ConPTY） | `test:session` `test:win32` `test:wsl` 的 `*-real` 驱动 `test:seams` 的三台探针 | windows-latest，WSL1/WSL2 × src/lib 两平面 |
+| D 真机现形（发行版、9P、ConPTY） | `test:session` `test:win32` `test:wsl` 的 `*-real` 驱动 `test:host-seams` 的三台真宿主探针 | windows-latest + `acceptance-nightly.yml#compat-wsl-matrix`，WSL1/WSL2 × src/lib 两平面 |
 | 卫生（已回本，不算覆盖） | `verify` `verify:lib-sync` `verify:artifact` `verify:plane` `test:matrix` `lint:portability` `script-reachability` `check-unit-closure` | ubuntu |
 
 体积基线：见 `ci/apparatus-size.json`（当前 **2.02 倍**，含前十重文件的逐行读数）。数字只记在那份记录里，这张表不抄第二遍；红线见文末。
@@ -27,12 +27,13 @@
 | `npm run test:contract` | TypeScript 看不见的半张契约：`ctx.get('…')` 服务名、世界行的 `name:`、同一个世界两行抢一个工具名 | ubuntu `runtime-tests`，**发布前也跑**（`release.yml`） | 先看 `ci/host-contract.json` 的 diff；漂移行会点名对应的重放单元。冲突没登记就红，登记过的洞自己合上也会红 |
 | `npm run test:readings` | 每次发布的两项固定读数：重放命中率、契约闸看到的名字/世界/冲突数 | ubuntu `runtime-tests`，发布前 | 红=没录读数、读数是按别一把尺取的（`tableSha` 变了）、或契约现读数与记录不符。修法就是 `npm run release:readings` 重录一次 |
 | `npm run test:install` | 安装形状：清单表面（真依赖、不得在调用点 import 宿主包）＋ profile 形树的加载 | ubuntu `runtime-tests` | #47/#89 那一族；`P1-P7` 前提是 fixture 的问题不是产品的问题 |
-| `npm run test:node` | 宿主包在场时的装配：shell 执行形、jobs、search、terminal、client 生命周期、`host-materialize`（含 #78 的挂载格）、fallback 与 execute 接缝 | ubuntu `runtime-tests` | 每个 `assert(...)` 的第二参数就是结论；`--pty`/默认两档分别跑 |
-| `npm run test:seams` | 六套接缝驱动（route-envelope、search-run-fakes、tech-debt-exposure、三台真宿主探针）＋故意红台账：观察到的红必须等于声明的红 | ubuntu `runtime-tests` | 台账会写"一票红无人认领"；要么修要么进 `tests/deliberate-reds.mjs` 并附债与修法 |
-| `npm run test:win32` | Windows 语义：技能目录扫描、fs 策略、relay 解释器与持久 shell 降级 | windows `wsl-gate` | #10/#12/#25/#40 那一族；在 ubuntu 上它本就该缺席 |
-| `npm run test:session` | 一个真宿主、一个真会话、六个工具格（bash/read/grep/glob/read_image/job_output）＋每格的耗时上限 | windows `wsl-gate`（需发行版） | `notMeasured` 只许是声明过的格；耗时超上限就是 #25 那一类回来了 |
-| `npm run test:profile` | profile 形树里"调用时才 import 宿主包"的隔离后果 | ubuntu `runtime-tests` | 前提行 P1-P7 红了是装置问题 |
-| `npm run test:wsl`（`*-real` 驱动） | 真实发行版上的 fs/search/skills/relay/bash/ConPTY 现场 | windows `wsl-gate`，WSL1 与 WSL2 分别 | 每格自己声明断的是"读法起作用"还是"读法声明"；artifact `wsl-gate-logs-*` 里能看出是哪台 |
+| `npm run test:node` | 宿主包在场时的装配：shell 执行形、jobs、search、terminal、client 生命周期、execute 接缝 | ubuntu `runtime-tests` | 每个 `assert(...)` 的第二参数就是结论；宿主接缝已降频到 nightly |
+| `npm run test:seams` | 三套离线接缝驱动（route-envelope、search-run-fakes、tech-debt-exposure）：所有套件零红、零 harness 死亡；平台能力 skip 打印警告但不误判为 Bug | ubuntu `runtime-tests` | 任何命名红或 harness 死亡即失败；合理平台 skip 只告警 |
+| `npm run test:host-seams` | 宿主启动接缝（realm/confine/rc2 消费者、consumer-coverage、profile 形树隔离、materialize/declare/fallback） | ubuntu `acceptance-nightly.yml#host-seams` | 前提行 P1-P7 红了是装置问题；不进 PR 关键路径 |
+| `npm run test:win32` | Windows 语义：技能目录扫描、fs 策略、relay 解释器与持久 shell 降级 | windows `acceptance-nightly.yml#compat-wsl-matrix` | #10/#12/#25/#40 那一族；在 ubuntu 上它本就该缺席 |
+| `npm run test:session` | 一个真宿主、一个真会话、六个工具格（bash/read/grep/glob/read_image/job_output）＋每格的耗时上限 | windows `acceptance-nightly.yml#compat-wsl-matrix`（需发行版） | `notMeasured` 只许是声明过的格；耗时超上限就是 #25 那一类回来了 |
+| `npm run test:profile` | profile 形树里"调用时才 import 宿主包"的隔离后果（包含在 `test:host-seams` 内） | ubuntu `acceptance-nightly.yml#host-seams` | 前提行 P1-P7 红了是装置问题 |
+| `npm run test:wsl`（`*-real` 驱动） | 真实发行版上的 fs/search/skills/relay/bash/ConPTY 现场 | windows `acceptance-nightly.yml#compat-wsl-matrix`，WSL1 与 WSL2 分别 | 每格自己声明断的是"读法起作用"还是"读法声明"；artifact `wsl-gate-logs-*` 里能看出是哪台 |
 | `npm run test:compat` | 指定宿主版本上装→起→探→卸→再探 | windows，每周 3 个版本窗口 | 只有 `PASS compatible` 算绿；八种判词大多数是环境问题，不是接口漂移 |
 | `upstream-drift`（drift.yml，每周三 03:37） | 上游**未声明**的漂移：registry 上越过 pinned 的最高版本（看 `versions` 而非 dist-tag——rc.3 比 latest 早到一天），锁步组改写后装上，跑 world/contract/node，一版一 issue（绿=窗口可升，红=有人要适配，FAMILY-INCOMPLETE=上游发一半下周再看） | ubuntu（ephemeral、无 pinned 缓存，故意的） | issue 正文带每道门禁的红名与 #56/#87/#60 的历史形态；探测脚本本身的状态机与"只动锁步组"的边界写在 `scripts/probe-upstream.mjs` 头注 |
 | `npm run test:replay` | 尺子：20 枚真实缺陷重放 | **不进 CI**（它改写工作树，约 5 分钟），发布前由 `release:readings` 跑一次 | 只信"植入后必须有闸红"；`--dry` 抓过时植点，`DSH_REPLAY_SKIP_GATES` 回答"这道闸承不承重" |
@@ -43,7 +44,7 @@
 
 | 平面 | 询到它的耗时 | 接住的植入 | 其中独占（日常闸接不住的） |
 | --- | --- | --- | --- |
-| `test:seams`（route-envelope / search-run-fakes / tech-debt-exposure / 三台真宿主探针） | 851 s | **3**（#35 `execFile` 结果形、#36 UTF-16 解码、#105 世界组重复） | **0** |
+| `test:seams`（当时含三台真宿主探针；现已拆至 nightly `test:host-seams`） | 851 s | **3**（#35 `execFile` 结果形、#36 UTF-16 解码、#105 世界组重复） | **0** |
 | `test:session`（一个真宿主一个真会话六格） | 183 s | **0** | **0** |
 | `test:wsl`（`test:wsl` 链的 10 台真机驱动；CI windows+WSL2，replay-plane dispatch，run 40060136498） | 1 699 s | **4** 枚植入（单元口径 2/20：#10、#35 整单元；#86、#36 各一半） | **0** |
 

@@ -23,7 +23,9 @@
 - 只跑 `--verify-only` 之类的旁路，**不算**验过（`install-pinned --verify-only` 就不走 `runNpm`）
 - 用注入式夹具验函数时，夹具**不得**补齐被测代码缺少的绑定；要么只注入纯数据，要么真跑文件
 
-## S3 修债必须同提交改账本
+## S3 修债必须同提交改账本（0.7.15 起账本已退役）
+
+故意红账本 (`tests/deliberate-reds.mjs`) 在十条债务全部还清后已删除；`npm run test:seams` 现要求零红、零 harness 死亡，合理平台 skip 只告警。以下为历史机制说明，双向仲裁的思想仍适用于 `docs/claims` 等其他账本：
 
 `tests/deliberate-reds.mjs` 的仲裁规则是双向的：
 

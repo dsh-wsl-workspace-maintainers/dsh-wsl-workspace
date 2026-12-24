@@ -13,10 +13,12 @@
  * Both are now structural: probes mount host rows through `host-closure.mjs` (which asserts the release and
  * canonicalises the module URL) and exit through `report.mjs`.
  *
- * The scan covers the suites `scripts/run-seams.mjs` actually runs, derived from that file rather than
- * listed here, so a probe added to the gate is covered the day it is wired in and a probe removed from it
- * stops being checked. `host-probe` and `command-census` are older manual probes that still mount rows by
- * name; they are out of scope until they join the gate, and this test says so by not naming them.
+ * The scan covers the probes named by `scripts/run-seams.mjs` (the PR seam gate) and by
+ * `test:host-seams` in `package.json` (the nightly host-boot gate), derived from those files rather
+ * than listed here, so a probe added to either gate is covered the day it is wired in and a probe
+ * removed from both stops being checked. `host-probe` and `command-census` are older manual probes
+ * that still mount rows by name; they are out of scope until they join a gate, and this test says so
+ * by not naming them.
  *
  * The checker carries its own positive control: a scan that can only ever say "clean" is the failure mode
  * these files exist to prevent.
@@ -29,22 +31,25 @@ import { fileURLToPath } from 'node:url'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const RUN_SEAMS = join(repoRoot, 'scripts', 'run-seams.mjs')
+const MANIFEST = join(repoRoot, 'package.json')
 
 /**
- * Probe files the seam gate runs, read out of the manifests that run them.
+ * Probe files the seam gates run, read out of the manifests that run them.
  *
- * A probe is an **entry point `run-seams` actually runs**, not a file whose name carries an issue number.
- * The previous pattern matched `w[\w-]+\.mjs` only, so the moment a probe was renamed to say what it
- * measures instead of what ticket produced it, this scan looked at nothing and still printed "clean" —
- * the exact vacuous green the floor below exists to catch. The governed set is unchanged: the suites the
- * seam runner names. Shared helpers are imported, and `*.test.mjs` files are their own gate, so neither
- * appears there.
+ * A probe is an **entry point a seam gate actually runs**, not a file whose name carries an issue
+ * number. The previous pattern matched `w[\w-]+\.mjs` only, so the moment a probe was renamed to say
+ * what it measures instead of what ticket produced it, this scan looked at nothing and still printed
+ * "clean" — the exact vacuous green the floor below exists to catch. The governed set is the probes
+ * named by `run-seams.mjs` or by `test:host-seams`. Shared helpers are imported, and `*.test.mjs`
+ * files are their own gate, so neither appears there.
  */
 function gatedProbes () {
   const runner = readFileSync(RUN_SEAMS, 'utf8')
+  const manifest = JSON.parse(readFileSync(MANIFEST, 'utf8'))
+  const sources = [runner, manifest.scripts?.['test:host-seams'] ?? '']
   const names = [...new Set(
-    [...runner.matchAll(/tests\/support\/([\w.-]+\.mjs)/g)]
-      .map(match => match[1])
+    sources.flatMap(text => [...text.matchAll(/tests\/support\/([\w.-]+\.mjs)/g)]
+      .map(match => match[1]))
       .filter(name => !name.endsWith('.test.mjs')),
   )]
   return names.map(name => ({ name, path: join(repoRoot, 'tests', 'support', name) }))

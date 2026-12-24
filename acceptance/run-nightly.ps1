@@ -3,9 +3,9 @@ param(
   [switch]$WithHost
 )
 
-# Nightly extension: P1-P8 + P9/P10/P13/P15 + races + contract drift,
+# Nightly extension: P1-P8 + P2B + P9/P10/P13/P15/P17 + races + contract drift,
 # optionally full L3/L4 host arms. WSL1/WSL2 selection is the caller's job
-# (see nightly.yml.example); this script records the version it actually ran on.
+# (acceptance-nightly.yml); this script records the version it actually ran on.
 $ErrorActionPreference = 'Continue'
 $env:DSH_DRILL_ROOT = $Root
 
@@ -17,6 +17,7 @@ $plain = @(
   @{ id = 'DRIFT'; file = 'nightly-drift.mjs'; args = @() },
   @{ id = 'P1-ARGV-EXIT'; file = 'probes/p1-argv-exit.mjs'; args = @() },
   @{ id = 'P2-ENCODING'; file = 'probes/p2-encoding.mjs'; args = @() },
+  @{ id = 'P2B-UTF8-ENV'; file = 'probes/p2b-utf8-env.mjs'; args = @() },
   @{ id = 'P3-TRUNCATION'; file = 'probes/p3-truncation.mjs'; args = @() },
   @{ id = 'P4-STDIN'; file = 'probes/p4-stdin.mjs'; args = @() },
   @{ id = 'P5-CWD'; file = 'probes/p5-cwd.mjs'; args = @() },
