@@ -119,7 +119,7 @@ jobs:
       - name: 8 historical fault-injection drills (detection strength)
         run: ./acceptance/run-drills.ps1 -Root "$PWD"
       - name: corpus drills (post-#101 probe assignments)
-        run: ./acceptance/corpus-host-arm.ps1 -Root "$PWD"
+        run: node acceptance/corpus-drills.mjs
       # Non-blocking gap observation: node-pty #965 leaks one headless conhost per
       # natural PTY exit. P18 reads the OS process table independently; its strict
       # assertion is kept, but an upstream/host-side leak must not turn nightly red.

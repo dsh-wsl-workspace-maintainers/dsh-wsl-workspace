@@ -101,15 +101,20 @@ jobs:
             echo "FAIL=1" >> "$GITHUB_ENV"
           fi
       - name: the everyday gates against the moved family
-        # world, contract, node, host-seams (consumer-coverage is answerable on ubuntu), typecheck.
-        # The consumer ledger was the only red on 0.3.0-rc.3/rc.5; excluding it made the radar
-        # report green while #54/#78-class consumers were moving.
+        # consumer-coverage is listed separately from test:host-seams: the latter is a
+        # serial && chain, so a new host that breaks its first probe would otherwise
+        # prevent the ledger (the only red on 0.3.0-rc.3/rc.5) from ever running.
         if: env.READY_TAG != '' && env.INSTALL_OK == '1'
         run: |
           FAIL=0
-          for gate in test:world test:contract test:node test:host-seams; do
+          for gate in test:world test:contract test:node consumer-coverage test:host-seams; do
             echo "::group::$gate"
-            if npm run "$gate" > "drift-$gate.log" 2>&1; then
+            if [ "$gate" = "consumer-coverage" ]; then
+              CMD="node --experimental-strip-types --test tests/consumer-coverage.test.mjs"
+            else
+              CMD="npm run $gate"
+            fi
+            if $CMD > "drift-$gate.log" 2>&1; then
               echo "$gate: green" >> drift-summary.txt
             else
               FAIL=1
@@ -141,7 +146,8 @@ jobs:
           if [ -z "$PINNED" ]; then
             PINNED="$(node -e "console.log(JSON.parse(require('fs').readFileSync('ci/pinned-deps.json','utf8')).deps['@deepseek-ai/dsh'])")"
           fi
-          # Keep the original per-version title so existing #155/#156 are updated, not duplicated.
+          # One issue per probed target. Older per-version issues (#155 rc.3, #156 rc.5)
+          # have different titles and are closed manually; this radar does not resurrect them.
           TITLE="upstream drift: @deepseek-ai/dsh ${READY_TARGET} vs pinned ${PINNED}"
           {
             echo "The weekly upstream-drift probe compared \`latest\`, \`next\` and \`alpha\` against pinned \`@deepseek-ai/dsh@${PINNED}\`."

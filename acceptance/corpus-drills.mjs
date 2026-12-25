@@ -40,15 +40,24 @@ function hashesOf(root, dirs) {
 }
 const WATCHED_DIRS = ['lib', 'src', 'tests']
 const ORIGINAL_HASHES = hashesOf(ROOT, WATCHED_DIRS)
+// Hashed chunk names change on any shared-module edit; locate the credential
+// module by content, as drills.mjs does for the decoder chunk.
+const credentialName = readdirSync(join(ROOT, 'lib')).find(name =>
+  /^wsl-.*\.js$/.test(name)
+  && readFileSync(join(ROOT, 'lib', name), 'utf8').includes('function unregisterWorkspace('))
+if (!credentialName) throw new Error('credential chunk not found in lib/')
 
 const DRILLS = [
   {
-    issue: '129', name: 'drive-key workspace removal and no resurrection (P12)',
-    needsHost: true,
-    patches: [{ file: 'lib/index.js',
-      find: '\t\t\tconst removed = unregisterWorkspace(path);',
-      replace: '\t\t\tconst removed = null;' }],
-    command: [process.execPath, [join(PROBES, 'p12-workspace-state.mjs')]],
+    // #129's root cause is key mismatch: registration uses a Windows drive key while
+    // removal resolved only a UNC key. Undo that exact half of the fix in the copy;
+    // drive the shipped route in-process via tests/route-envelope.mjs (P12 talks to an
+    // already-running host and therefore never loads the mutated copy).
+    issue: '129', name: 'drive-keyed workspace registration has an exit (#129, route-envelope)',
+    patches: [{ file: `lib/${credentialName}`,
+      find: 'const key = canonicalWslUnc(path) ?? canonicalWindowsPath(path);',
+      replace: 'const key = canonicalWslUnc(path);' }],
+    command: [process.execPath, ['tests/route-envelope.mjs']],
   },
   {
     issue: '132', name: 'nested delegation group dropped whole on gate-less hosts',
@@ -118,12 +127,6 @@ const results = []
 for (const drill of DRILLS) {
   if (ONLY && !ONLY.includes(drill.issue)) continue
   const row = { issue: drill.issue, name: drill.name, verdict: 'UNVERIFIED', readings: {} }
-  if (drill.needsHost && !process.env.DSH_DRILL_HOST_URL) {
-    row.reason = 'needs DSH_DRILL_HOST_URL (run inside the L3 host arm)'
-    results.push(row)
-    console.log(`UNVERIFIED | #${drill.issue} ${drill.name} — ${row.reason}`)
-    continue
-  }
   const env = { ...process.env, DSH_DRILL_ROOT: ROOT, NODE_OPTIONS: '' }
   const base = run(drill.command, ROOT, env)
   row.readings.baseline = base

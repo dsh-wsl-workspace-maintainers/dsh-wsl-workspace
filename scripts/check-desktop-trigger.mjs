@@ -22,7 +22,8 @@
  */
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -57,20 +58,59 @@ function relayHashes() {
   return hashes
 }
 
-const lastTag = git(['tag', '--merged', 'HEAD', '--sort=-v:refname']).split('\n')[0] ?? ''
-const hasParent = git(['rev-parse', '--verify', 'HEAD^']) !== ''
-if (lastTag === '' && !hasParent) {
+/**
+ * Decide the comparison range. On a release tag checkout, the tag being published
+ * points at HEAD; picking it would diff HEAD against itself and silently skip M.
+ * Skip every tag resolving to HEAD (annotated tags use ^{commit}).
+ */
+function decideRange(runGit) {
+  const head = runGit(['rev-parse', 'HEAD'])
+  const tags = runGit(['tag', '--merged', 'HEAD', '--sort=-v:refname']).split('\n').filter(Boolean)
+  const previousTag = tags.find(tag => runGit(['rev-parse', `${tag}^{commit}`]) !== head) ?? ''
+  const hasParent = runGit(['rev-parse', '--verify', 'HEAD^']) !== ''
+  if (previousTag === '' && !hasParent) return { unverified: true, previousTag: '', range: '', changed: [] }
+  const range = previousTag !== '' ? `${previousTag}..HEAD` : 'HEAD^..HEAD'
+  const changed = runGit(['diff', '--name-only', range]).split('\n').filter(Boolean)
+  return { unverified: false, previousTag, range, changed }
+}
+
+/** Self-test on a synthetic repo where the newest tag points at HEAD. */
+function selfTest() {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-trigger-selftest-'))
+  const tgit = args => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+  try {
+    tgit(['init', '-q'])
+    tgit(['config', 'user.email', 'selftest@example.invalid'])
+    tgit(['config', 'user.name', 'selftest'])
+    mkdirSync(join(dir, 'lib'), { recursive: true })
+    writeFileSync(join(dir, 'lib', 'wsl-relay.js'), 'old\n')
+    tgit(['add', '-A']); tgit(['commit', '-qm', 'base']); tgit(['tag', 'v0.7.14'])
+    writeFileSync(join(dir, 'lib', 'wsl-relay.js'), 'new\n')
+    tgit(['add', '-A']); tgit(['commit', '-qm', 'change']); tgit(['tag', 'v0.7.15'])
+    const decided = decideRange(tgit)
+    if (decided.unverified || decided.previousTag !== 'v0.7.14'
+      || !decided.changed.includes('lib/wsl-relay.js')) {
+      throw new Error(`self-test failed: ${JSON.stringify(decided)}`)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+  console.log('desktop-trigger: self-test passed (tag on HEAD skipped)')
+}
+
+selfTest()
+const decided = decideRange(git)
+if (decided.unverified) {
   console.error('desktop-trigger: UNVERIFIED — no previous tag and no parent commit in this checkout')
   console.error('  Check out full history with `fetch-depth: 0` and `fetch-tags: true`; a shallow tree cannot decide whether Desktop/M is required.')
   process.exit(2)
 }
-const range = lastTag !== '' ? `${lastTag}..HEAD` : 'HEAD^..HEAD'
-const changed = git(['diff', '--name-only', range]).split('\n').filter(Boolean)
+const { previousTag, range, changed } = decided
 const hits = changed.filter(path => TRIGGER_PATHS.includes(path))
 const currentHashes = relayHashes()
 
 if (hits.length === 0) {
-  console.log(`desktop-trigger: no relay/PTY path changed since ${lastTag || 'parent'} — M not required`)
+  console.log(`desktop-trigger: no relay/PTY path changed since ${previousTag || 'parent'} — M not required`)
   console.log('MANUAL_EVIDENCE=docs/release-behaviour-matrix.zh.md')
   process.exit(0)
 }
@@ -106,7 +146,7 @@ if (valid.length > 0 || excused !== undefined) {
   process.exit(0)
 }
 
-console.error(`desktop-trigger: TRIGGERED by ${hits.join(', ')} since ${lastTag || 'parent'}`)
+console.error(`desktop-trigger: TRIGGERED by ${hits.join(', ')} since ${previousTag || 'parent'}`)
 console.error('  Desktop/Electron PTY and relay paths changed; no committed m-desktop-*.json with matching relayHashes (<=30 days) and no waiver for version ' + version + '.')
 console.error('  Either run `pwsh -File acceptance/run-m.ps1`, commit its evidence under ci/desktop-evidence/ with relayHashes,')
 console.error('  or add an entry for version ' + version + ' to ci/desktop-waiver.json with reason and approvedBy.')

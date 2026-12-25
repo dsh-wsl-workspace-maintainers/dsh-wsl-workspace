@@ -11,11 +11,11 @@
   "required": {
     "129": {
       "plane": "probe",
-      "evidence": "acceptance/probes/p12-workspace-state.mjs :: noResurrection: true"
+      "evidence": "tests/route-envelope.mjs :: issue #129: a drive-keyed registration has an exit"
     },
     "130": {
       "plane": "unreplayable",
-      "why": "upstream WSLg foreground focus behaviour; documented workaround in docs/wslg-focus-workaround.md, no plugin src/ fault to plant"
+      "why": "upstream WSLg foreground focus behaviour; README documents the workaround, no plugin src/ fault to plant"
     },
     "132": {
       "plane": "probe",

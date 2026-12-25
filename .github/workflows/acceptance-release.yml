@@ -159,7 +159,7 @@ jobs:
       - run: ./acceptance/run-drills.ps1 -Root "$PWD"
       # Every post-#101 defect assigned to a probe in ci/corpus-growth.json must
       # turn that probe RED when its fix is undone in a disposable copy.
-      - run: ./acceptance/corpus-host-arm.ps1 -Root "$PWD"
+      - run: node acceptance/corpus-drills.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
