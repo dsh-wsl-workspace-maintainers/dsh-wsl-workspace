@@ -7,7 +7,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdir
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-export function disposableCopy(sourceRoot) {
+export function disposableCopy(sourceRoot, extraDirs = []) {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-drill-'))
   const copyDir = (from, to) => {
     mkdirSync(to, { recursive: true })
@@ -19,6 +19,9 @@ export function disposableCopy(sourceRoot) {
     }
   }
   copyDir(join(sourceRoot, 'lib'), join(dir, 'lib'))
+  for (const extra of extraDirs) {
+    if (existsSync(join(sourceRoot, extra))) copyDir(join(sourceRoot, extra), join(dir, extra))
+  }
   for (const name of ['package.json', 'cordis.patch.yml', 'LICENSE', 'NOTICE', 'TESTING.md',
     'CHANGELOG.md', 'CHANGELOG.zh.md', 'README.md', 'README.zh.md']) {
     if (existsSync(join(sourceRoot, name))) copyFileSync(join(sourceRoot, name), join(dir, name))

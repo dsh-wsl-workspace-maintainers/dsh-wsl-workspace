@@ -3,6 +3,7 @@
 // workflow can install it and run the everyday gates against the moved family.
 //
 //   node scripts/probe-upstream.mjs                  # detect; write the bumped pins when moved
+//   node scripts/probe-upstream.mjs --tag latest     # probe the `latest` dist-tag (also next/alpha)
 //   node scripts/probe-upstream.mjs --version 0.2.1-rc.3   # probe an explicit version, even the pinned one
 //
 // Why this exists: the biggest escape class in this repository's history is the host moving
@@ -41,6 +42,9 @@ const explicitArg = explicitIndex === -1 ? undefined : process.argv[explicitInde
 // A dispatch without the input still arrives as `--version ""` — the empty string is "unspecified",
 // not a version (first live dispatch answered INVALID with "has no version " until this line).
 const explicit = explicitArg === '' ? undefined : explicitArg
+const tagIndex = process.argv.indexOf('--tag')
+const tagArg = tagIndex === -1 ? undefined : process.argv[tagIndex + 1]
+const tag = tagArg === undefined || tagArg === '' ? 'highest' : tagArg
 
 /** Semver precedence with prerelease identifiers (numeric sorts below alphanumeric, absence of a prerelease wins). */
 function compare(a, b) {
@@ -65,40 +69,56 @@ function compare(a, b) {
 }
 
 /** The registry's abbreviated metadata for one package — `versions` keyed by version string. */
-async function versionsOf(name) {
-  const res = await fetch(`${registry}/${encodeURIComponent(name)}`, { headers: { accept: 'application/vnd.npm.install-v1+json' } })
+async function metadataOf(name, accept = 'application/vnd.npm.install-v1+json') {
+  const res = await fetch(`${registry}/${encodeURIComponent(name)}`, { headers: { accept } })
   if (!res.ok) throw new Error(`registry answered ${res.status} for ${name}`)
-  return Object.keys((await res.json()).versions ?? {})
+  return res.json()
+}
+async function versionsOf(name) {
+  return Object.keys((await metadataOf(name)).versions ?? {})
 }
 
 function emit(state, extra = {}) {
   console.log(`drift-probe: ${state}${extra.note ? ` — ${extra.note}` : ''}`)
   if (process.env.GITHUB_OUTPUT !== undefined) {
-    appendFileSync(process.env.GITHUB_OUTPUT, `state=${state}\ntarget=${extra.target ?? ''}\npinned=${extra.pinned ?? ''}\n`)
+    appendFileSync(process.env.GITHUB_OUTPUT,
+      `state=${state}\ntarget=${extra.target ?? ''}\npinned=${extra.pinned ?? ''}\n`
+      + `tag=${tag}\nlagVersions=${extra.lagVersions ?? 0}\nlagDays=${extra.lagDays ?? 0}\n`
+      + `incomplete=${extra.incomplete ?? ''}\n`)
   }
 }
 
 const pinnedHead = pinned.deps[UMBRELLA]
-const published = await versionsOf(UMBRELLA)
+const meta = await metadataOf(UMBRELLA, 'application/json')
+const published = Object.keys(meta.versions ?? {})
 if (published.length === 0) throw new Error('the registry publishes no version of the umbrella')
+const distTags = meta['dist-tags'] ?? {}
+const lagVersions = published.filter(v => compare(v, pinnedHead) > 0).length
+const pinnedTime = meta.time?.[pinnedHead]
+const lagDays = pinnedTime === undefined ? 0 : Math.max(0, Math.floor((Date.now() - Date.parse(pinnedTime)) / 86_400_000))
+const lag = { lagVersions, lagDays }
 if (explicit !== undefined && !published.includes(explicit)) {
-  emit('INVALID', { note: `@deepseek-ai/dsh has no version ${explicit}`, target: explicit, pinned: pinnedHead })
+  emit('INVALID', { ...lag, note: `@deepseek-ai/dsh has no version ${explicit}`, target: explicit, pinned: pinnedHead })
   process.exit(2)
 }
-const target = explicit ?? published.reduce((best, v) => (compare(v, best) > 0 ? v : best))
+if (tag !== 'highest' && explicit === undefined && distTags[tag] === undefined) {
+  emit('INVALID', { ...lag, note: `@deepseek-ai/dsh has no dist-tag ${tag}`, target: '', pinned: pinnedHead })
+  process.exit(2)
+}
+const target = explicit ?? (tag === 'highest' ? published.reduce((best, v) => (compare(v, best) > 0 ? v : best)) : distTags[tag])
 if (explicit === undefined && compare(target, pinnedHead) <= 0) {
-  emit('NO-DRIFT', { note: `highest published ${target}, pinned ${pinnedHead}`, target, pinned: pinnedHead })
+  emit('NO-DRIFT', { ...lag, note: `${tag} ${target}, pinned ${pinnedHead} (${lagVersions} newer versions, ${lagDays} days old)`, target, pinned: pinnedHead })
   process.exit(0)
 }
 const lockstep = Object.entries(pinned.deps).filter(([, v]) => v === pinnedHead).map(([name]) => name)
 const answers = await Promise.all(lockstep.map(async name => [name, await versionsOf(name)]))
 const missing = answers.filter(([, versions]) => !versions.includes(target)).map(([name]) => name)
 if (missing.length > 0) {
-  emit('FAMILY-INCOMPLETE', { note: `${UMBRELLA} published ${target} but ${missing.join(', ')} did not; pinned ${pinnedHead}`, target, pinned: pinnedHead })
+  emit('FAMILY-INCOMPLETE', { ...lag, incomplete: missing.join(','), note: `${tag} ${target} but ${missing.join(', ')} did not publish it; pinned ${pinnedHead}`, target, pinned: pinnedHead })
   process.exit(0)
 }
 writeFileSync(pinPath, `${JSON.stringify({
   ...pinned,
   deps: Object.fromEntries(Object.entries(pinned.deps).map(([name, v]) => [name, v === pinnedHead ? target : v])),
 }, null, 2)}\n`, 'utf8')
-emit('READY', { note: `${lockstep.length} lockstep pin(s) written at ${target} over ${pinnedHead} — restore with \`git checkout -- ci/pinned-deps.json\``, target, pinned: pinnedHead })
+emit('READY', { ...lag, note: `${lockstep.length} lockstep pin(s) written at ${target} (${tag}) over ${pinnedHead} — restore with \`git checkout -- ci/pinned-deps.json\``, target, pinned: pinnedHead })

@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Probe this @deepseek-ai/dsh version instead of the highest published (dry-run a window bump; the pinned one re-probes the current tree)'
+        description: 'Probe this @deepseek-ai/dsh version instead of the three dist-tags (dry-run a window bump; the pinned one re-probes the current tree)'
         required: false
         default: ''
 
@@ -29,7 +29,10 @@ concurrency:
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
+    outputs:
+      ready: ${{ steps.detect.outputs.ready }}
+      target: ${{ steps.detect.outputs.target }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -37,17 +40,55 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - name: detect registry movement against the pinned family
+      - name: probe three dist-tags against the pinned family
         id: detect
         env:
           PROBE_VERSION: ${{ github.event.inputs.version }}
-        run: node scripts/probe-upstream.mjs --version "$PROBE_VERSION"
+        run: |
+          if [ -n "$PROBE_VERSION" ]; then
+            TAGS="$PROBE_VERSION"
+            ARGS="--version"
+          else
+            TAGS="latest next alpha"
+            ARGS="--tag"
+          fi
+          for tag in $TAGS; do
+            # probe-upstream.mjs rewrites ci/pinned-deps.json on READY. Restore it before
+            # every tag so each arm compares against the same committed pin.
+            # printf (not echo): echo's trailing newline becomes a trailing '_' under tr -c,
+            # which turned latest_lagVersions into latest__lagVersions and silently zeroed it.
+            KEY="$(printf '%s' "$tag" | tr -c 'A-Za-z0-9_' '_')"
+            git checkout -- ci/pinned-deps.json
+            echo "::group::probe $tag"
+            GITHUB_OUTPUT="drift-out-$KEY.env" node scripts/probe-upstream.mjs "$ARGS" "$tag" | tee "drift-probe-$KEY.log"
+            cat "drift-out-$KEY.env" >> "$GITHUB_OUTPUT"
+            sed "s/^/${KEY}_/" "drift-out-$KEY.env" >> drift-probe-vars.env
+            echo "::endgroup::"
+          done
+          git checkout -- ci/pinned-deps.json
+          grep '^[A-Za-z0-9_]*_' drift-probe-vars.env >> "$GITHUB_ENV"
+          # Any READY arm makes the install + gates run; pick the first READY target below.
+          for tag in $TAGS; do
+            # printf (not echo): echo's trailing newline becomes a trailing '_' under tr -c,
+            # which turned latest_lagVersions into latest__lagVersions and silently zeroed it.
+            KEY="$(printf '%s' "$tag" | tr -c 'A-Za-z0-9_' '_')"
+            if grep -qx "${KEY}_state=READY" drift-probe-vars.env; then
+              echo "READY_TAG=$tag" >> "$GITHUB_ENV"
+              echo "READY_TARGET=$(grep "^${KEY}_target=" drift-probe-vars.env | cut -d= -f2-)" >> "$GITHUB_ENV"
+              echo "ready=true" >> "$GITHUB_OUTPUT"
+              echo "target=$(grep "^${KEY}_target=" drift-probe-vars.env | cut -d= -f2-)" >> "$GITHUB_OUTPUT"
+              break
+            fi
+          done
+          echo "PROBE_TAGS=$TAGS" >> "$GITHUB_ENV"
       # The pinned-tree cache is deliberately NOT used here: the whole point of this job is that
       # ci/deps/node_modules ends up holding the MOVED family, and a restore keyed by the committed
       # lock would only be wiped by the install below.
       - name: install the moved family over the committed pins
-        if: steps.detect.outputs.state == 'READY'
+        if: env.READY_TAG != ''
         run: |
+          git checkout -- ci/pinned-deps.json
+          node scripts/probe-upstream.mjs --version "$READY_TARGET" > drift-probe-install.log 2>&1
           if node ci/install-pinned.mjs > drift-install.log 2>&1; then
             echo "install: green" > drift-summary.txt
             echo "INSTALL_OK=1" >> "$GITHUB_ENV"
@@ -59,44 +100,72 @@ jobs:
             echo "FAIL=1" >> "$GITHUB_ENV"
           fi
       - name: the everyday gates against the moved family
-        # world (every provider seam), contract (the names TypeScript cannot see), node (assembly,
-        # rank parity, prompt parity — the #92/#51 classes). Each of these is exactly-anchored to
-        # the pinned 0.2.1-rc.2 readings by design, so ANY movement reddens one of them; that is
-        # the detector working, and the issue below is where the triage happens.
-        if: steps.detect.outputs.state == 'READY' && env.INSTALL_OK == '1'
+        # consumer-coverage is listed separately from test:host-seams: the latter is a
+        # serial && chain, so a new host that breaks its first probe would otherwise
+        # prevent the ledger (the only red on 0.3.0-rc.3/rc.5) from ever running.
+        if: env.READY_TAG != '' && env.INSTALL_OK == '1'
         run: |
           FAIL=0
-          for gate in test:world test:contract test:node; do
+          for gate in test:world test:contract test:node consumer-coverage test:host-seams; do
             echo "::group::$gate"
-            if npm run "$gate" > "drift-$gate.log" 2>&1; then
+            if [ "$gate" = "consumer-coverage" ]; then
+              CMD="node --experimental-strip-types --test tests/consumer-coverage.test.mjs"
+            else
+              CMD="npm run $gate"
+            fi
+            if $CMD > "drift-$gate.log" 2>&1; then
               echo "$gate: green" >> drift-summary.txt
             else
               FAIL=1
               echo "$gate: RED" >> drift-summary.txt
-              grep -aE "^✖ |^not ok |# RED|LEDGER|NOT VERIFIED|FAILED" "drift-$gate.log" | head -15 >> drift-summary.txt || true
+              # Full failing lines go into the issue body (bounded to 200, not 15) and drift-*.log artifacts.
+              grep -aE "^✖ |^not ok |# RED|LEDGER|NOT VERIFIED|FAILED" "drift-$gate.log" | head -200 >> drift-summary.txt || true
             fi
             tail -4 "drift-$gate.log" || true
             echo "::endgroup::"
           done
+          echo "::group::typecheck"
+          if npm run typecheck > drift-typecheck.log 2>&1; then
+            echo "typecheck: green" >> drift-summary.txt
+          else
+            FAIL=1
+            echo "typecheck: RED" >> drift-summary.txt
+            head -200 drift-typecheck.log >> drift-summary.txt
+          fi
+          echo "::endgroup::"
           cat drift-summary.txt
           if [ "$FAIL" = "1" ]; then echo "FAIL=1" >> "$GITHUB_ENV"; fi
       - name: file or update the drift issue
-        # One issue per detected version, updated by each probe while it stays open, so waiting for
-        # a window bump does not resurface as a new issue every week. The job's own conclusion
-        # (below) is red exactly when a gate reddened; this step runs either way.
-        if: always() && steps.detect.outputs.state == 'READY'
+        # Only when a tag actually moved past the pin; no drift means no issue.
+        if: always() && steps.detect.outputs.ready == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TARGET='${{ steps.detect.outputs.target }}'
           PINNED='${{ steps.detect.outputs.pinned }}'
-          TITLE="upstream drift: @deepseek-ai/dsh ${TARGET} vs pinned ${PINNED}"
+          if [ -z "$PINNED" ]; then
+            PINNED="$(node -e "console.log(JSON.parse(require('fs').readFileSync('ci/pinned-deps.json','utf8')).deps['@deepseek-ai/dsh'])")"
+          fi
+          # One issue per probed target. Older per-version issues (#155 rc.3, #156 rc.5)
+          # have different titles and are closed manually; this radar does not resurrect them.
+          TITLE="upstream drift: @deepseek-ai/dsh ${READY_TARGET} vs pinned ${PINNED}"
           {
-            echo "The weekly upstream-drift probe ran the everyday gates against \`@deepseek-ai/dsh@${TARGET}\` (pins hold \`${PINNED}\`; only the lockstep group was moved — cordis/schemastery/client-runtime stayed at their pins)."
+            echo "The weekly upstream-drift probe compared \`latest\`, \`next\` and \`alpha\` against pinned \`@deepseek-ai/dsh@${PINNED}\`."
+            echo
+            echo "| tag | state | target | newer versions | pin age (days) | incomplete lockstep members |"
+            echo "|---|---|---|---|---|---|"
+            for tag in $PROBE_TAGS; do
+              KEY="$(printf '%s' "$tag" | tr -c 'A-Za-z0-9_' '_')"
+              get() { grep "^${KEY}_$1=" drift-probe-vars.env | head -1 | cut -d= -f2-; }
+              echo "| $tag | $(get state) | $(get target) | $(get lagVersions) | $(get lagDays) | $(get incomplete) |"
+            done
+            echo
+            echo "Pinned version lag: **${latest_lagVersions:-0} newer version(s), ${latest_lagDays:-0} days old** (threshold: 3 versions or 30 days)."
+            echo
+            echo "Gates ran against **\`${READY_TAG}\` = \`@deepseek-ai/dsh@${READY_TARGET}\`** — the first tag with a complete lockstep family. \`next\`/\`alpha\` are version-compared only; the weekly Windows+WSL behavior arm uses the same \`${READY_TARGET}\` target."
             echo
             cat drift-summary.txt 2>/dev/null || echo "(no gate summary)"
             echo
-            echo "Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo "Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} (drift-*.log artifacts carry the full gate output)"
             echo
             echo "Triage: **green** means the window bump is ready at leisure (update \`ci/pinned-deps.json\` + \`ci/compat-window.json\`, then re-record \`ci/host-contract.json\` and \`release-readings\`). **RED** names the seam that moved — expect the classes #56 (registry contract), #87 (prompt variables), #60 (tool rows) were; the failing check's name says which."
           } > drift-issue.md
@@ -107,11 +176,73 @@ jobs:
           else
             gh issue create --title "$TITLE" --body-file drift-issue.md
           fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: upstream-drift-logs
+          path: |
+            drift-*.log
+            drift-*.txt
+            drift-issue.md
+          if-no-files-found: warn
+          retention-days: 30
       - name: verdict
-        if: steps.detect.outputs.state == 'READY'
         run: |
           if [ "${FAIL:-0}" = "1" ]; then
-            echo "::error::drift detected — see the issue above and the drift-* logs in this run"
+            echo "::error::drift detected — see the issue above and the drift-* artifacts in this run"
             exit 1
           fi
+          if [ "${READY_TAG:-}" != "" ] && { [ "${latest_lagVersions:-0}" -ge 3 ] || [ "${latest_lagDays:-0}" -ge 30 ]; }; then
+            echo "::warning::pinned version is ${latest_lagVersions} version(s) / ${latest_lagDays} day(s) behind latest"
+          fi
           echo "drift probe: gates green against the moved family"
+
+  behavior-arm:
+    # Behavioral drift does not change exported names, so no offline gate sees it. Run the real
+    # WSL boundary probes against the moved family once a week when a probe found a new version.
+    name: weekly Windows + WSL2 behavior arm
+    runs-on: windows-latest
+    timeout-minutes: 45
+    needs: probe
+    # !cancelled() rather than implicit success(): when an offline gate reddens,
+    # that is exactly when behavioral drift most needs the WSL arm to still run.
+    if: ${{ !cancelled() && github.event_name == 'schedule' && needs.probe.outputs.ready == 'true' }}
+    env:
+      DSH_DRILL_DISTRO: Ubuntu-24.04
+      DSH_EXPECT_WSL_VERSION: 2
+      DRIFT_TARGET: ${{ needs.probe.outputs.target }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - uses: actions/cache@v4
+        with:
+          path: ci/deps/node_modules
+          key: pinned-deps-${{ runner.os }}-${{ hashFiles('ci/deps/package-lock.json') }}
+      - name: install the moved family over the committed pins
+        run: |
+          node scripts/probe-upstream.mjs --version "$env:DRIFT_TARGET"
+          node ci/install-pinned.mjs
+      - name: provision WSL2 Ubuntu-24.04
+        uses: Vampire/setup-wsl@v3
+        with:
+          distribution: Ubuntu-24.04
+          set-as-default: 'true'
+          use-cache: 'false'
+      - name: keep 9P warm and force WSL2 default distro
+        run: ./acceptance/provision-wsl.ps1 -Distro Ubuntu-24.04 -WslVersion 2
+      - name: L2 real WSL boundary probes on the moved family
+        run: node acceptance/run-l2.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: upstream-drift-behavior-arm
+          path: acceptance/results/l2-*.json
+          if-no-files-found: warn
+          retention-days: 30

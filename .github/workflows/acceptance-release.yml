@@ -46,6 +46,10 @@ jobs:
       - name: pinned host tree for full typecheck
         run: node ci/install-pinned.mjs
       - run: npm run typecheck
+      - name: both rulers and the corpus-growth ledger hold for this release
+        run: |
+          node scripts/check-corpus-growth.mjs
+          npm run test:readings
       - run: node acceptance/run-l0.mjs
       - uses: actions/upload-artifact@v4
         if: always()
@@ -153,6 +157,9 @@ jobs:
       - name: set default distro, pin WSL2 and keep 9P warm
         run: ./acceptance/provision-wsl.ps1 -Distro Ubuntu-24.04 -WslVersion 2
       - run: ./acceptance/run-drills.ps1 -Root "$PWD"
+      # Every post-#101 defect assigned to a probe in ci/corpus-growth.json must
+      # turn that probe RED when its fix is undone in a disposable copy.
+      - run: node acceptance/corpus-drills.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:

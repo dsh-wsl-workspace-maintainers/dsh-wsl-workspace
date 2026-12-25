@@ -1,0 +1,45 @@
+{
+  "note": "Corpus-growth ledger. Every #NNN > 101 named in CHANGELOG.md must be accounted for here, in the replay table, or in knownPrs. Each probe assignment carries a `file :: anchor` evidence pair verified by scripts/check-corpus-growth.mjs, and each probe assignment has a matching mutation drill in acceptance/corpus-drills.mjs.",
+  "sinceIssue": 101,
+  "drillCount": 8,
+  "knownPrs": {
+    "114": "PR: carry DSH_SHELL into WSL bash",
+    "115": "PR: variant subagent gate",
+    "133": "PR: delegation group shape",
+    "134": "PR: closed candidate for #132 (superseded by #133)"
+  },
+  "required": {
+    "129": {
+      "plane": "probe",
+      "evidence": "tests/route-envelope.mjs :: issue #129: a drive-keyed registration has an exit"
+    },
+    "130": {
+      "plane": "unreplayable",
+      "why": "upstream WSLg foreground focus behaviour; README documents the workaround, no plugin src/ fault to plant"
+    },
+    "132": {
+      "plane": "probe",
+      "evidence": "tests/variants.test.ts :: a group that nests the package name is dropped whole on a gate-less host"
+    },
+    "142": {
+      "plane": "probe",
+      "evidence": "tests/client-lifecycle.test.mjs :: issue #142's own subject"
+    },
+    "144": {
+      "plane": "probe",
+      "evidence": "tests/variants.test.ts :: hostLacksSubagentGate is keyed to the release that removed the defect"
+    },
+    "146": {
+      "plane": "probe",
+      "evidence": "acceptance/probes/p14-subprocess.mjs :: subprocess realm must refuse terminal allocation"
+    },
+    "150": {
+      "plane": "probe",
+      "evidence": "acceptance/probes/p15-watch.mjs :: transient read was reported as a terminal error"
+    },
+    "153": {
+      "plane": "unreplayable",
+      "why": "host-side worktree runtime resolving fs/sandbox/subprocess from mount scope; issue remains open upstream, no shipped plugin src/ fault to plant"
+    }
+  }
+}

@@ -29,10 +29,10 @@
 | `npm run test:install` | 安装形状：清单表面（真依赖、不得在调用点 import 宿主包）＋ profile 形树的加载 | ubuntu `runtime-tests` | #47/#89 那一族；`P1-P7` 前提是 fixture 的问题不是产品的问题 |
 | `npm run test:node` | 宿主包在场时的装配：shell 执行形、jobs、search、terminal、client 生命周期、execute 接缝 | ubuntu `runtime-tests` | 每个 `assert(...)` 的第二参数就是结论；宿主接缝已降频到 nightly |
 | `npm run test:seams` | 三套离线接缝驱动（route-envelope、search-run-fakes、tech-debt-exposure）：所有套件零红、零 harness 死亡；平台能力 skip 打印警告但不误判为 Bug | ubuntu `runtime-tests` | 任何命名红或 harness 死亡即失败；合理平台 skip 只告警 |
-| `npm run test:host-seams` | 宿主启动接缝（realm/confine/rc2 消费者、consumer-coverage、profile 形树隔离、materialize/declare/fallback） | ubuntu `acceptance-nightly.yml#host-seams` | 前提行 P1-P7 红了是装置问题；不进 PR 关键路径 |
+| `npm run test:host-seams` | 宿主启动接缝（realm/confine/rc2 消费者、consumer-coverage、profile 形树隔离、materialize/declare/fallback） | windows `acceptance-nightly.yml#host-and-detector`（与已启动的 WSL2 复用）；ubuntu `drift.yml` 仅跑其中 Linux 可答的 consumer-coverage | 前提行 P1-P7 红了是装置问题；不进 PR 关键路径 |
 | `npm run test:win32` | Windows 语义：技能目录扫描、fs 策略、relay 解释器与持久 shell 降级 | windows `acceptance-nightly.yml#compat-wsl-matrix` | #10/#12/#25/#40 那一族；在 ubuntu 上它本就该缺席 |
 | `npm run test:session` | 一个真宿主、一个真会话、六个工具格（bash/read/grep/glob/read_image/job_output）＋每格的耗时上限 | windows `acceptance-nightly.yml#compat-wsl-matrix`（需发行版） | `notMeasured` 只许是声明过的格；耗时超上限就是 #25 那一类回来了 |
-| `npm run test:profile` | profile 形树里"调用时才 import 宿主包"的隔离后果（包含在 `test:host-seams` 内） | ubuntu `acceptance-nightly.yml#host-seams` | 前提行 P1-P7 红了是装置问题 |
+| `npm run test:profile` | profile 形树里"调用时才 import 宿主包"的隔离后果（包含在 `test:host-seams` 内） | windows `acceptance-nightly.yml#host-and-detector` | 前提行 P1-P7 红了是装置问题 |
 | `npm run test:wsl`（`*-real` 驱动） | 真实发行版上的 fs/search/skills/relay/bash/ConPTY 现场 | windows `acceptance-nightly.yml#compat-wsl-matrix`，WSL1 与 WSL2 分别 | 每格自己声明断的是"读法起作用"还是"读法声明"；artifact `wsl-gate-logs-*` 里能看出是哪台 |
 | `npm run test:compat` | 指定宿主版本上装→起→探→卸→再探 | windows，每周 3 个版本窗口 | 只有 `PASS compatible` 算绿；八种判词大多数是环境问题，不是接口漂移 |
 | `upstream-drift`（drift.yml，每周三 03:37） | 上游**未声明**的漂移：registry 上越过 pinned 的最高版本（看 `versions` 而非 dist-tag——rc.3 比 latest 早到一天），锁步组改写后装上，跑 world/contract/node，一版一 issue（绿=窗口可升，红=有人要适配，FAMILY-INCOMPLETE=上游发一半下周再看） | ubuntu（ephemeral、无 pinned 缓存，故意的） | issue 正文带每道门禁的红名与 #56/#87/#60 的历史形态；探测脚本本身的状态机与"只动锁步组"的边界写在 `scripts/probe-upstream.mjs` 头注 |
