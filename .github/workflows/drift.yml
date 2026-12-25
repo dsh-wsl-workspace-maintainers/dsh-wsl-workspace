@@ -56,7 +56,9 @@ jobs:
           for tag in $TAGS; do
             # probe-upstream.mjs rewrites ci/pinned-deps.json on READY. Restore it before
             # every tag so each arm compares against the same committed pin.
-            KEY="$(echo "$tag" | tr -c 'A-Za-z0-9_' '_')"
+            # printf (not echo): echo's trailing newline becomes a trailing '_' under tr -c,
+            # which turned latest_lagVersions into latest__lagVersions and silently zeroed it.
+            KEY="$(printf '%s' "$tag" | tr -c 'A-Za-z0-9_' '_')"
             git checkout -- ci/pinned-deps.json
             echo "::group::probe $tag"
             GITHUB_OUTPUT="drift-out-$KEY.env" node scripts/probe-upstream.mjs "$ARGS" "$tag" | tee "drift-probe-$KEY.log"
@@ -68,7 +70,9 @@ jobs:
           grep '^[A-Za-z0-9_]*_' drift-probe-vars.env >> "$GITHUB_ENV"
           # Any READY arm makes the install + gates run; pick the first READY target below.
           for tag in $TAGS; do
-            KEY="$(echo "$tag" | tr -c 'A-Za-z0-9_' '_')"
+            # printf (not echo): echo's trailing newline becomes a trailing '_' under tr -c,
+            # which turned latest_lagVersions into latest__lagVersions and silently zeroed it.
+            KEY="$(printf '%s' "$tag" | tr -c 'A-Za-z0-9_' '_')"
             if grep -qx "${KEY}_state=READY" drift-probe-vars.env; then
               echo "READY_TAG=$tag" >> "$GITHUB_ENV"
               echo "READY_TARGET=$(grep "^${KEY}_target=" drift-probe-vars.env | cut -d= -f2-)" >> "$GITHUB_ENV"
@@ -128,7 +132,8 @@ jobs:
           cat drift-summary.txt
           if [ "$FAIL" = "1" ]; then echo "FAIL=1" >> "$GITHUB_ENV"; fi
       - name: file or update the drift issue
-        if: always()
+        # Only when a tag actually moved past the pin; no drift means no issue.
+        if: always() && steps.detect.outputs.ready == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -136,19 +141,22 @@ jobs:
           if [ -z "$PINNED" ]; then
             PINNED="$(node -e "console.log(JSON.parse(require('fs').readFileSync('ci/pinned-deps.json','utf8')).deps['@deepseek-ai/dsh'])")"
           fi
-          TITLE="upstream drift: @deepseek-ai/dsh vs pinned ${PINNED}"
+          # Keep the original per-version title so existing #155/#156 are updated, not duplicated.
+          TITLE="upstream drift: @deepseek-ai/dsh ${READY_TARGET} vs pinned ${PINNED}"
           {
             echo "The weekly upstream-drift probe compared \`latest\`, \`next\` and \`alpha\` against pinned \`@deepseek-ai/dsh@${PINNED}\`."
             echo
             echo "| tag | state | target | newer versions | pin age (days) | incomplete lockstep members |"
             echo "|---|---|---|---|---|---|"
             for tag in $PROBE_TAGS; do
-              KEY="$(echo "$tag" | tr -c 'A-Za-z0-9_' '_')"
+              KEY="$(printf '%s' "$tag" | tr -c 'A-Za-z0-9_' '_')"
               get() { grep "^${KEY}_$1=" drift-probe-vars.env | head -1 | cut -d= -f2-; }
               echo "| $tag | $(get state) | $(get target) | $(get lagVersions) | $(get lagDays) | $(get incomplete) |"
             done
             echo
             echo "Pinned version lag: **${latest_lagVersions:-0} newer version(s), ${latest_lagDays:-0} days old** (threshold: 3 versions or 30 days)."
+            echo
+            echo "Gates ran against **\`${READY_TAG}\` = \`@deepseek-ai/dsh@${READY_TARGET}\`** — the first tag with a complete lockstep family. \`next\`/\`alpha\` are version-compared only; the weekly Windows+WSL behavior arm uses the same \`${READY_TARGET}\` target."
             echo
             cat drift-summary.txt 2>/dev/null || echo "(no gate summary)"
             echo
@@ -191,7 +199,9 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     needs: probe
-    if: github.event_name == 'schedule' && needs.probe.outputs.ready == 'true'
+    # !cancelled() rather than implicit success(): when an offline gate reddens,
+    # that is exactly when behavioral drift most needs the WSL arm to still run.
+    if: ${{ !cancelled() && github.event_name == 'schedule' && needs.probe.outputs.ready == 'true' }}
     env:
       DSH_DRILL_DISTRO: Ubuntu-24.04
       DSH_EXPECT_WSL_VERSION: 2
@@ -222,7 +232,7 @@ jobs:
           use-cache: 'false'
       - name: keep 9P warm and force WSL2 default distro
         run: ./acceptance/provision-wsl.ps1 -Distro Ubuntu-24.04 -WslVersion 2
-      - name: L2 real WSL boundary probes on the pinned family
+      - name: L2 real WSL boundary probes on the moved family
         run: node acceptance/run-l2.mjs
       - uses: actions/upload-artifact@v4
         if: always()

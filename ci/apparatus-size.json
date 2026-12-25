@@ -5,6 +5,7 @@
   "apparatusLines": 25773,
   "ratio": 2.02,
   "limitRatio": 2.0,
+  "acceptanceLimitLines": 6000,
   "heaviest": [
     {
       "file": "scripts/compatibility/bash-session-real.mjs",

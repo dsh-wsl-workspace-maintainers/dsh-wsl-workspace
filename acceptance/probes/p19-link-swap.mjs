@@ -105,12 +105,14 @@ await runProbe('P19-LINK-SWAP', async () => {
   expect(other === 0,
     { attempts: ATTEMPTS, denied, written, other },
     'unexpected filesystem error during the symlink-swap drill')
-  expect(transportErrors < ATTEMPTS,
-    { attempts: ATTEMPTS, denied, written, transportErrors },
-    '9P transport reset on every attempt — drill could not observe the fence')
+  const validObservations = denied + written + other
+  const minValid = Math.ceil(ATTEMPTS * 0.5)
+  expect(validObservations >= minValid,
+    { attempts: ATTEMPTS, validObservations, minValid, denied, written, transportErrors },
+    `UNVERIFIED — only ${validObservations}/${ATTEMPTS} valid observations (need >= ${minValid}); 9P transport resets prevented observing the fence`)
   await wsl(`rm -rf '${base}'`)
   return {
-    attempts: ATTEMPTS, denied, written, transportErrors, escaped: false,
+    attempts: ATTEMPTS, validObservations, minValid, denied, written, transportErrors, escaped: false,
     scope: 'bounded observation; zero escapes does not prove race freedom',
   }
 })

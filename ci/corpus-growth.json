@@ -1,5 +1,5 @@
 {
-  "note": "Corpus-growth ledger. Every #NNN > 101 named in CHANGELOG.md must be accounted for here, in the replay table, or in knownPrs; every entry needs a plane and a one-line reason. A new defect cannot silently sit outside both rulers.",
+  "note": "Corpus-growth ledger. Every #NNN > 101 named in CHANGELOG.md must be accounted for here, in the replay table, or in knownPrs. Each probe assignment carries a `file :: anchor` evidence pair verified by scripts/check-corpus-growth.mjs, and each probe assignment has a matching mutation drill in acceptance/corpus-drills.mjs.",
   "sinceIssue": 101,
   "drillCount": 8,
   "knownPrs": {
@@ -9,13 +9,37 @@
     "134": "PR: closed candidate for #132 (superseded by #133)"
   },
   "required": {
-    "129": { "plane": "probe", "why": "L4 S6 drives the GUI unregister dialog and checks disk wsl-workspaces.json; replay only plants src/ files" },
-    "130": { "plane": "unreplayable", "why": "upstream WSLg foreground focus behaviour; documented workaround, no plugin src/ fault to plant" },
-    "132": { "plane": "probe", "why": "tests/variants.test.ts pins nested delegation drop on gate-less hosts" },
-    "142": { "plane": "probe", "why": "L4 S6 isolation checks cross-session environment with independent /proc token" },
-    "144": { "plane": "probe", "why": "tests/variants.test.ts hostLacksSubagentGate + test:host-seams realm checks" },
-    "146": { "plane": "unreplayable", "why": "host-side worktree runtime resolving fs/sandbox/subprocess from mount scope; issue remains open upstream" },
-    "150": { "plane": "probe", "why": "L4 S4 repeat-trigger checks side-effect at-most-once with independent oracle" },
-    "153": { "plane": "unreplayable", "why": "host-side worktree runtime; issue remains open upstream, no plugin src/ fault to plant" }
+    "129": {
+      "plane": "probe",
+      "evidence": "acceptance/probes/p12-workspace-state.mjs :: noResurrection: true"
+    },
+    "130": {
+      "plane": "unreplayable",
+      "why": "upstream WSLg foreground focus behaviour; documented workaround in docs/wslg-focus-workaround.md, no plugin src/ fault to plant"
+    },
+    "132": {
+      "plane": "probe",
+      "evidence": "tests/variants.test.ts :: a group that nests the package name is dropped whole on a gate-less host"
+    },
+    "142": {
+      "plane": "probe",
+      "evidence": "tests/client-lifecycle.test.mjs :: issue #142's own subject"
+    },
+    "144": {
+      "plane": "probe",
+      "evidence": "tests/variants.test.ts :: hostLacksSubagentGate is keyed to the release that removed the defect"
+    },
+    "146": {
+      "plane": "probe",
+      "evidence": "acceptance/probes/p14-subprocess.mjs :: subprocess realm must refuse terminal allocation"
+    },
+    "150": {
+      "plane": "probe",
+      "evidence": "acceptance/probes/p15-watch.mjs :: transient read was reported as a terminal error"
+    },
+    "153": {
+      "plane": "unreplayable",
+      "why": "host-side worktree runtime resolving fs/sandbox/subprocess from mount scope; issue remains open upstream, no shipped plugin src/ fault to plant"
+    }
   }
 }

@@ -1,4 +1,4 @@
 {
-  "note": "Explicit waivers for the Desktop/M trigger gate (scripts/check-desktop-trigger.mjs). Add an entry only when a relay/PTY path changed and a real Desktop run is impossible; state the concrete reason and who accepted the risk. Empty waivers means no exemption is in force.",
+  "note": "Explicit waivers for the Desktop/M trigger gate (scripts/check-desktop-trigger.mjs), keyed by the published version (a waiver cannot name HEAD's commit from inside that same commit). Add an entry only when a relay/PTY path changed and a real Desktop run is impossible; state the concrete reason and who accepted the risk. Empty waivers means no exemption is in force.",
   "waivers": []
 }

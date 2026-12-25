@@ -1,0 +1,31 @@
+{
+  "at": "2026-12-23T15:15:14.7415860Z",
+  "layer": "M",
+  "version": "0.7.15",
+  "relayHashes": {
+    "src/host/wsl-relay.ts": "dce41a0e6235ec2efd73ccbf2c899200567d4d227c83f4861322aa84719483ff",
+    "src/shared/relay-node.ts": "d4078636c51bd35cb0ef110674eadbcdeba78ebf43309d9896f122c3c7f39320",
+    "src/shared/wsl-env.ts": "8e9be7972d04d3af3d9b5c0de89e3f9bd1780d1f56ffb8b2c38d0048b84b1b9b",
+    "src/host/pty-readiness.ts": "8b80d9a3230bcb988070f756d711cec459417e36348cfdeea95123b764f6cc71",
+    "src/host/variants.ts": "dedb164959c67cb2e47293ad296e89008be0655b3c14f9c0e7798f53d7d56213",
+    "lib/wsl-relay.js": "a7a29a9ed4ca1507ab9c8dc69605dcb466c4ea4024fae25b961e199ff32d0f30",
+    "acceptance/run-m.ps1": "c243341a6c7a7e746d4e2f58858e6536273ddeefaa285df2f2a5570fe0d1c066",
+    "acceptance/probes/m-desktop-e2e.mjs": "6ae4193e45c332570ce3243b35e76e407f6927f73eb8e59e96fde7dcc865563f",
+    "ci/pinned-deps.json": "61d16a4c3f2725660590bd359761110b56185746d6348bf47fa3f3a79fb0ef5f"
+  },
+  "results": [
+    {
+      "id": "M-DESKTOP",
+      "ok": true,
+      "reading": {
+        "electronWindow": true,
+        "osWindow": "WIN=28756:17107244:DeepSeek Harness",
+        "protocol": "dsh-app:",
+        "healthyErrors": 0,
+        "m2TimeoutClean": true,
+        "m3CancelClean": true,
+        "reloadPreservedPlugin": true
+      }
+    }
+  ]
+}

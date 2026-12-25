@@ -161,7 +161,7 @@ Mock/替身只能出现在 L1 的纯逻辑与 L4 的模型桩（固定输出工�
 | 触发 | 跑什么 | 预算目标 | 说明 |
 |---|---|---|---|
 | **PR（每次）** | ① ubuntu：L0 产物同一性 + L1（压缩后的纯逻辑桶 + 离线接缝）；② windows-latest + WSL2：L2 核心 + L3 核心（真宿主、真安装产物） | 墙钟 ≤ 12–15 分钟 | 只保「改坏了立刻红」的高价值机制；不跑旧真机兼容矩阵、宿主接缝探针、WSL1、竞态重复、浏览器 |
-| **nightly / 手动** | 旧真机兼容矩阵（`compat-wsl-matrix`：WSL1/WSL2 × src/lib 全量）+ 宿主接缝（`host-seams`：**windows** runner，realm/confine/rc2/profile 隔离）+ L2/L3 全量 + `RACES`/`RACES-DISPOSE`（deadline×cancel×dispose 确定性交错）+ 契约漂移检查；P18 句柄与 P19 围栏 TOCTOU 观测（`continue-on-error`，见 §9） | 30–60 分钟 | WSL1/WSL2 结果分开记录（`wchan`/PTY/时序语义不同，是**合法的平台差异**）；`host-seams` 必须在 Windows 跑，ubuntu 上三枚 win32-only 探针只会 SKIP；PR 保留的 L2/L3 核心与 nightly 全量互补 |
+| **nightly / 手动** | 旧真机兼容矩阵（`compat-wsl-matrix`：WSL1/WSL2 × src/lib 全量）+ 宿主接缝（`host-and-detector` 中 `test:host-seams`：**windows + 已启动的 WSL2**，realm/confine/rc2/profile 隔离）+ L2/L3 全量 + `RACES`/`RACES-DISPOSE`（deadline×cancel×dispose 确定性交错）+ 契约漂移检查；P18 句柄与 P19 围栏 TOCTOU 观测（`continue-on-error`，见 §9） | 30–60 分钟 | WSL1/WSL2 结果分开记录（`wchan`/PTY/时序语义不同，是**合法的平台差异**）；`host-seams` 必须在 Windows 跑，ubuntu 上三枚 win32-only 探针只会 SKIP；PR 保留的 L2/L3 核心与 nightly 全量互补 |
 | **发布前** | L0 + L2/L3 全量 + **L4 会话 E2E**（真实 tarball 安装 → `dsh web` → 无头浏览器 CDP → WSL 执行 → 独立核验 → 刷新/重启恢复）；双尺读数（replay + drills）+ 语料增长闸 + M 触发闸 | 30–45 分钟 | L4 失败阻断发布；`check-desktop-trigger` 从自上一 tag 的 diff 机器判定是否需要 M 证据或 `ci/desktop-waiver.json` 豁免，人工通过矩阵随 artifact 归档 |
 | **周期 M** | 官方 Desktop 安装包解包运行、跨上游 dsh 版本、第二发行版/机器 | 独立预算 | 不进入 PR 关键路径 |
 
