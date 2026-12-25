@@ -22,8 +22,11 @@ concurrency:
 
 jobs:
   host-seams:
-    name: nightly host-boot seam probes (ubuntu)
-    runs-on: ubuntu-latest
+    # The realm/confine/rc2 and profile-isolation probes are win32-only: on ubuntu they
+    # exit with SKIP, so the entire suite would measure nothing. Windows runner is the
+    # only place these seams have an answer (verified locally: npm run test:host-seams).
+    name: nightly host-boot seam probes (windows)
+    runs-on: windows-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -140,6 +143,11 @@ jobs:
       - name: P18 Windows console-host handle observation (known upstream gap)
         continue-on-error: true
         run: node acceptance/probes/p18-win32-handles.mjs
+      # Adversarial symlink swap across the writableRoots fence; a 9P share under
+      # symlink churn can reset realpath on some hosts, so this is observational.
+      - name: P19 fence TOCTOU observation
+        continue-on-error: true
+        run: node acceptance/probes/p19-link-swap.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -29,7 +29,8 @@ $plain = @(
   @{ id = 'P13-JOBS'; file = 'probes/p13-jobs.mjs'; args = @() },
   @{ id = 'P15-WATCH'; file = 'probes/p15-watch.mjs'; args = @() },
   @{ id = 'P17-PTY-RELAY'; file = 'probes/p17-pty-relay.mjs'; args = @() },
-  @{ id = 'RACES'; file = 'nightly-races.mjs'; args = @('--runs=60') }
+  @{ id = 'RACES'; file = 'nightly-races.mjs'; args = @('--runs=60') },
+  @{ id = 'RACES-DISPOSE'; file = 'nightly-races.mjs'; args = @('--runs=12', '--phase=dispose') }
 )
 
 $results = @()

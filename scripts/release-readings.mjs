@@ -12,6 +12,8 @@
 //   · **what the contract gate sees** — the host names this plugin asks for, the worlds generated, and
 //     the collisions found. This is the reading that says whether the drift defence caught anything,
 //     as opposed to being switched on.
+//   · **fault-injection calibration** — the latest `acceptance/results/drills-*.json` readout, so a
+//     release carries both rulers: historical defects replayed AND live fault samples caught.
 //
 // What the check refuses, each in the shape that actually happens:
 //   · no row for the version being published — the readings were never taken;
@@ -24,7 +26,7 @@
 // @module scripts/release-readings
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -90,6 +92,23 @@ function replayReading() {
   }
 }
 
+/** Latest fault-injection calibration readout, if this machine has run the drills. */
+function drillsReading() {
+  const dir = join(repoRoot, 'acceptance', 'results')
+  if (!existsSync(dir)) return null
+  const files = readdirSync(dir).filter(name => /^drills-.*\.json$/.test(name)).sort()
+  if (files.length === 0) return null
+  const file = files[files.length - 1]
+  const row = JSON.parse(readFileSync(join(dir, file), 'utf8'))
+  const results = row.results ?? []
+  return {
+    caught: results.filter(entry => String(entry.verdict ?? '').startsWith('CAUGHT')).length,
+    total: results.length,
+    allCaught: row.allCaught === true,
+    file,
+  }
+}
+
 /** @returns the recorded rows, keyed by version. */
 function recorded() {
   if (!existsSync(readingsPath)) return {}
@@ -107,6 +126,7 @@ if (want('--record')) {
     tableSha: tableSha(),
     replay: { caught: replay.caught, total: replay.total, strict: replay.strict, misses: replay.misses, extras: replay.extras },
     contract: { services: contract.services, worlds: contract.worlds, collisions: contract.collisions },
+    drills: drillsReading(),
   }
   writeFileSync(readingsPath, `${JSON.stringify({
     note: 'the two readings a release carries, written by `npm run release:readings`; `npm run test:readings` (and the publish job) refuse a version without them. Do not hand-edit.',
@@ -140,7 +160,14 @@ if (row === undefined) {
   for (const miss of row.replay.misses) {
     if (miss.plants.length === 0) problems.push(`#${miss.issue} is uncaught with no reason recorded`)
   }
-  console.log(`release-readings: ${version} @ ${row.head} — replay ${row.replay.caught}/${row.replay.total} (class-wide ${row.replay.strict}, ${row.replay.misses.length} named miss(es), extras ${row.replay.extras.join(' ')}), contract ${row.contract.services} names / ${row.contract.worlds} worlds / ${row.contract.collisions} collision(s)`)
+  const growth = JSON.parse(readFileSync(join(repoRoot, 'ci', 'corpus-growth.json'), 'utf8'))
+  if (row.drills === undefined || row.drills === null) {
+    problems.push('no drills reading recorded — a release must carry both rulers (replay + fault injection)')
+  } else if (row.drills.total < growth.drillCount || row.drills.caught !== row.drills.total || !row.drills.allCaught) {
+    problems.push(`drills ${row.drills.caught}/${row.drills.total} (allCaught=${row.drills.allCaught}) — release requires ${growth.drillCount}/${growth.drillCount} CAUGHT`)
+  }
+  const drillText = row.drills === undefined || row.drills === null ? 'none' : `${row.drills.caught}/${row.drills.total}`
+  console.log(`release-readings: ${version} @ ${row.head} — replay ${row.replay.caught}/${row.replay.total} (class-wide ${row.replay.strict}, ${row.replay.misses.length} named miss(es), extras ${row.replay.extras.join(' ')}), drills ${drillText}, contract ${row.contract.services} names / ${row.contract.worlds} worlds / ${row.contract.collisions} collision(s)`)
 }
 
 if (problems.length > 0) {

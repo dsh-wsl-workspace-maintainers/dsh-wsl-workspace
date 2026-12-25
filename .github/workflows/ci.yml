@@ -65,6 +65,8 @@ jobs:
         run: |
           npm run test:matrix
           node scripts/check-release-matrix.mjs --self-test
+      - name: defect corpus growth ledger (no post-#101 defect outside both rulers)
+        run: node scripts/check-corpus-growth.mjs
 
   runtime-tests:
     name: node buckets against the pinned host tree (ubuntu)

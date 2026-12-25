@@ -46,6 +46,10 @@ jobs:
       - name: pinned host tree for full typecheck
         run: node ci/install-pinned.mjs
       - run: npm run typecheck
+      - name: both rulers and the corpus-growth ledger hold for this release
+        run: |
+          node scripts/check-corpus-growth.mjs
+          npm run test:readings
       - run: node acceptance/run-l0.mjs
       - uses: actions/upload-artifact@v4
         if: always()

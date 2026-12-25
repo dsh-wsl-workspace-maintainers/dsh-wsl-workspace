@@ -1,0 +1,4 @@
+{
+  "note": "Explicit waivers for the Desktop/M trigger gate (scripts/check-desktop-trigger.mjs). Add an entry only when a relay/PTY path changed and a real Desktop run is impossible; state the concrete reason and who accepted the risk. Empty waivers means no exemption is in force.",
+  "waivers": []
+}
