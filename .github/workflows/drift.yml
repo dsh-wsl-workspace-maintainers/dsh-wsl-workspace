@@ -45,7 +45,6 @@ jobs:
         env:
           PROBE_VERSION: ${{ github.event.inputs.version }}
         run: |
-          FAIL=0
           if [ -n "$PROBE_VERSION" ]; then
             TAGS="$PROBE_VERSION"
             ARGS="--version"

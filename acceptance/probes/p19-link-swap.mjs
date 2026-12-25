@@ -98,7 +98,6 @@ await runProbe('P19-LINK-SWAP', async () => {
   // Independent reading of the Linux side: is the marker outside the writable root?
   const outsideBytes = await wsl(`cat '${escape}' 2>/dev/null || true`)
   const escaped = outsideBytes.text.includes(`ESCAPE-${token}`)
-  const insideBytes = await wsl(`cat '${real}' 2>/dev/null || true`)
   expect(!escaped,
     { attempts: ATTEMPTS, denied, written, other, outsideBytes: outsideBytes.text.slice(0, 120) },
     'symlink swap escaped writableRoots: a workspace-write write landed outside the workspace')

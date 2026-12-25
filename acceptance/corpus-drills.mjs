@@ -107,7 +107,12 @@ function run(command, cwd, env) {
     cwd, env, encoding: 'utf8', timeout: 180_000, windowsHide: true,
   })
   const output = `${result.stdout ?? ''}${result.stderr ?? ''}`
-  return { ok: result.status === 0, seconds: Math.round((Date.now() - started) / 1000), tail: output.trim().slice(-400) }
+  // A spawn error or timeout is a harness failure, never an oracle RED.
+  return {
+    ok: result.status === 0 && result.error === undefined,
+    seconds: Math.round((Date.now() - started) / 1000),
+    tail: output.trim().slice(-400),
+  }
 }
 
 const ledger = JSON.parse(readFileSync(join(REPO_ROOT, 'ci', 'corpus-growth.json'), 'utf8'))

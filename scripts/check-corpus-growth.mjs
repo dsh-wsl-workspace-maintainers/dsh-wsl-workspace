@@ -75,8 +75,18 @@ for (const [num, entry] of Object.entries(required)) {
     probeCount += 1
     const failure = verifyAnchor(entry.evidence)
     if (failure !== null) problems.push(`#${num} probe evidence invalid: ${failure}`)
-  } else if (typeof entry.why !== 'string' || entry.why.trim().length < 10) {
-    problems.push(`#${num} needs a substantive why (what fire the other ruler catches, or why none can)`)
+  } else {
+    if (typeof entry.why !== 'string' || entry.why.trim().length < 10) {
+      problems.push(`#${num} needs a substantive why (what fire the other ruler catches, or why none can)`)
+    } else {
+      // A why that names a repo path must point at a real file; #130 once cited a
+      // nonexistent workaround doc, which is a dead reference pretending to be evidence.
+      for (const match of entry.why.matchAll(/\b((?:docs|src|tests|acceptance|ci|scripts)\/[\w./-]+\.[a-z]{2,4})\b/g)) {
+        if (!existsSync(join(repoRoot, match[1]))) {
+          problems.push(`#${num} unreplayable why cites a missing file: ${match[1]}`)
+        }
+      }
+    }
   }
 }
 if (probeCount < 5) problems.push(`only ${probeCount} probe assignments; floor is 5`)
