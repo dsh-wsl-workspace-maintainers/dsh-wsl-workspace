@@ -207,10 +207,10 @@ for (const unit of units) {
         results.push({ verdict: 'MISS', detail: `${plantSpec.note} — no gate reddened` })
         continue
       }
-      // A failed `lib/` build before the gates ran is NOT a catch: under host memory pressure the
-      // bundler crashed and reported 15 plants as "caught" on 2026-12-27. Only the gates' own reds count;
-      // a build failure is an instrument run failure (`INVALID`), never evidence of detection. (#89's
-      // undeclared bare import is caught upstream by `install`, so it never needs `build`.)
+      // A failed `lib/` build before the gates ran is NOT a catch: when `clean-lib` deletions are blocked
+      // (e.g. by a sandbox shim) or the bundler crashes, gate='build' used to count as "caught" and reported
+      // 20/20 without ever running `test:node`. Only the gates' own reds count. (#89's undeclared bare
+      // import is caught upstream by `install`, so no unit relies on a build failure to be caught.)
       if (gate === 'build' || (Array.isArray(gate) && gate.includes('build'))) {
         results.push({ verdict: 'INVALID', detail: `lib build failed before any gate ran (not a catch): ${output.slice(-400)}` })
         continue
