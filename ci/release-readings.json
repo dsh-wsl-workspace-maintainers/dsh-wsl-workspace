@@ -128,18 +128,22 @@
       }
     },
     "0.7.15": {
-      "takenAt": "2026-12-23 1512",
-      "head": "ac61650",
-      "tableSha": "7e05f8910fac",
+      "takenAt": "2026-12-27 0521",
+      "head": "e0fd4bd",
+      "tableSha": "efd500cad456",
       "replay": {
         "caught": 20,
         "total": 20,
-        "strict": 10,
+        "strict": 19,
         "misses": [],
         "extras": [
           "#95 caught",
           "#96 caught",
-          "#105 caught"
+          "#105 caught",
+          "#129 caught",
+          "#132 caught",
+          "#142 caught",
+          "#150 caught"
         ]
       },
       "contract": {
