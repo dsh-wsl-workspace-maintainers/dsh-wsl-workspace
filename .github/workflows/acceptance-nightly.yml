@@ -21,6 +21,41 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  replay-heartbeat:
+    # Non-blocking CI heartbeat for the ruler itself: replay caught 18/20 silently between 0.7.15 and
+    # #158 because the benchmark never ran in CI. Reports into step summary and an artifact; release
+    # blocking stays with `test:readings`.
+    name: replay ruler heartbeat (ubuntu, non-blocking)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - uses: actions/cache@v4
+        with:
+          path: ci/deps/node_modules
+          key: pinned-deps-${{ runner.os }}-${{ hashFiles('ci/deps/package-lock.json') }}
+      - name: install pinned host packages
+        run: node ci/install-pinned.mjs
+      - name: replay the defect table
+        run: npm run test:replay -- --json
+      - name: write replay summary
+        if: always()
+        run: |
+          node -e 'const fs=require("node:fs");const p="tests/replay/last-run.json";if(!fs.existsSync(p)){fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,"replay produced no JSON reading\n");process.exit(0)}const d=JSON.parse(fs.readFileSync(p,"utf8"));const inv=d.rows.filter(r=>r.invariantStrict).length;fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,"## Replay heartbeat\n\n- canonical: **"+d.caught+" of "+d.total+"** (untagged strict: "+d.strict+")\n- declared-invariant catch: "+inv+" of "+d.rows.length+" units\n- extras: "+d.rows.filter(r=>!r.canonical).map(r=>"#"+r.issue+" "+r.verdict).join(", ")+"\n")'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: replay-heartbeat-reading
+          path: tests/replay/last-run.json
+          if-no-files-found: warn
+          retention-days: 30
+
   boundary-matrix:
     name: nightly boundaries WSL${{ matrix.wslVersion }}
     runs-on: windows-latest

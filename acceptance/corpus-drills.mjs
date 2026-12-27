@@ -40,39 +40,10 @@ function hashesOf(root, dirs) {
 }
 const WATCHED_DIRS = ['lib', 'src', 'tests']
 const ORIGINAL_HASHES = hashesOf(ROOT, WATCHED_DIRS)
-// Hashed chunk names change on any shared-module edit; locate the credential
-// module by content, as drills.mjs does for the decoder chunk.
-const credentialName = readdirSync(join(ROOT, 'lib')).find(name =>
-  /^wsl-.*\.js$/.test(name)
-  && readFileSync(join(ROOT, 'lib', name), 'utf8').includes('function unregisterWorkspace('))
-if (!credentialName) throw new Error('credential chunk not found in lib/')
 
+// Only defects still assigned to the probe plane stay here. #129/#132/#142/#150 were promoted into
+// `tests/replay/defects.mjs` (replay extras, caught by [invariant] checks); the ruler replays them.
 const DRILLS = [
-  {
-    // #129's root cause is key mismatch: registration uses a Windows drive key while
-    // removal resolved only a UNC key. Undo that exact half of the fix in the copy;
-    // drive the shipped route in-process via tests/route-envelope.mjs (P12 talks to an
-    // already-running host and therefore never loads the mutated copy).
-    issue: '129', name: 'drive-keyed workspace registration has an exit (#129, route-envelope)',
-    patches: [{ file: `lib/${credentialName}`,
-      find: 'const key = canonicalWslUnc(path) ?? canonicalWindowsPath(path);',
-      replace: 'const key = canonicalWslUnc(path);' }],
-    command: [process.execPath, ['tests/route-envelope.mjs']],
-  },
-  {
-    issue: '132', name: 'nested delegation group dropped whole on gate-less hosts',
-    patches: [{ file: 'src/host/variants.ts',
-      find: '  return rows.filter(row => !mounts(row, new Set()))',
-      replace: '  return rows' }],
-    command: [process.execPath, ['--experimental-strip-types', '--test', 'tests/variants.test.ts']],
-  },
-  {
-    issue: '142', name: 'WSL file reference translated to the file the model named',
-    patches: [{ file: 'lib/client.js',
-      find: '\t\t\t\t\t\tconst coordinate = referenceCoordinate({',
-      replace: '\t\t\t\t\t\tconst coordinate = Object.assign({ kind: "refuse" }, {' }],
-    command: [process.execPath, ['--test', 'tests/client-lifecycle.test.mjs']],
-  },
   {
     issue: '144', name: 'subagent gate release boundary fails closed',
     patches: [{ file: 'src/host/variants.ts',
@@ -86,18 +57,6 @@ const DRILLS = [
       find: '\t\t"--cd",',
       replace: '\t\t"--cd-BROKEN",' }],
     command: [process.execPath, [join(PROBES, 'p14-subprocess.mjs')]],
-  },
-  {
-    issue: '150', name: 'poll watch survives transient read failure (P15)',
-    patches: [
-      { file: 'lib/fs.js',
-        find: '\t\t\tconst info = await lstat(path);\n\t\t\treturn `${info.mtimeMs}:${info.ctimeMs}:${info.size}:${info.ino}:${info.mode}`;\n\t\t} catch (error) {\n\t\t\tif (error.code === "ENOENT") return "-";',
-        replace: '\t\t\tconst info = await lstat(path);\n\t\t\treturn `${info.mtimeMs}:${info.ctimeMs}:${info.size}:${info.ino}:${info.mode}`;\n\t\t} catch (error) {\n\t\t\tif (error.code === "ENOENT") throw error;' },
-      { file: 'lib/fs.js',
-        find: '\t\t\tnext = await signature();\n\t\t} catch {\n\t\t\tschedule();\n\t\t\treturn;\n\t\t}',
-        replace: '\t\t\tnext = await signature();\n\t\t} catch (error) {\n\t\t\tchanged(String(error));\n\t\t\treturn;\n\t\t}' },
-    ],
-    command: [process.execPath, [join(PROBES, 'p15-watch.mjs')]],
   },
 ]
 

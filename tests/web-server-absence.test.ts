@@ -19,3 +19,22 @@ test('a host without webServer loads cleanly, names the skipped route, and keeps
   assert.ok(warnings.some(line => line.includes('webServer') && line.includes('dialog data route')),
     `expected a named webServer absence warning, got ${JSON.stringify(warnings)}`)
 })
+
+test('[invariant] apply mounts a guard that refuses run_code writes on 9P roots and passes local roots', () => {
+  // Mounting invariant on the real apply() entry: the guard's own unit tests passing says nothing about
+  // whether apply() ever registers it. Drive the registered callbacks, not the source text.
+  const roots = [
+    { root: String.raw`\\wsl.localhost\Ubuntu\repo`, refused: true },
+    { root: String.raw`\\wsl$\Ubuntu\repo`, refused: true },
+    { root: 'D:/work/project', refused: false },
+  ]
+  for (const { root, refused } of roots) {
+    const ctx = new Context()
+    const guards: Array<(exec: { name?: string; arguments?: Record<string, unknown> }) => string | undefined> = []
+    ctx.provide('tools', { guard: (fn: (typeof guards)[number]) => { guards.push(fn); return () => {} } } as never)
+    ctx.provide('sandboxPolicy', { resolve: () => ({ mode: 'workspace-write', workspaceRoot: root }) } as never)
+    apply(ctx, { route: '/wsl-workspace/api' })
+    const refusals = guards.filter(fn => fn({ name: 'run_code', arguments: {} }) !== undefined).length
+    assert.ok(refused ? refusals > 0 : refusals === 0, `apply() guard behaviour mismatch for ${root} (refusals=${refusals})`)
+  }
+})

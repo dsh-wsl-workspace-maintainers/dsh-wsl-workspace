@@ -6,9 +6,11 @@
 // have found each one: **0 of 20**. It grouped them by how they escaped — A the fake was kinder than
 // the real host, B an assertion that cannot fail, C no apparatus on that surface, D only reproduces on
 // a real machine. Those 20 ids are the denominator of `replay: X of 20`, and they are the units marked
-// `canonical` below. Three more units carry `extra`: #95 and #96 and #105 are experience defects that
-// post-date that audit (or, for #95, were closed as a duplicate of #87 and survive here only as the
-// packaging facet — a shipped bundle that does not match `src/`).
+// `canonical` below. Seven more units carry `extra`: #95, #96, #105, #129, #132, #142 and #150 are
+// experience defects that post-date that audit (or, for #95, were closed as a duplicate of #87 and
+// survive here only as the packaging facet — a shipped bundle that does not match `src/`). The four
+// added after 0.7.15 carry a second measurement: whether a defect with a targeted regression of its
+// own is caught by a device that does not name that report.
 //
 // What a plant is meant to be. Not "the one line that commit changed" — the smallest edit that makes
 // the defect's **class** live again, so that a gate which reddens on it is a gate that would also
@@ -34,8 +36,12 @@
 //              no lock, and #99, whose second plant turned out to have no observable effect at all.
 //   20 of 20 - after stage 2's contract gate (#105's class) and stage 4's rendered-text cases (#96's
 //              rail shape), plus the #99 plant rewritten as the defect actually shipped.
-// Extras #95, #96, #105 are all caught. #105 by `test:contract`, which also still reports the live
-// collision as a registered gap, because the product fix has not been made.
+// Seven `extra` units sit beside the canonical 20, all from reports that post-date #101:
+// #95, #96, #105 (the original three) and #129, #132, #142, #150 (promoted from corpus probe
+// assignments into the replay table on 2026-12-27, after cross-shape `[invariant]` checks were added
+// so each is caught without its targeted regression). The extras do not change the 20/20 release
+// denominator; their verdict is read as `extras (X/7)`. `run.mjs` also reports `invariantStrict`,
+// which counts only checks whose name carries `[invariant]`, not merely an untagged name.
 //
 // ADJUDICATION (same table, gates removed rather than first-red counted): running with
 // `DSH_REPLAY_SKIP_GATES=artifacts,docs` still read 20 of 20 — neither G3 (`artifact-semantics`) nor
@@ -572,6 +578,78 @@ export const UNITS = [
         note: 'the world group is pushed twice, so every row id it carries appears twice',
       },
     ],
+  },
+
+  // ------------------------------------------- post-#101 extras (targeted regression vs. device)
+  {
+    id: 'drive-workspace-no-exit',
+    issue: 129,
+    escape: 'C',
+    klass: 'lifecycle',
+    canonical: false,
+    symptom: 'a `/mnt/<drive>` workspace can never be un-registered: deleting the session, workspace or directory does not release the WSL binding',
+    trigger: 'a registration written under a Windows drive key whose only delete resolves the key as a WSL UNC path',
+    // Class property: an entry point with no matching exit for one of the two key spellings the store carries.
+    plants: [{
+      file: 'src/shared/wsl-credentials.ts',
+      find: '  const key = canonicalWslUnc(path) ?? canonicalWindowsPath(path)',
+      replace: '  const key = canonicalWslUnc(path)',
+      gates: [...FAST, 'node', 'seams'],
+      note: "the store's only exit resolves drive-keyed registrations as a UNC path, so they throw and survive",
+    }],
+  },
+  {
+    id: 'nested-delegation-group',
+    issue: 132,
+    escape: 'A',
+    klass: 'host-drift',
+    canonical: false,
+    symptom: '0.2.x copies a live `dsh-tool-subagent` into every WSL variant: `tool "subagent" is already registered in this scope`',
+    trigger: "a host whose shipped preset nests the delegation package inside a `cordis:group` at six-space indent",
+    // Class property: the delegation detector recognises only one indent / entry shape, so a nested
+    // mount survives whole — or, if rows alone are filtered, leaves an inactive group (#132's second finding).
+    plants: [{
+      file: 'src/host/variants.ts',
+      find: "    const group = entry.group === true || entry.name === 'cordis:group'",
+      replace: '    const group = false',
+      gates: [...FAST, 'node', 'contract'],
+      note: 'the parsed-declaration filter stops descending into cordis:group, so nested delegation is missed',
+    }],
+  },
+  {
+    id: 'source-session-world',
+    issue: 142,
+    escape: 'C',
+    klass: 'input-shape',
+    canonical: false,
+    symptom: 'a Linux file link from a WSL session in an ordinary Windows workspace opens as not found',
+    trigger: 'a session with a Windows drive cwd whose execution world is WSL, without a WSL workspace registration',
+    // Class property: deciding a link's execution world from workspace registration instead of the source session.
+    plants: [{
+      file: 'src/client/index.ts',
+      find: '        if (!isWslUnc(cwd) && canonicalWindowsPath(cwd) === null) return undefined',
+      replace: '        if (!isWslWorkspace(cwd, wslWindowsPaths)) return undefined',
+      build: true,
+      gates: [...FAST, 'node', 'contract'],
+      note: 'reference lookup demands a registered WSL workspace before consulting the source session world',
+    }],
+  },
+  {
+    id: 'watch-poll-disabled',
+    issue: 150,
+    escape: 'D',
+    klass: 'lifecycle',
+    canonical: false,
+    symptom: 'a WSL document preview never auto-refreshes: `fs.watch` on a 9P share fails `EISDIR`',
+    trigger: 'a file changed from inside the distribution while the host watches the `\\\\wsl.localhost\\…` share',
+    // Class property: inheriting a local OS watcher on a share that cannot watch, instead of observing by polling.
+    plants: [{
+      file: 'src/fs.ts',
+      find: '    watchPollMs: z.number().min(0).default(5_000),',
+      replace: '    watchPollMs: z.number().min(0).default(0),',
+      gates: [...FAST, 'node', 'win32'],
+      note: 'the 9P change feed falls back to reject-by-default instead of polling while a watch is held',
+    }],
   },
 ]
 

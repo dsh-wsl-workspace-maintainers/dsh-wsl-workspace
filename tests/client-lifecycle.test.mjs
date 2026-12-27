@@ -757,6 +757,33 @@ test('reference world requires the source preset in the healthy host roster, not
   broken.dispose();
 });
 
+test('[invariant] link translation follows the source execution world, never workspace registration', async () => {
+  // Orthogonality matrix: {registered, unregistered} x {WSL preset, native preset} for the same link.
+  // Registration decides which mode a new session inherits, never which world an existing session runs.
+  const cwd = 'D:\\projects\\demo';
+  const address = () => addressFor('s1', cwd, '/mnt/d/projects/demo/report.md');
+  const translated = 'dsh-resource://file/session/s1/report.md';
+  for (const records of [
+    [],
+    [{ path: 'd:\\projects\\demo', distro: 'Ubuntu', username: 'me' }],
+  ]) {
+    const f = fixture({ sidebarRight: true, records });
+    f.summary.cwd = cwd;
+    f.summary.blank = false;
+    f.setPreset('wsl-standard');
+    await flush();
+    f.services.sidebarRight.openResource(address());
+    assert.equal(f.opened.at(-1)[1], translated, `WSL session result must not depend on registration (${records.length})`);
+
+    f.opened.length = 0;
+    f.setPreset('standard');
+    await flush();
+    f.services.sidebarRight.openResource(address());
+    assert.equal(f.opened.at(-1)[1], address(), `native session must not be reclassified by links or registration (${records.length})`);
+    f.dispose();
+  }
+});
+
 test('a real ordinary file has one address for metadata, contents, native and Linux references', async t => {
   const { default: path } = await import('node:path');
   const { parseSessionFileAddress, fileAddressFor, sessionFileAddress } = await import('../src/client/references.ts');

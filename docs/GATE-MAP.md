@@ -27,7 +27,7 @@
 | `npm run test:contract` | TypeScript 看不见的半张契约：`ctx.get('…')` 服务名、世界行的 `name:`、同一个世界两行抢一个工具名 | ubuntu `runtime-tests`，**发布前也跑**（`release.yml`） | 先看 `ci/host-contract.json` 的 diff；漂移行会点名对应的重放单元。冲突没登记就红，登记过的洞自己合上也会红 |
 | `npm run test:readings` | 每次发布的两项固定读数：重放命中率、契约闸看到的名字/世界/冲突数 | ubuntu `runtime-tests`，发布前 | 红=没录读数、读数是按别一把尺取的（`tableSha` 变了）、或契约现读数与记录不符。修法就是 `npm run release:readings` 重录一次 |
 | `npm run test:install` | 安装形状：清单表面（真依赖、不得在调用点 import 宿主包）＋ profile 形树的加载 | ubuntu `runtime-tests` | #47/#89 那一族；`P1-P7` 前提是 fixture 的问题不是产品的问题 |
-| `npm run test:node` | 宿主包在场时的装配：shell 执行形、jobs、search、terminal、client 生命周期、execute 接缝 | ubuntu `runtime-tests` | 每个 `assert(...)` 的第二参数就是结论；宿主接缝已降频到 nightly |
+| `npm run test:node` | 宿主包在场时的装配：shell 执行形、jobs、search、terminal、client 生命周期、execute 接缝，以及快速装配探针 `host-materialize` / `host-declare` / `persistent-shell-fallback`（合计约 13s，从 nightly 前移以守住 `apply()` 接线） | ubuntu `runtime-tests` | 每个 `assert(...)` 的第二参数就是结论；realm/confine 等 host-boot 慢探针仍在 nightly |
 | `npm run test:seams` | 三套离线接缝驱动（route-envelope、search-run-fakes、tech-debt-exposure）：所有套件零红、零 harness 死亡；平台能力 skip 打印警告但不误判为 Bug | ubuntu `runtime-tests` | 任何命名红或 harness 死亡即失败；合理平台 skip 只告警 |
 | `npm run test:host-seams` | 宿主启动接缝（realm/confine/rc2 消费者、consumer-coverage、profile 形树隔离、materialize/declare/fallback） | windows `acceptance-nightly.yml#host-and-detector`（与已启动的 WSL2 复用）；ubuntu `drift.yml` 仅跑其中 Linux 可答的 consumer-coverage | 前提行 P1-P7 红了是装置问题；不进 PR 关键路径 |
 | `npm run test:win32` | Windows 语义：技能目录扫描、fs 策略、relay 解释器与持久 shell 降级 | windows `acceptance-nightly.yml#compat-wsl-matrix` | #10/#12/#25/#40 那一族；在 ubuntu 上它本就该缺席 |
@@ -36,7 +36,13 @@
 | `npm run test:wsl`（`*-real` 驱动） | 真实发行版上的 fs/search/skills/relay/bash/ConPTY 现场 | windows `acceptance-nightly.yml#compat-wsl-matrix`，WSL1 与 WSL2 分别 | 每格自己声明断的是"读法起作用"还是"读法声明"；artifact `wsl-gate-logs-*` 里能看出是哪台 |
 | `npm run test:compat` | 指定宿主版本上装→起→探→卸→再探 | windows，每周 3 个版本窗口 | 只有 `PASS compatible` 算绿；八种判词大多数是环境问题，不是接口漂移 |
 | `upstream-drift`（drift.yml，每周三 03:37） | 上游**未声明**的漂移：registry 上越过 pinned 的最高版本（看 `versions` 而非 dist-tag——rc.3 比 latest 早到一天），锁步组改写后装上，跑 world/contract/node，一版一 issue（绿=窗口可升，红=有人要适配，FAMILY-INCOMPLETE=上游发一半下周再看） | ubuntu（ephemeral、无 pinned 缓存，故意的） | issue 正文带每道门禁的红名与 #56/#87/#60 的历史形态；探测脚本本身的状态机与"只动锁步组"的边界写在 `scripts/probe-upstream.mjs` 头注 |
-| `npm run test:replay` | 尺子：20 枚真实缺陷重放 | **不进 CI**（它改写工作树，约 5 分钟），发布前由 `release:readings` 跑一次 | 只信"植入后必须有闸红"；`--dry` 抓过时植点，`DSH_REPLAY_SKIP_GATES` 回答"这道闸承不承重" |
+| `npm run test:replay` | 尺子：20 枚 canonical + 7 枚 post-#101 extra（#95/#96/#105 与晋升的 #129/#132/#142/#150）重放 | **不进 PR 门禁**（它改写工作树）；nightly `acceptance-nightly.yml#replay-heartbeat` 非阻塞心跳跑一次，发布前由 `release:readings` 跑一次 | 只信"植入后必须有闸红"；`--dry` 抓过时植点（支持 `--only` 与 `--only=id1,id2`），`DSH_REPLAY_SKIP_GATES` 回答"这道闸承不承重"。`strict` 只排除名字带 `#issue` 的检查，未点名的定向回归也会混进去；报告里另行的 `declared [invariant]` 只数测试名带 `[invariant]` 标记的跨形态契约断言 |
+
+### 新增缺陷的测试纪律（防"只测报告原文"）
+
+1. 修体验缺陷时，先写一条**跨形态契约不变量**（登记↔注销对称、嵌套组不漏删/不部分删、执行世界与注册正交、默认能力而非默认拒绝、`apply()` 挂载完整性），测试名带 `[invariant]` 前缀且不带 `#issue`；复现该 issue 的定向回归可作补充，但不替代不变量。
+2. 已满足该不变量的旧定向用例可以合并退役，装置体积仍受 `test:apparatus-size` 的 2.0× 上限约束。
+3. `ci/corpus-growth.json` 里 `probe` 档的缺陷晋升到 replay `extra` 时，同步从 `required` 与 `acceptance/corpus-drills.mjs` 的 `DRILLS` 移除（双向对账），不得两边重复挂账；`probe + post-#101 replay` 数量受守恒下限保护。
 | `npm run test:shapes` | 每个形状走最短一轮：登记→打开→列出→放下 | 本地/维护者；真机臂要 `DSH_SMOKE_REAL=1` | 控制格（默认发行版的 `/` 必须列得出）没过的话，整片"拒绝"读数不算数 |
 | 卫生层：`verify` / `verify:lib-sync` / `verify:artifact` / `verify:plane` / `test:matrix` / `lint:portability` / `typecheck:gate` | 产物同一性、构建可重现、提交产物与源码一致、平面日志、发布矩阵形状、可移植拼写、类型债不增长 | ubuntu `lint-build` / `runtime-tests` / 发布前 | 这些是已回本的地板，重放命中率不是它们的评价标准；要动它们请单独提审 |
 

@@ -1,7 +1,7 @@
 /**
  * Corpus-growth gate: neither ruler may freeze while the defect record moves on.
  *
- * `tests/replay/defects.mjs` carries the 20 canonical + 3 extras audited at #101, and
+ * `tests/replay/defects.mjs` carries the 20 canonical from #101 plus post-audit extras, and
  * `acceptance/drills.mjs` carries the 8 fault-injection calibration samples. Every
  * `#NNN > 101` named in CHANGELOG.md must land in one of four places: the replay table,
  * an acceptance probe backed by `file :: anchor` evidence, an explicit unreplayable
@@ -89,7 +89,13 @@ for (const [num, entry] of Object.entries(required)) {
     }
   }
 }
-if (probeCount < 5) problems.push(`only ${probeCount} probe assignments; floor is 5`)
+// Conservation on promotion: a probe assignment may leave `required` only by graduating into the
+// replay table. Six entries held probe slots before #129/#132/#142/#150 graduated; replay + probe
+// coverage of that cohort must never fall below 6, and probe slots alone may drop to the 2 remaining.
+const promotedToReplay = [...replayIssues].filter(num => Number(num) > cfg.sinceIssue).length
+if (probeCount < 2 || probeCount + promotedToReplay < 6) {
+  problems.push(`probe/replay conservation broken: ${probeCount} probe assignments and ${promotedToReplay} post-#101 replay issues (expected probe >= 2 and sum >= 6)`)
+}
 for (const num of Object.keys(knownPrs)) {
   if (replayIssues.has(num)) problems.push(`#${num} is listed as a known PR but also has a replay row`)
   if (typeof knownPrs[num] !== 'string' || knownPrs[num].trim().length < 5) {

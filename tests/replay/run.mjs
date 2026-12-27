@@ -31,17 +31,22 @@ import { CANONICAL, UNITS, gatesFor } from './defects.mjs'
 
 /** @returns the CLI options this run was given. */
 function options(argv) {
-  const onlyIndex = argv.indexOf('--only')
+  const valueOf = flag => {
+    const inline = argv.find(arg => arg.startsWith(`${flag}=`))
+    if (inline !== undefined) return inline.slice(flag.length + 1)
+    const index = argv.indexOf(flag)
+    return index === -1 ? undefined : argv[index + 1]
+  }
+  const only = valueOf('--only')
+  const onlyGates = valueOf('--only-gates')
   return {
-    only: onlyIndex === -1 ? undefined : new Set(argv[onlyIndex + 1].split(',')),
+    only: only === undefined ? undefined : new Set(only.split(',').map(id => id.trim()).filter(Boolean)),
     json: argv.includes('--json'),
     strict: argv.includes('--strict'),
     list: argv.includes('--list'),
     dry: argv.includes('--dry'),
     allReds: argv.includes('--all-reds'),
-    onlyGates: argv.includes('--only-gates')
-      ? argv[argv.indexOf('--only-gates') + 1].split(',').map(id => id.trim()).filter(Boolean)
-      : undefined,
+    onlyGates: onlyGates === undefined ? undefined : onlyGates.split(',').map(id => id.trim()).filter(Boolean),
   }
 }
 
@@ -69,25 +74,29 @@ function checkPlants(units) {
 }
 
 /**
- * Decide whether the check that reddened was written for the class or for the case.
+ * Decide what kind of check reddened. Three sources, in decreasing order of specificity:
  *
- * The label reads the failing **check's own name**: a check whose name carries `#<issue>` was written
- * because that report arrived, and it says nothing about the next one. A check that reddened without
- * naming the issue is the kind that generalises — which is what #101 was really measuring. The file's
- * comments are deliberately not the signal: a class-wide device is often *born* from an issue, and the
- * whole point is whether it would still fire on a different instance.
+ *   · `issue-named` — names the report (`#<issue>`); says nothing about the next instance.
+ *   · `invariant`   — carries an explicit `[invariant]` tag in its test name. A test only earns that tag
+ *                     when it asserts a cross-shape contract (round-trip, orthogonality, default
+ *                     capability, mount completeness) rather than one report's reproduction steps.
+ *   · `generic`     — names no issue and carries no tag. Historically called `strict`, but an untagged
+ *                     name can still be a targeted regression written without its ticket number, so
+ *                     `invariantStrict` is reported beside it rather than conflating the two.
  * @param issue - the defect number the plant replays.
  * @param names - the failing check names read out of the red gate's output.
- * @returns `'issue-named'` or `'generic'`.
+ * @returns `'issue-named' | 'invariant' | 'generic'`.
  */
 function catchSource(issue, names) {
-  return names.some(name => name.includes(`#${issue}`)) ? 'issue-named' : 'generic'
+  if (names.some(name => name.includes(`#${issue}`))) return 'issue-named'
+  return names.some(name => name.includes('[invariant]')) ? 'invariant' : 'generic'
 }
 
 /**
- * The checks that reddened, as the runner said them.
+ * The checks that reddened, as the runner said them. Collects enough names to see an invariant behind
+ * two targeted regressions; callers take `slice(0, 2)` when only a short label is wanted.
  * @param output - the red gate's own stdout+stderr.
- * @returns the failing check names (up to two), or the closing lines when nothing matched.
+ * @returns up to 20 failing check names, or the closing lines when nothing matched.
  */
 function summarise(output) {
   const names = []
@@ -96,7 +105,7 @@ function summarise(output) {
     // The runner repeats a header before its summary; it is not the name of a check.
     if (name === '' || name === 'failing tests:') continue
     if (!names.includes(name)) names.push(name)
-    if (names.length === 2) break
+    if (names.length === 20) break
   }
   if (names.length === 0) {
     for (const match of output.matchAll(/(?:AssertionError|Error): ([^\n]{10,160})/g)) {
@@ -205,7 +214,7 @@ for (const unit of units) {
         detail: `${gates.join('+')}: ${plantSpec.note}`,
         gates,
         source: gates.includes('build') ? 'build' : catchSource(unit.issue, names),
-        caughtAs: names.join(' / ').slice(0, 200),
+        caughtAs: names.slice(0, 2).join(' / ').slice(0, 200),
       })
     } catch (error) {
       results.push({ verdict: 'ERROR', detail: String(error?.message ?? error) })
@@ -217,7 +226,8 @@ for (const unit of units) {
   const missed = results.filter(row => row.verdict === 'MISS')
   const caught = results.filter(row => row.verdict === 'caught')
   const verdict = invalid.length > 0 ? 'INVALID' : missed.length > 0 ? 'MISS' : 'caught'
-  const generic = caught.filter(row => row.source === 'generic').length
+  const notIssueNamed = caught.filter(row => row.source !== 'issue-named' && row.source !== 'build').length
+  const invariantCaught = caught.filter(row => row.source === 'invariant').length
   for (const row of caught) (row.gates ?? []).forEach(g => { planeCatches[g] = (planeCatches[g] ?? 0) + 1 })
   rows.push({
     issue: unit.issue,
@@ -225,7 +235,8 @@ for (const unit of units) {
     escape: unit.escape,
     canonical: unit.canonical,
     verdict,
-    strict: verdict === 'caught' && generic === caught.length,
+    strict: verdict === 'caught' && notIssueNamed === caught.length,
+    invariantStrict: verdict === 'caught' && invariantCaught === caught.length,
     plants: results,
   })
   const label = verdict === 'caught' ? (rows.at(-1).strict ? 'OK  ' : 'ok  ') : verdict === 'INVALID' ? 'BAD ' : 'MISS'
@@ -248,6 +259,10 @@ console.log(`replay: ${caughtOf(canonical)} of ${denominator}${denominator === C
   + ` — class-wide devices (strict): ${strictOf(canonical)}`
   + ` | extras (${caughtOf(extras)}/${extras.length})`
   + ` | ${((Date.now() - started) / 1000).toFixed(0)}s`)
+const invariantStrictCount = list => list.filter(row => row.invariantStrict === true).length
+console.log(`replay: declared [invariant] checks catch every plant in ${invariantStrictCount(rows)} of ${rows.length} unit(s)`
+  + ` (canonical ${invariantStrictCount(canonical)}/${canonical.length}, extras ${invariantStrictCount(extras)}/${extras.length})`
+  + ' — an untagged non-issue-named catch still counts in `strict` above, not on this line')
 if (skipped) console.log('note: `win32` gate rows were skipped on this platform; those units were judged without it.')
 const skippedByFlag = (process.env.DSH_REPLAY_SKIP_GATES ?? '').split(',').map(id => id.trim()).filter(Boolean)
 if (skippedByFlag.length > 0) {
