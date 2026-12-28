@@ -168,7 +168,8 @@ export function buildLib() {
   for (const [file, args] of steps) {
     const run = spawnSync(file, args, { cwd: repoRoot, encoding: 'utf8' })
     if (run.status !== 0) {
-      return { ok: false, detail: `${file} ${args.join(' ')} exited ${run.status}: ${(run.stderr ?? '').slice(-300)}` }
+      const log = `${run.stdout ?? ''}\n${run.stderr ?? ''}`.trim()
+      return { ok: false, detail: `${file} ${args.join(' ')} exited ${run.status} (signal ${run.signal ?? 'none'}): ${log.slice(-1500)}` }
     }
   }
   return { ok: true, detail: '' }

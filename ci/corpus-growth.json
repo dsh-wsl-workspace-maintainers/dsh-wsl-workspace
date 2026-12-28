@@ -1,0 +1,27 @@
+{
+  "note": "Corpus-growth ledger. Every #NNN > 101 named in CHANGELOG.md must be accounted for as a unit in the unified defect catalog (tests/replay/defects.mjs), as an anchor-verified probe assignment in required, as an unreplayable record, or in knownPrs (a PR, not a defect). A defect already carrying an offline replay arm in the catalog must not also appear in required. drillCount is the number of acceptance calibration drill arms (D1..D8).",
+  "sinceIssue": 101,
+  "drillCount": 8,
+  "minCatalogUnits": 33,
+  "minPost101Coverage": 6,
+  "knownPrs": {
+    "114": "PR: carry DSH_SHELL into WSL bash",
+    "115": "PR: variant subagent gate",
+    "133": "PR: delegation group shape",
+    "134": "PR: closed candidate for #132 (superseded by #133)"
+  },
+  "required": {
+    "130": {
+      "plane": "unreplayable",
+      "why": "upstream WSLg foreground focus behaviour; README documents the workaround, no plugin src/ fault to plant"
+    },
+    "146": {
+      "plane": "probe",
+      "evidence": "acceptance/probes/p14-subprocess.mjs :: subprocess realm must refuse terminal allocation"
+    },
+    "153": {
+      "plane": "unreplayable",
+      "why": "host-side worktree runtime resolving fs/sandbox/subprocess from mount scope; issue remains open upstream, no shipped plugin src/ fault to plant"
+    }
+  }
+}

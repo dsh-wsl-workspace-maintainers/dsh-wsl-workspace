@@ -165,3 +165,37 @@ test('manually selecting WSL on a fresh Windows agent initializes before its fir
     assert.deepEqual(referenceBinding(agent.session.id), { status: 'bound', distro: 'Ubuntu-20.04' }, 'post-mount selection needs no tool prewarm')
   } finally { await fiber.dispose() }
 })
+
+test('[invariant] the file change feed observes by default and only refuses when explicitly disabled', async () => {
+  // Default capability contract: a provider for a share that cannot watch still owes a live
+  // change feed unless the caller opted out with `watchPollMs: 0`. Refusing by default is the bug class.
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = mkdtempSync(join(tmpdir(), 'wsl-watch-inv-'))
+  const file = join(dir, 'doc.md')
+  const target = { targetKey: file, displayPath: file } as never
+  writeFileSync(file, 'one')
+
+  try {
+    const defaultCtx = referenceWorldRegistry(new Context())
+    const defaultFiber = defaultCtx.plugin(WslFileSystem, { distro: 'DefaultFeedDistro' })
+    await defaultFiber
+    try {
+      const close = await (defaultCtx.fs as unknown as WslFileSystem).watch(target, () => {}, new AbortController().signal)
+      assert.equal(typeof close, 'function', 'default watch must resolve to a close function, not refuse observation')
+      await close()
+      await close()
+    } finally { await defaultFiber.dispose() }
+
+    const offCtx = referenceWorldRegistry(new Context())
+    const offFiber = offCtx.plugin(WslFileSystem, { distro: 'DefaultFeedDistro', watchPollMs: 0 })
+    await offFiber
+    try {
+      await assert.rejects((offCtx.fs as unknown as WslFileSystem).watch(target, () => {}, new AbortController().signal),
+        'watchPollMs: 0 is the explicit opt-out and must refuse')
+    } finally { await offFiber.dispose() }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

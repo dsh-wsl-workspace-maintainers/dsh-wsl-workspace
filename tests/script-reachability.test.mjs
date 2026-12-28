@@ -17,6 +17,10 @@
  * and the Ubuntu job failed with a green unit bucket printed directly above the error. The tests
  * were correct; the manifest pointed at something that was never committed.
  *
+ * The workflow→manifest direction (every `test:`/`verify:` script has a CI home or an explicit
+ * maintainer-only declaration) is checked by `tests/workflow-shape.test.mjs` test 3; this file
+ * deliberately does not duplicate that property, so the two gates stay complementary.
+ *
  * Note what is *not* claimed here: nothing here runs a script, so this cannot tell you the script
  * does what its name says. It answers one question — **does the thing this command points at exist
  * and is it wired in** — and it answers it from the manifest and the tree rather than from a list

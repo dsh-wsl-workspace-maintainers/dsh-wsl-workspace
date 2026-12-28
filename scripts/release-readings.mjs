@@ -7,11 +7,14 @@
 // **0 of 20**; this branch built the ruler that reads that number, and a ruler nobody runs at release is
 // a one-off audit souvenir rather than a capability. Two readings are therefore mandatory per release:
 //
-//   · **replay hit rate** — `X of 20` defects caught, with the class-wide count beside it, and every
-//     miss named with its reason. A release may not go out with an unexplained miss.
+//   · **replay hit rate** — caught vs actual defect entries carrying a replay arm (and actual replay
+//     variant count), with the strict / [invariant] counts beside it and every miss named with its
+//     reason. Denominators are derived from the live `CATALOG`, never a frozen 20.
 //   · **what the contract gate sees** — the host names this plugin asks for, the worlds generated, and
 //     the collisions found. This is the reading that says whether the drift defence caught anything,
 //     as opposed to being switched on.
+//   · **fault-injection calibration** — the latest `acceptance/results/drills-*.json` readout, so a
+//     release carries both rulers: historical defects replayed AND live fault samples caught.
 //
 // What the check refuses, each in the shape that actually happens:
 //   · no row for the version being published — the readings were never taken;
@@ -24,9 +27,10 @@
 // @module scripts/release-readings
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { CATALOG, catalogStats, unitLabel } from '../tests/replay/defects.mjs'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const readingsPath = join(repoRoot, 'ci', 'release-readings.json')
@@ -67,7 +71,7 @@ function contractReading() {
   }
 }
 
-/** Run the ruler and read back the JSON it writes. */
+/** Run the ruler and read back the JSON it writes (only a full-table run may record release readings). */
 function replayReading() {
   const run = spawnSync(process.execPath, ['tests/replay/run.mjs', '--json'], { cwd: repoRoot, encoding: 'utf8' })
   const output = `${run.stdout ?? ''}${run.stderr ?? ''}`
@@ -75,18 +79,42 @@ function replayReading() {
     throw new Error(`release-readings: the replay did not complete (exit ${run.status}):\n${output.split('\n').slice(-8).join('\n')}`)
   }
   const reading = JSON.parse(readFileSync(replayJson, 'utf8'))
+  if (reading.fullRun !== true) {
+    throw new Error('release-readings: tests/replay/last-run.json is not from a full catalog run — refusing to record partial readings')
+  }
   const misses = reading.rows
-    .filter(row => row.canonical && row.verdict !== 'caught')
-    .map(row => ({ issue: row.issue, id: row.id, plants: row.plants.map(plant => `${plant.verdict}: ${plant.detail}`) }))
-  const extras = reading.rows.filter(row => !row.canonical).map(row => `#${row.issue} ${row.verdict}`)
+    .filter(row => row.verdict !== 'caught')
+    .map(row => ({ label: row.label ?? `#${row.issue}`, id: row.id, plants: row.plants.filter(p => p.verdict !== 'caught').map(plant => `${plant.verdict}: ${plant.detail}`) }))
+  const probeOnlyUnits = CATALOG.filter(unit => !unit.variants.some(v => v.replay)).map(unitLabel)
   return {
     caught: reading.caught,
     total: reading.total,
     strict: reading.strict,
+    invariantStrict: reading.invariantStrict,
+    variantsCaught: reading.variantsCaught,
+    variantsTotal: reading.variantsTotal,
+    catalogUnits: reading.catalogUnits,
+    catalogVariants: reading.catalogVariants,
     head: reading.head,
-    seconds: Math.round((new Date(reading.capturedAt).getTime() - new Date(reading.capturedAt).getTime()) / 1000) || null,
     misses,
-    extras,
+    probeOnlyUnits,
+  }
+}
+
+/** Latest fault-injection calibration readout, if this machine has run the drills. */
+function drillsReading() {
+  const dir = join(repoRoot, 'acceptance', 'results')
+  if (!existsSync(dir)) return null
+  const files = readdirSync(dir).filter(name => /^drills-.*\.json$/.test(name)).sort()
+  if (files.length === 0) return null
+  const file = files[files.length - 1]
+  const row = JSON.parse(readFileSync(join(dir, file), 'utf8'))
+  const results = row.results ?? []
+  return {
+    caught: results.filter(entry => String(entry.verdict ?? '').startsWith('CAUGHT')).length,
+    total: results.length,
+    allCaught: row.allCaught === true,
+    file,
   }
 }
 
@@ -105,14 +133,20 @@ if (want('--record')) {
     takenAt: new Date().toISOString().replace(/T(\d{2}):(\d{2}).*/, ' $1$2').slice(0, 16),
     head: execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: repoRoot, encoding: 'utf8' }).trim(),
     tableSha: tableSha(),
-    replay: { caught: replay.caught, total: replay.total, strict: replay.strict, misses: replay.misses, extras: replay.extras },
+    replay: {
+      caught: replay.caught, total: replay.total, strict: replay.strict, invariantStrict: replay.invariantStrict,
+      variantsCaught: replay.variantsCaught, variantsTotal: replay.variantsTotal,
+      catalogUnits: replay.catalogUnits, catalogVariants: replay.catalogVariants,
+      misses: replay.misses, probeOnlyUnits: replay.probeOnlyUnits,
+    },
     contract: { services: contract.services, worlds: contract.worlds, collisions: contract.collisions },
+    drills: drillsReading(),
   }
   writeFileSync(readingsPath, `${JSON.stringify({
     note: 'the two readings a release carries, written by `npm run release:readings`; `npm run test:readings` (and the publish job) refuse a version without them. Do not hand-edit.',
     versions: rows,
   }, null, 2)}\n`, 'utf8')
-  console.log(`release-readings: recorded ${version} — replay ${replay.caught}/${replay.total} (class-wide ${replay.strict}), contract ${contract.services} names / ${contract.worlds} worlds / ${contract.collisions} collision(s)`)
+  console.log(`release-readings: recorded ${version} — replay ${replay.caught}/${replay.total} entries with a replay arm (variants ${replay.variantsCaught}/${replay.variantsTotal}, strict ${replay.strict}, [invariant] ${replay.invariantStrict}), catalog ${replay.catalogUnits}/${replay.catalogVariants}, contract ${contract.services} names / ${contract.worlds} worlds / ${contract.collisions} collision(s)`)
   process.exit(0)
 }
 
@@ -134,13 +168,31 @@ if (row === undefined) {
   if (contract.collisions !== row.contract.collisions || contract.services !== row.contract.services || contract.worlds !== row.contract.worlds) {
     problems.push(`the contract reading moved since it was recorded: now ${contract.services} names / ${contract.worlds} worlds / ${contract.collisions} collision(s), recorded ${row.contract.services} / ${row.contract.worlds} / ${row.contract.collisions}`)
   }
-  if (row.replay.caught !== row.replay.total && row.replay.misses.length === 0) {
-    problems.push(`replay ${row.replay.caught}/${row.replay.total} with no listed miss — every uncaught defect must be named with its reason`)
+  // Actual denominators: the recorded row must describe today's catalog sizes, not a historical 20.
+  const liveStats = catalogStats(CATALOG)
+  if (row.replay.total !== liveStats.replayUnits || row.replay.variantsTotal !== liveStats.replayVariants) {
+    problems.push(`recorded replay denominator (${row.replay.total} entries / ${row.replay.variantsTotal} variants) differs from live catalog (${liveStats.replayUnits} entries / ${liveStats.replayVariants} variants with a replay arm)`)
+  }
+  if (row.replay.catalogUnits !== liveStats.catalogUnits || row.replay.catalogVariants !== liveStats.catalogVariants) {
+    problems.push(`recorded catalog size (${row.replay.catalogUnits}/${row.replay.catalogVariants}) differs from live catalog (${liveStats.catalogUnits}/${liveStats.catalogVariants})`)
+  }
+  const expectedMisses = row.replay.total - row.replay.caught
+  if (row.replay.caught < 0 || row.replay.caught > row.replay.total) problems.push(`replay caught ${row.replay.caught} outside 0..${row.replay.total}`)
+  if (row.replay.misses.length !== expectedMisses) {
+    problems.push(`replay ${row.replay.caught}/${row.replay.total} has ${row.replay.misses.length} listed miss(es), expected ${expectedMisses} — every uncaught entry must be named with its reason`)
   }
   for (const miss of row.replay.misses) {
-    if (miss.plants.length === 0) problems.push(`#${miss.issue} is uncaught with no reason recorded`)
+    if (miss.plants.length === 0) problems.push(`${miss.label ?? miss.id ?? 'a unit'} is uncaught with no reason recorded`)
   }
-  console.log(`release-readings: ${version} @ ${row.head} — replay ${row.replay.caught}/${row.replay.total} (class-wide ${row.replay.strict}, ${row.replay.misses.length} named miss(es), extras ${row.replay.extras.join(' ')}), contract ${row.contract.services} names / ${row.contract.worlds} worlds / ${row.contract.collisions} collision(s)`)
+  const growth = JSON.parse(readFileSync(join(repoRoot, 'ci', 'corpus-growth.json'), 'utf8'))
+  if (row.drills === undefined || row.drills === null) {
+    problems.push('no drills reading recorded — a release must carry both rulers (replay + fault injection)')
+  } else if (row.drills.total < growth.drillCount || row.drills.caught !== row.drills.total || !row.drills.allCaught) {
+    problems.push(`drills ${row.drills.caught}/${row.drills.total} (allCaught=${row.drills.allCaught}) — release requires ${growth.drillCount}/${growth.drillCount} CAUGHT`)
+  }
+  const drillText = row.drills === undefined || row.drills === null ? 'none' : `${row.drills.caught}/${row.drills.total}`
+  const probeOnlyText = Array.isArray(row.replay.probeOnlyUnits) && row.replay.probeOnlyUnits.length > 0 ? ` (probe-only entries: ${row.replay.probeOnlyUnits.join(' ')})` : ''
+  console.log(`release-readings: ${version} @ ${row.head} — replay ${row.replay.caught}/${row.replay.total} replayable entries (variants ${row.replay.variantsCaught}/${row.replay.variantsTotal}, strict ${row.replay.strict}, [invariant] ${row.replay.invariantStrict}), catalog ${row.replay.catalogUnits} entries / ${row.replay.catalogVariants} variants${probeOnlyText}, drills ${drillText}, contract ${row.contract.services} names / ${row.contract.worlds} worlds / ${row.contract.collisions} collision(s)`)
 }
 
 if (problems.length > 0) {

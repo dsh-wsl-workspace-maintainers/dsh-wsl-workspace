@@ -21,10 +21,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  host-seams:
-    name: nightly host-boot seam probes (ubuntu)
+  replay-heartbeat:
+    # Non-blocking CI heartbeat for the ruler itself: replay once dropped silently between 0.7.15 and
+    # #158 because the benchmark never ran in CI. Reports into step summary and an artifact; release
+    # blocking stays with `test:readings`.
+    name: replay ruler heartbeat (ubuntu, non-blocking)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -32,15 +36,25 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - name: cache the pinned host tree by its committed lock
-        uses: actions/cache@v4
+      - uses: actions/cache@v4
         with:
           path: ci/deps/node_modules
           key: pinned-deps-${{ runner.os }}-${{ hashFiles('ci/deps/package-lock.json') }}
-      - name: install pinned @deepseek-ai host packages
+      - name: install pinned host packages
         run: node ci/install-pinned.mjs
-      - name: host-boot seams (realm, confine, rc2 consumers, profile isolation)
-        run: npm run test:host-seams
+      - name: replay the defect table
+        run: npm run test:replay -- --json
+      - name: write replay summary
+        if: always()
+        run: |
+          node -e 'const fs=require("node:fs");const p="tests/replay/last-run.json";if(!fs.existsSync(p)){fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,"replay produced no full JSON reading\n");process.exit(0)}const d=JSON.parse(fs.readFileSync(p,"utf8"));const missed=d.rows.filter(r=>r.verdict!=="caught").map(r=>r.label+" "+r.verdict).join(", ");fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,"## Replay heartbeat\n\n- replayable entries caught: **"+d.caught+" of "+d.total+"** (strict: "+d.strict+", [invariant]: "+(d.invariantStrict ?? 0)+")\n- replay variants caught: **"+d.variantsCaught+" of "+d.variantsTotal+"**\n- full catalog: "+d.catalogUnits+" entries / "+d.catalogVariants+" variants\n"+(missed?"- missed/invalid: "+missed+"\n":""))'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: replay-heartbeat-reading
+          path: tests/replay/last-run.json
+          if-no-files-found: warn
+          retention-days: 30
 
   boundary-matrix:
     name: nightly boundaries WSL${{ matrix.wslVersion }}
@@ -130,16 +144,28 @@ jobs:
         run: ./acceptance/provision-wsl.ps1 -Distro Ubuntu-24.04 -WslVersion 2
       - name: L3 real host integration
         run: ./acceptance/run-l3.ps1 -Root "$PWD"
+      # host-seams needs BOTH a Windows host (realm/confine/rc2/profile probes are
+      # win32-only) and a live WSL2 distribution (\\wsl.localhost paths). Running it
+      # inside host-and-detector reuses the provisioned distro and its 60-minute budget.
+      - name: host-boot seams (realm, confine, rc2 consumers, profile isolation)
+        run: npm run test:host-seams
       - name: L4 browser session E2E S1-S7
         run: ./acceptance/run-l4.ps1 -Root "$PWD"
       - name: 8 historical fault-injection drills (detection strength)
         run: ./acceptance/run-drills.ps1 -Root "$PWD"
+      - name: corpus drills (post-#101 probe assignments)
+        run: node acceptance/corpus-drills.mjs
       # Non-blocking gap observation: node-pty #965 leaks one headless conhost per
       # natural PTY exit. P18 reads the OS process table independently; its strict
       # assertion is kept, but an upstream/host-side leak must not turn nightly red.
       - name: P18 Windows console-host handle observation (known upstream gap)
         continue-on-error: true
         run: node acceptance/probes/p18-win32-handles.mjs
+      # Adversarial symlink swap across the writableRoots fence; a 9P share under
+      # symlink churn can reset realpath on some hosts, so this is observational.
+      - name: P19 fence TOCTOU observation
+        continue-on-error: true
+        run: node acceptance/probes/p19-link-swap.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:

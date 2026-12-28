@@ -32,14 +32,20 @@ export async function mountShell(root, config = {}) {
   )
   const { WslShellExecutor } = await importFrom(root, join('lib', 'shell.js'))
   const ctx = new Context()
-  await ctx.plugin(LocalSubprocessRuntime)
-  await ctx.plugin(WslShellExecutor, {
+  const runtimeFiber = await ctx.plugin(LocalSubprocessRuntime)
+  const shellFiber = await ctx.plugin(WslShellExecutor, {
     distro: process.env.DSH_DRILL_DISTRO ?? 'Ubuntu',
     timeoutMs: 20_000,
     maxOutputBytes: 2048,
     ...config,
   })
-  return { ctx, shell: ctx.shell }
+  // cordis Context has no dispose(); each plugin fiber does. Exposed so race drills
+  // can force dispose x deadline x cancel orderings explicitly.
+  const dispose = async () => {
+    await shellFiber?.dispose()
+    await runtimeFiber?.dispose()
+  }
+  return { ctx, shell: ctx.shell, dispose }
 }
 
 export async function loadPlugin(root) {

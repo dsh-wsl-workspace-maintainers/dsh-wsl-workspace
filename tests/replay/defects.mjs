@@ -5,10 +5,11 @@
 // user-visible degradations whose repair lives here, then asked whether the suite of the time could
 // have found each one: **0 of 20**. It grouped them by how they escaped — A the fake was kinder than
 // the real host, B an assertion that cannot fail, C no apparatus on that surface, D only reproduces on
-// a real machine. Those 20 ids are the denominator of `replay: X of 20`, and they are the units marked
-// `canonical` below. Three more units carry `extra`: #95 and #96 and #105 are experience defects that
-// post-date that audit (or, for #95, were closed as a duplicate of #87 and survive here only as the
-// packaging facet — a shipped bundle that does not match `src/`).
+// a real machine. Seven more entries post-date that audit: #95, #96, #105, #129, #132, #142 and #150
+// (#95 was closed as a duplicate of #87 and survives here only as the packaging facet — a shipped
+// bundle that does not match `src/`). Since 2026-12-28 this file is the single defect catalog for BOTH
+// observation channels (offline replay and disposable-copy probe calibration); there is no frozen
+// denominator. Release readings count actual entries and actual variants (see `catalogStats`).
 //
 // What a plant is meant to be. Not "the one line that commit changed" — the smallest edit that makes
 // the defect's **class** live again, so that a gate which reddens on it is a gate that would also
@@ -34,8 +35,9 @@
 //              no lock, and #99, whose second plant turned out to have no observable effect at all.
 //   20 of 20 - after stage 2's contract gate (#105's class) and stage 4's rendered-text cases (#96's
 //              rail shape), plus the #99 plant rewritten as the defect actually shipped.
-// Extras #95, #96, #105 are all caught. #105 by `test:contract`, which also still reports the live
-// collision as a registered gap, because the product fix has not been made.
+// Historical note: `canonical` flags below record membership in #101's original 20 and nothing more.
+// `run.mjs` also reports `invariantStrict`, which counts only checks whose name carries `[invariant]`,
+// not merely an untagged name.
 //
 // ADJUDICATION (same table, gates removed rather than first-red counted): running with
 // `DSH_REPLAY_SKIP_GATES=artifacts,docs` still read 20 of 20 — neither G3 (`artifact-semantics`) nor
@@ -56,7 +58,7 @@ const FAST = ['unit', 'world', 'install', 'client']
 /** @returns a multi-line find-string from its lines (keeps the table free of backslash soup). */
 const span = (...lines) => lines.join('\n')
 
-export const UNITS = [
+const BASE_UNITS = [
   // ---------------------------------------------------------------- A: the fake is kinder than the host
   {
     id: 'presets-namespace',
@@ -573,16 +575,404 @@ export const UNITS = [
       },
     ],
   },
+
+  // ------------------------------------------- post-#101 extras (targeted regression vs. device)
+  {
+    id: 'drive-workspace-no-exit',
+    issue: 129,
+    escape: 'C',
+    klass: 'lifecycle',
+    canonical: false,
+    symptom: 'a `/mnt/<drive>` workspace can never be un-registered: deleting the session, workspace or directory does not release the WSL binding',
+    trigger: 'a registration written under a Windows drive key whose only delete resolves the key as a WSL UNC path',
+    // Class property: an entry point with no matching exit for one of the two key spellings the store carries.
+    plants: [{
+      file: 'src/shared/wsl-credentials.ts',
+      find: '  const key = canonicalWslUnc(path) ?? canonicalWindowsPath(path)',
+      replace: '  const key = canonicalWslUnc(path)',
+      gates: [...FAST, 'node'],
+      note: "the store's only exit resolves drive-keyed registrations as a UNC path, so they throw and survive",
+    }],
+  },
+  {
+    id: 'nested-delegation-group',
+    issue: 132,
+    escape: 'A',
+    klass: 'host-drift',
+    canonical: false,
+    symptom: '0.2.x copies a live `dsh-tool-subagent` into every WSL variant: `tool "subagent" is already registered in this scope`',
+    trigger: "a host whose shipped preset nests the delegation package inside a `cordis:group` at six-space indent",
+    // Class property: the delegation detector recognises only one indent / entry shape, so a nested
+    // mount survives whole — or, if rows alone are filtered, leaves an inactive group (#132's second finding).
+    plants: [{
+      file: 'src/host/variants.ts',
+      find: "    const group = entry.group === true || entry.name === 'cordis:group'",
+      replace: '    const group = false',
+      gates: [...FAST, 'node', 'contract'],
+      note: 'the parsed-declaration filter stops descending into cordis:group, so nested delegation is missed',
+    }],
+  },
+  {
+    id: 'source-session-world',
+    issue: 142,
+    escape: 'C',
+    klass: 'input-shape',
+    canonical: false,
+    symptom: 'a Linux file link from a WSL session in an ordinary Windows workspace opens as not found',
+    trigger: 'a session with a Windows drive cwd whose execution world is WSL, without a WSL workspace registration',
+    // Class property: deciding a link's execution world from workspace registration instead of the source session.
+    plants: [{
+      file: 'src/client/index.ts',
+      find: '        if (!isWslUnc(cwd) && canonicalWindowsPath(cwd) === null) return undefined',
+      replace: '        if (!isWslWorkspace(cwd, wslWindowsPaths)) return undefined',
+      build: true,
+      gates: [...FAST, 'node', 'contract'],
+      note: 'reference lookup demands a registered WSL workspace before consulting the source session world',
+    }],
+  },
+  {
+    id: 'watch-poll-disabled',
+    issue: 150,
+    escape: 'D',
+    klass: 'lifecycle',
+    canonical: false,
+    symptom: 'a WSL document preview never auto-refreshes: `fs.watch` on a 9P share fails `EISDIR`',
+    trigger: 'a file changed from inside the distribution while the host watches the `\\\\wsl.localhost\\…` share',
+    // Class property: inheriting a local OS watcher on a share that cannot watch, instead of observing by polling.
+    plants: [{
+      file: 'src/fs.ts',
+      find: '    watchPollMs: z.number().min(0).default(5_000),',
+      replace: '    watchPollMs: z.number().min(0).default(0),',
+      gates: [...FAST, 'node', 'win32'],
+      note: 'the 9P change feed falls back to reject-by-default instead of polling while a watch is held',
+    }],
+  },
 ]
 
-/** The canonical denominator: the 20 experience-class defects issue #101 counted. */
-export const CANONICAL = UNITS.filter(unit => unit.canonical)
+// ---------------------------------------------------------------------------
+// Unified defect catalog.
+//
+// One unit per defect class. Each variant in `variants` is one distinct way the defect comes back, and
+// may carry up to two observation arms:
+//   · `replay` — edit a working-tree `src/` file and redden offline gates (`tests/replay/run.mjs`);
+//   · `drill`  — edit a disposable copy and redden an independent-oracle probe (`acceptance/drills.mjs`
+//                for `bucket: 'acceptance'`, `acceptance/corpus-drills.mjs` for `bucket: 'corpus'`).
+// Merging rule used here: two definitions that inject the same logical fault are ONE variant with two
+// observation arms (e.g. #50's renamed `execute` and drill D7). Duplicates are never listed twice.
+// `lib/@utf16-decoder` is a logical filename resolved by content in `lib/` by the drill executor.
+
+const D1_GUARD = 'if (sample < 2 || sample % 2 !== 0) return false;'
+const D6_GUARD = 'if (webServer === void 0) {\n\t\tconsole.warn("dsh-wsl-workspace: this host exposes no webServer service; the dialog data route is not registered");\n\t\treturn;\n\t}'
+const DECODER_FILE = 'lib/@utf16-decoder'
+
+const acceptanceDrill = (drillId, mechanism, name, mode, probe, patches, defectPatches) => ({
+  bucket: 'acceptance', drillId, mechanism, name, mode, probe, patches,
+  ...(defectPatches === undefined ? {} : { defectPatches }),
+})
+
+const D1_DRILL = acceptanceDrill(
+  'D1', 'F2/I1', 'odd-length UTF-8 NUL silently decoded as UTF-16LE', 'control-first', 'p2-encoding.mjs',
+  [{ file: DECODER_FILE, find: 'function looksUtf16Le(buffer) {', replace: `function looksUtf16Le(buffer) {\n\t${D1_GUARD}` }],
+  [{ file: DECODER_FILE, find: `\t${D1_GUARD}\n`, replace: '' }],
+)
+const D2_DRILL = acceptanceDrill(
+  'D2', 'F3/I3', 'caller cancellation misclassified as timedOut', 'inject', 'p6-termination.mjs',
+  [{ file: 'lib/shell.js',
+    find: 'const timedOut = armed !== void 0 && timeoutOf(armed.signal, "WSL_BASH_TIMEOUT") !== void 0;',
+    replace: 'const timedOut = armed !== void 0 && armed.signal.aborted === true;' }],
+)
+const D3_DRILL = acceptanceDrill(
+  'D3', 'F2/I1', 'truncation flag hidden while output is spilled', 'inject', 'p3-truncation.mjs',
+  [{ file: 'lib/shell.js', find: 'truncated: read.lossy,', replace: 'truncated: false,' }],
+)
+const D4_DRILL = acceptanceDrill(
+  'D4', 'F3/I5', 'cancel/stop does not propagate to the Linux child', 'inject', 'p7-cleanup.mjs',
+  [{ file: 'lib/shell.js',
+    find: 'this.spawnSpec(plan, spec, spec.stdoutMaxBytes, armed?.signal ?? spec.signal)',
+    replace: 'this.spawnSpec(plan, spec, spec.stdoutMaxBytes, void 0)' },
+  { file: 'lib/shell.js', find: 'running.terminate();', replace: 'void 0;' }],
+)
+const D5_DRILL = acceptanceDrill(
+  'D5', 'F1/I2', 'drive-letter cwd refused by the WSL executor', 'inject', 'p9-drive-cwd.mjs',
+  [{ file: 'lib/shell.js', find: 'const mnt = windowsToMntPath(workdir);', replace: 'const mnt = null;' }],
+)
+const D6_DRILL = acceptanceDrill(
+  'D6', 'F4/I7', 'plugin crashes when webServer service is absent', 'control-first', 'p11a-host-absence.mjs',
+  [{ file: 'lib/index.js', find: 'const webServer = ctx.get("webServer");',
+    replace: `const webServer = ctx.get("webServer");\n\t${D6_GUARD}` }],
+  [{ file: 'lib/index.js', find: `\t${D6_GUARD}\n`, replace: '' }],
+)
+const D7_DRILL = acceptanceDrill(
+  'D7', 'F4/I7', '0.2.x host shell seam execute() removed / artifact drift', 'inject', 'p11b-seam.mjs',
+  [{ file: 'lib/shell.js', find: 'async execute(spec) {', replace: 'async exec(spec) {' }],
+)
+const D8_DRILL = {
+  ...acceptanceDrill('D8', 'F6/I6', 'healthy client renders an error strip / false-green UI', 'host', 'p16-client-e2e.mjs', []),
+}
+
+const CATALOG_UNITS = BASE_UNITS.map(unit => ({
+  id: unit.id,
+  issue: unit.issue,
+  origin: unit.canonical ? 'audit-101' : 'post-101',
+  escape: unit.escape,
+  klass: unit.klass,
+  symptom: unit.symptom,
+  trigger: unit.trigger,
+  variants: unit.plants.map((plant, index) => ({
+    id: `${unit.id}-${index + 1}`,
+    note: plant.note,
+    replay: { ...plant },
+  })),
+}))
+const byUnitId = new Map(CATALOG_UNITS.map(unit => [unit.id, unit]))
+const addVariant = (unitId, variant) => byUnitId.get(unitId).variants.push(variant)
+
+// Cross-channel merges: one variant, both an offline-gate observation and an independent-probe observation.
+byUnitId.get('shell-seam-and-tier').variants[0].id = 'shell-execute-method-renamed'
+byUnitId.get('shell-seam-and-tier').variants[0].drill = D7_DRILL
+
+addVariant('wsl-exe-path-fallback', {
+  id: 'utf16le-odd-length-guard',
+  note: 'the even-length guard in looksUtf16Le is dropped, so a 3-byte NUL capture decodes as UTF-16LE',
+  replay: {
+    file: 'src/shared/wsl.ts',
+    find: '  if (sample < 2 || sample % 2 !== 0) return false',
+    replace: '  if (sample < 2) return false',
+    gates: ['unit'],
+    note: 'the even-length guard in looksUtf16Le is dropped, so a 3-byte NUL capture decodes as UTF-16LE',
+  },
+  drill: D1_DRILL,
+})
+
+addVariant('drive-cwd-refused', {
+  id: 'shell-drive-workdir-unmapped',
+  note: 'the shell executor itself refuses a drive-letter workdir instead of mapping it to /mnt/<drive>',
+  replay: {
+    file: 'src/shell.ts',
+    find: '      const mnt = windowsToMntPath(workdir)',
+    replace: '      const mnt = null as unknown as ReturnType<typeof windowsToMntPath>',
+    gates: [...FAST, 'node'],
+    note: 'the shell executor itself refuses a drive-letter workdir instead of mapping it to /mnt/<drive>',
+  },
+  drill: D5_DRILL,
+})
+
+// D8's calibration observation rides under #99 without a low-quality duplicate `true ?` replay plant.
+addVariant('empty-error-strip', {
+  id: 'error-strip-unconditional-host',
+  note: 'the error strip renders unconditionally on a healthy preset (observed on the real host by P16/CDP)',
+  drill: D8_DRILL,
+})
+
+// High-value orthogonal variants on existing classes (spelling symmetry, partial-group survival,
+// explicit opt-out vs default, path-spelling veto). Every one was verified to redden a gate on its own.
+addVariant('drive-workspace-no-exit', {
+  id: 'drive-letter-case-asymmetric-key',
+  note: 'drive-letter case is not folded in canonicalWindowsPath, so removal misses keys written via another case',
+  replay: {
+    file: 'src/shared/paths.ts',
+    find: '  return `${(match[1] ?? \'\').toLowerCase()}:\\\\${rest}`',
+    replace: '  return `${match[1] ?? \'\'}:\\\\${rest}`',
+    gates: ['unit'],
+    note: 'drive-letter case is not folded in canonicalWindowsPath, so removal misses keys written via another case',
+  },
+})
+addVariant('nested-delegation-group', {
+  id: 'delegation-children-stripped-in-group',
+  note: 'the filter strips delegation rows inside a group but keeps the group and its bystanders alive',
+  replay: {
+    file: 'src/host/variants.ts',
+    find: '  return rows.filter(row => !mounts(row, new Set()))',
+    replace: "  return rows.filter(row => { const r = row as { config?: unknown } | null; if (r !== null && typeof r === 'object' && Array.isArray(r.config) && mounts(row, new Set())) { r.config = r.config.filter(c => !mounts(c, new Set())); return true } return !mounts(row, new Set()) })",
+    gates: ['unit'],
+    note: 'the filter strips delegation rows inside a group but keeps the group and its bystanders alive',
+  },
+})
+addVariant('watch-poll-disabled', {
+  id: 'explicit-watch-optout-ignored',
+  note: 'explicit watchPollMs: 0 opt-out is overridden back to polling — default and opt-out contract broken from the other side',
+  replay: {
+    file: 'src/fs.ts',
+    find: '    this.watchPollMs = config.watchPollMs',
+    replace: '    this.watchPollMs = config.watchPollMs === 0 ? 5_000 : config.watchPollMs',
+    gates: [...FAST, 'node'],
+    note: 'explicit watchPollMs: 0 opt-out is overridden back to polling — default and opt-out contract broken from the other side',
+  },
+})
+addVariant('source-session-world', {
+  id: 'unc-only-veto-refuses-drive',
+  note: 'link translation only accepts UNC cwds and refuses Windows drive cwds outright',
+  replay: {
+    file: 'src/client/index.ts',
+    find: '        if (!isWslUnc(cwd) && canonicalWindowsPath(cwd) === null) return undefined',
+    replace: '        if (!isWslUnc(cwd)) return undefined',
+    gates: [...FAST, 'node'],
+    note: 'link translation only accepts UNC cwds and refuses Windows drive cwds outright',
+  },
+})
+
+CATALOG_UNITS.push(
+  {
+    id: 'cancel-misclassified-as-timeout',
+    issue: null,
+    code: 'D2',
+    origin: 'drill-calibration',
+    escape: 'probe',
+    klass: 'independent-oracle',
+    symptom: 'caller abort is reported to the model as a timeout',
+    trigger: 'timedOut keys off signal.aborted instead of the executor timeout reason',
+    variants: [{
+      id: 'caller-abort-reported-as-timeout',
+      note: 'offline shell/session unit tests do not redden on this mutation; the P6 terminal-state oracle is its verified detector',
+      drill: D2_DRILL,
+    }],
+  },
+  {
+    id: 'spill-hides-truncation',
+    issue: null,
+    code: 'D3',
+    origin: 'drill-calibration',
+    escape: 'probe',
+    klass: 'independent-oracle',
+    symptom: 'truncated output is reported with truncated=false while the rest spills to disk',
+    trigger: 'finalOutput hardcodes truncated: false',
+    variants: [{
+      id: 'truncated-hardcoded-false',
+      note: 'spill/session unit tests do not redden on this mutation; the P3 hash/spill oracle is its verified detector',
+      drill: D3_DRILL,
+    }],
+  },
+  {
+    id: 'cancel-not-propagated-to-child',
+    issue: null,
+    code: 'D4',
+    origin: 'drill-calibration',
+    escape: 'probe',
+    klass: 'independent-oracle',
+    symptom: 'cancelling or disposing a shell leaves the Linux child running',
+    trigger: 'abort signal is not passed to spawn and terminate() is skipped',
+    variants: [{
+      id: 'abort-signal-and-kill-dropped',
+      note: 'offline shell/session unit tests do not redden on this mutation; the P7 /proc residue oracle is its verified detector',
+      drill: D4_DRILL,
+    }],
+  },
+  {
+    id: 'webserver-absence-crash',
+    issue: null,
+    code: 'D6',
+    origin: 'drill-calibration',
+    escape: 'probe',
+    klass: 'independent-oracle',
+    symptom: 'a host without webServer crashes plugin load instead of skipping the dialog route by name',
+    trigger: 'the webServer === undefined guard is removed',
+    variants: [{
+      id: 'webserver-guard-removed',
+      note: 'apply() dereferences an absent webServer; caught offline by web-server-absence and on a real host by P11A',
+      replay: {
+        file: 'src/index.ts',
+        find: "  if (webServer === undefined) {\n    console.warn('dsh-wsl-workspace: this host exposes no webServer service; the dialog data route is not registered')\n    return\n  }",
+        replace: '',
+        gates: [...FAST, 'node'],
+        note: 'apply() dereferences an absent webServer; caught offline by web-server-absence and on a real host by P11A',
+      },
+      drill: D6_DRILL,
+    }],
+  },
+  {
+    id: 'subagent-gate-release-boundary',
+    issue: 144,
+    origin: 'post-101',
+    escape: 'A',
+    klass: 'host-drift',
+    symptom: 'the subagent gate check always allows a host release that removed the gate',
+    trigger: 'compareReleases check is replaced by a constant true',
+    variants: [{
+      id: 'gate-check-always-allows',
+      note: 'hostLacksSubagentGate fails open; caught offline by variants tests and in a copy by the corpus drill command',
+      replay: {
+        file: 'src/host/variants.ts',
+        find: '  return compareReleases(version, SUBAGENT_GATE_RELEASE) < 0',
+        replace: '  return true; void compareReleases; void SUBAGENT_GATE_RELEASE',
+        gates: ['unit'],
+        note: 'hostLacksSubagentGate fails open; caught offline by variants tests and in a copy by the corpus drill command',
+      },
+      drill: {
+        bucket: 'corpus', issue: '144', mode: 'inject',
+        name: 'subagent gate release boundary fails closed',
+        script: 'tests/variants.test.ts',
+        patches: [{ file: 'src/host/variants.ts',
+          find: '  return compareReleases(version, SUBAGENT_GATE_RELEASE) < 0',
+          replace: '  return true; void compareReleases; void SUBAGENT_GATE_RELEASE' }],
+      },
+    }],
+  },
+  {
+    id: 'subprocess-realm-argv-drift',
+    issue: 146,
+    origin: 'post-101',
+    escape: 'D',
+    klass: 'world-boundary',
+    symptom: 'subprocess realm argv no longer passes --cd into the distribution',
+    trigger: 'the --cd flag string in the packaged subprocess argv is renamed',
+    variants: [{
+      id: 'wsl-cd-flag-renamed',
+      note: 'packaged --cd flag renamed to --cd-BROKEN; verified by the P14 probe against a disposable lib copy',
+      drill: {
+        bucket: 'corpus', issue: '146', mode: 'inject',
+        name: 'subprocess realm argv executes inside the distribution (P14)',
+        probe: 'p14-subprocess.mjs',
+        patches: [{ file: 'lib/wsl-subprocess.js', find: '\t\t"--cd",', replace: '\t\t"--cd-BROKEN",' }],
+      },
+    }],
+  },
+)
+
+/** The single defect catalog; release denominators are derived from it, never hardcoded. */
+export const CATALOG = CATALOG_UNITS
+
+/** Display label for a unit that has no numeric issue (drill-calibration classes carry `code`). */
+export function unitLabel(unit) {
+  if (unit.issue !== null && unit.issue !== undefined) return `#${unit.issue}`
+  return unit.code ?? unit.id
+}
+
+/** The replay observation specs of a unit (flattened from variants that have a `replay` arm). */
+export function replayVariants(unit) {
+  return unit.variants
+    .filter(variant => variant.replay !== undefined)
+    .map(variant => ({ ...variant.replay, variantId: variant.id, note: variant.note ?? variant.replay.note }))
+}
 
 /** @returns the gate ids a unit runs, in order, deduped. */
 export function gatesFor(unit) {
-  const lists = unit.plants.map(plant => plant.gates ?? FAST)
+  const lists = replayVariants(unit).map(plant => plant.gates ?? FAST)
   const merged = []
   for (const list of lists) for (const id of list) if (!merged.includes(id)) merged.push(id)
   return merged
+}
+
+/**
+ * The one place catalog sizes are computed. Both executors and `release-readings.mjs` call this so
+ * the release denominator always equals the actual number of catalog entries and variants.
+ */
+export function catalogStats(catalog = CATALOG) {
+  const replayUnits = catalog.filter(unit => replayVariants(unit).length > 0)
+  const variants = catalog.flatMap(unit => unit.variants)
+  const replayArms = variants.filter(variant => variant.replay !== undefined)
+  const drills = variants.filter(variant => variant.drill !== undefined).map(variant => variant.drill)
+  const acceptance = drills.filter(drill => drill.bucket === 'acceptance')
+  const corpus = drills.filter(drill => drill.bucket === 'corpus')
+  const probeOnly = catalog.filter(unit => replayVariants(unit).length === 0)
+  return {
+    catalogUnits: catalog.length,
+    catalogVariants: variants.length,
+    replayUnits: replayUnits.length,
+    replayVariants: replayArms.length,
+    acceptanceDrills: acceptance.length,
+    corpusDrills: corpus.length,
+    drillObservations: drills.length,
+    probeOnlyUnits: probeOnly.length,
+  }
 }
 

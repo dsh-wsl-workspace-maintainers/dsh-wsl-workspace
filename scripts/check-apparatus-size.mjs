@@ -49,6 +49,7 @@ function countLines(dir, skip = []) {
 
 const src = countLines(join(repoRoot, 'src'))
 const apparatus = countLines(join(repoRoot, 'tests')) + countLines(join(repoRoot, 'scripts'))
+const acceptanceLines = countLines(join(repoRoot, 'acceptance'))
 const ratio = Number((apparatus / src).toFixed(2))
 const heaviest = [join(repoRoot, 'tests'), join(repoRoot, 'scripts')]
   .flatMap(root => {
@@ -78,10 +79,12 @@ if (record) {
     apparatusLines: apparatus,
     ratio,
     limitRatio: Math.max(2, ratio),
+    acceptanceLines,
+    acceptanceLimitLines: 6000,
     heaviest,
   }
   writeFileSync(budgetPath, `${JSON.stringify(budget, null, 2)}\n`, 'utf8')
-  console.log(`apparatus-size: recorded ${apparatus} apparatus lines over ${src} src lines = ${ratio}x, limit ${budget.limitRatio}x`)
+  console.log(`apparatus-size: recorded ${apparatus} apparatus lines over ${src} src lines = ${ratio}x, limit ${budget.limitRatio}x; acceptance ${acceptanceLines}/6000 lines`)
   process.exit(0)
 }
 
@@ -90,10 +93,14 @@ if (!existsSync(budgetPath)) {
   process.exit(2)
 }
 const budget = JSON.parse(readFileSync(budgetPath, 'utf8'))
-console.log(`apparatus-size: ${apparatus} apparatus lines / ${src} src lines = ${ratio}x (limit ${budget.limitRatio}x, recorded ${budget.ratio}x on ${budget.recorded})`)
+console.log(`apparatus-size: ${apparatus} apparatus lines / ${src} src lines = ${ratio}x (limit ${budget.limitRatio}x, recorded ${budget.ratio}x on ${budget.recorded}); acceptance ${acceptanceLines}/${budget.acceptanceLimitLines ?? 6000} lines`)
 for (const entry of heaviest) console.log(`  ${String(entry.lines).padStart(6)}  ${entry.file}`)
 if (ratio > budget.limitRatio) {
   console.error(`apparatus-size: the apparatus is over its ceiling. A new gate has to be paid for: retire an equal weight, or re-record with a reviewed justification in the PR that changes the limit.`)
+  process.exit(1)
+}
+if (acceptanceLines > (budget.acceptanceLimitLines ?? 6000)) {
+  console.error(`apparatus-size: the independent acceptance layer is over its ${budget.acceptanceLimitLines ?? 6000}-line ceiling (${acceptanceLines} lines). Retire an equal weight or re-record with a reviewed justification.`)
   process.exit(1)
 }
 if (ratio < budget.ratio - 0.05) {

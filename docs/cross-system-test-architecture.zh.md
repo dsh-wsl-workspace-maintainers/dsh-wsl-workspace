@@ -161,8 +161,8 @@ Mock/替身只能出现在 L1 的纯逻辑与 L4 的模型桩（固定输出工�
 | 触发 | 跑什么 | 预算目标 | 说明 |
 |---|---|---|---|
 | **PR（每次）** | ① ubuntu：L0 产物同一性 + L1（压缩后的纯逻辑桶 + 离线接缝）；② windows-latest + WSL2：L2 核心 + L3 核心（真宿主、真安装产物） | 墙钟 ≤ 12–15 分钟 | 只保「改坏了立刻红」的高价值机制；不跑旧真机兼容矩阵、宿主接缝探针、WSL1、竞态重复、浏览器 |
-| **nightly / 手动** | 旧真机兼容矩阵（`compat-wsl-matrix`：WSL1/WSL2 × src/lib 全量）+ 宿主接缝（`host-seams`：realm/confine/rc2/profile 隔离）；L2 + L3 全量（WSL1/2）；P6/P8/P15 竞态实验；契约漂移检查；P18 句柄观测（`continue-on-error`，见 §9） | 30–60 分钟 | WSL1/WSL2 结果分开记录（`wchan`/PTY/时序语义不同，是**合法的平台差异**）；每条读数带「测于」版本/内核；PR 保留的 L2/L3 核心与 nightly 全量互补 |
-| **发布前** | L0 + L2/L3 全量 + **L4 会话 E2E**（真实 tarball 安装 → `dsh web` → 无头浏览器 CDP → WSL 执行 → 独立核验 → 刷新/重启恢复）；可选 M（Desktop/跨版本） | 30–45 分钟 | L4 失败阻断发布；M 结果单列，失败登记为发布风险由人决定，不与底层混淆 |
+| **nightly / 手动** | 旧真机兼容矩阵（`compat-wsl-matrix`：WSL1/WSL2 × src/lib 全量）+ 宿主接缝（`host-and-detector` 中 `test:host-seams`：**windows + 已启动的 WSL2**，realm/confine/rc2/profile 隔离）+ L2/L3 全量 + `RACES`/`RACES-DISPOSE`（deadline×cancel×dispose 确定性交错）+ 契约漂移检查；P18 句柄与 P19 围栏 TOCTOU 观测（`continue-on-error`，见 §9） | 30–60 分钟 | WSL1/WSL2 结果分开记录（`wchan`/PTY/时序语义不同，是**合法的平台差异**）；`host-seams` 必须在 Windows 跑，ubuntu 上三枚 win32-only 探针只会 SKIP；PR 保留的 L2/L3 核心与 nightly 全量互补 |
+| **发布前** | L0 + L2/L3 全量 + **L4 会话 E2E**（真实 tarball 安装 → `dsh web` → 无头浏览器 CDP → WSL 执行 → 独立核验 → 刷新/重启恢复）；双尺读数（replay + drills）+ 语料增长闸 + M 触发闸 | 30–45 分钟 | L4 失败阻断发布；`check-desktop-trigger` 从自上一 tag 的 diff 机器判定是否需要 M 证据或 `ci/desktop-waiver.json` 豁免，人工通过矩阵随 artifact 归档 |
 | **周期 M** | 官方 Desktop 安装包解包运行、跨上游 dsh 版本、第二发行版/机器 | 独立预算 | 不进入 PR 关键路径 |
 
 ### 7.3 L4 的端到端链路（在 GitHub Actions 上怎么搭）
@@ -239,6 +239,8 @@ F1 世界/路径错位；F2 字节/编码/截断/spill 不完整；F3 终止归�
 
 **已观测到的上游/宿主侧差距（非本插件可修，不阻塞门禁）**
 - P18（`probes/p18-win32-handles.mjs`）以 Win32_Process 进程表为独立读数，对发布产物 `lib/wsl-relay.js` 做 6 轮自然退出（不调用 `terminal.kill()`）。2026-12-24 本机实测 2 轮即留下 2 个 `conhost.exe --headless --width 80 --height 24`，数量与轮数一致，命令行尺寸与探针终端尺寸精确对应；而 P17 在 `finally` 中调用 `terminal.kill()` 后无残留。根因是 node-pty #965（自然退出不调用 `ClosePseudoConsole`），DSH 宿主 `dsh-subprocess-local/src/terminal.ts` 的 `dispose()` 通过 `kill()` + 进程表验证规避了强杀路径，但无法修复用户自行 `exit` 的自然退出路径。P18 保留严格判据，挂在 `acceptance-nightly.yml` 的 `continue-on-error` 观测步，不制造永久红灯，也不把泄漏记作通过。
+
+- P19（`probes/p19-link-swap.mjs`）在 `writableRoots` 围栏两端注入并发符号链接替换，以 Linux 侧独立读数检查是否越界。`checkedTarget` 已重新 resolve 并交回精确目标（非 check-here-write-there）；本机 9P 在 symlink 争用下对 `realpath` 持续返回 `ECONNRESET`/`UNKNOWN`，6/6 尝试被传输层打断、未能观测围栏，属平台行为而非越界证据。P19 保持严格判据挂在 nightly `continue-on-error`，由干净 runner 裁决；零逃逸只代表有界观测，不证明竞态不存在。
 
 **主要自欺风险与防线**
 | 风险 | 防线 |

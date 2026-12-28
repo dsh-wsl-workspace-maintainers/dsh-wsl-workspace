@@ -128,24 +128,36 @@
       }
     },
     "0.7.15": {
-      "takenAt": "2026-12-23 1512",
-      "head": "ac61650",
-      "tableSha": "7e05f8910fac",
+      "takenAt": "2026-12-28 1222",
+      "head": "ab8a1f8",
+      "tableSha": "84bc58174a6c",
       "replay": {
-        "caught": 20,
-        "total": 20,
-        "strict": 10,
+        "caught": 29,
+        "total": 29,
+        "strict": 27,
+        "invariantStrict": 4,
+        "variantsCaught": 43,
+        "variantsTotal": 43,
+        "catalogUnits": 33,
+        "catalogVariants": 48,
         "misses": [],
-        "extras": [
-          "#95 caught",
-          "#96 caught",
-          "#105 caught"
+        "probeOnlyUnits": [
+          "D2",
+          "D3",
+          "D4",
+          "#146"
         ]
       },
       "contract": {
         "services": 22,
         "worlds": 8,
         "collisions": 0
+      },
+      "drills": {
+        "caught": 8,
+        "total": 8,
+        "allCaught": true,
+        "file": "drills-2026-12-28T12-16-03-098Z.json"
       }
     }
   }

@@ -249,7 +249,7 @@ What moved into the machine-run surface because of the pass: `scripts/compatibil
 2. `node --experimental-strip-types --test tests/*.test.ts` — all green (locales, variants, paths, shell, fs execution context, fs policy, wsl skills, wsl search).
 3. `node tests/host-materialize.mjs` — all assertions pass (the directory channel).
 4. `node tests/host-declare.mjs` — all assertions pass (the declaration channel).
-   - `node ci/install-pinned.mjs && npm run test:host-seams` — every arm green (issue #47 profile-shaped trees laid out by Node's own resolution, the hostile `js-yaml` major from `ci/deps-conflict`, plus the #54/#78/#92 host-boot consumer probes). This is the nightly CI home (`acceptance-nightly.yml#host-seams`); it is off the PR critical path, and its premise lines P1–P7 must stay green, because a red on one of those is the fixture, never the product.
+   - `node ci/install-pinned.mjs && npm run test:host-seams` — every arm green (issue #47 profile-shaped trees laid out by Node's own resolution, the hostile `js-yaml` major from `ci/deps-conflict`, plus the #54/#78/#92 host-boot consumer probes). This is the nightly CI home (`acceptance-nightly.yml#host-and-detector`, with WSL2 provisioned); it is off the PR critical path, and its premise lines P1–P7 must stay green, because a red on one of those is the fixture, never the product.
 5. `node --experimental-strip-types tests/smoke.ts` — real-WSL round-trip passes.
 6. `node scripts/check-rank-parity.mjs` — host rank constants still match our copies.
 7. `node scripts/repro-e2e.mjs` (after `scripts/repro-setup.sh`) — nested skill-catalog assertions pass.
