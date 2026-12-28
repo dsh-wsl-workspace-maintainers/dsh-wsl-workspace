@@ -86,6 +86,8 @@ try {
     'the registration is an exact mount on the configured path')
   assert(typeof registrations[0]?.handler === 'function',
     'the captured registration carries a handler function')
+  assert(registrations[0]?.auth === 'anonymous',
+    'the route declares anonymous admission — 0.3 webserver defaults missing auth to "required" and would refuse the loopback POST before the handler')
 
   const handler = registrations[0].handler
   server = createServer((req, res) => {
