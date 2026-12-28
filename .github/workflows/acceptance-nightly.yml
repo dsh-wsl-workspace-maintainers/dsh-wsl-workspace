@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   replay-heartbeat:
-    # Non-blocking CI heartbeat for the ruler itself: replay caught 18/20 silently between 0.7.15 and
+    # Non-blocking CI heartbeat for the ruler itself: replay once dropped silently between 0.7.15 and
     # #158 because the benchmark never ran in CI. Reports into step summary and an artifact; release
     # blocking stays with `test:readings`.
     name: replay ruler heartbeat (ubuntu, non-blocking)
@@ -47,7 +47,7 @@ jobs:
       - name: write replay summary
         if: always()
         run: |
-          node -e 'const fs=require("node:fs");const p="tests/replay/last-run.json";if(!fs.existsSync(p)){fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,"replay produced no JSON reading\n");process.exit(0)}const d=JSON.parse(fs.readFileSync(p,"utf8"));const inv=d.rows.filter(r=>r.invariantStrict).length;fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,"## Replay heartbeat\n\n- canonical: **"+d.caught+" of "+d.total+"** (untagged strict: "+d.strict+")\n- declared-invariant catch: "+inv+" of "+d.rows.length+" units\n- extras: "+d.rows.filter(r=>!r.canonical).map(r=>"#"+r.issue+" "+r.verdict).join(", ")+"\n")'
+          node -e 'const fs=require("node:fs");const p="tests/replay/last-run.json";if(!fs.existsSync(p)){fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,"replay produced no full JSON reading\n");process.exit(0)}const d=JSON.parse(fs.readFileSync(p,"utf8"));const missed=d.rows.filter(r=>r.verdict!=="caught").map(r=>r.label+" "+r.verdict).join(", ");fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,"## Replay heartbeat\n\n- replayable entries caught: **"+d.caught+" of "+d.total+"** (strict: "+d.strict+", [invariant]: "+(d.invariantStrict ?? 0)+")\n- replay variants caught: **"+d.variantsCaught+" of "+d.variantsTotal+"**\n- full catalog: "+d.catalogUnits+" entries / "+d.catalogVariants+" variants\n"+(missed?"- missed/invalid: "+missed+"\n":""))'
       - uses: actions/upload-artifact@v4
         if: always()
         with:

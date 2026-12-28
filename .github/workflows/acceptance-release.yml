@@ -157,8 +157,8 @@ jobs:
       - name: set default distro, pin WSL2 and keep 9P warm
         run: ./acceptance/provision-wsl.ps1 -Distro Ubuntu-24.04 -WslVersion 2
       - run: ./acceptance/run-drills.ps1 -Root "$PWD"
-      # Every post-#101 defect assigned to a probe in ci/corpus-growth.json must
-      # turn that probe RED when its fix is undone in a disposable copy.
+      # Corpus observation arms registered in the unified defect catalog (and any
+      # ledger probe assignments) must turn their target RED in a disposable copy.
       - run: node acceptance/corpus-drills.mjs
       - uses: actions/upload-artifact@v4
         if: always()

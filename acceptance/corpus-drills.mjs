@@ -1,14 +1,15 @@
 /**
- * Corpus drills: prove that every post-#101 defect assigned to a probe in
- * `ci/corpus-growth.json` is actually caught by that probe.
+ * Corpus drills: run every `bucket: 'corpus'` observation arm in the unified defect catalog
+ * (`tests/replay/defects.mjs`).
  *
- * The corpus-growth ledger verifies `file :: anchor` evidence, but an anchor can
- * exist in a test that no longer fails when the fix is removed. Each drill below
- * undoes one fix inside a disposable copy, requires the assigned probe/test to
+ * Each drill undoes one fix inside a disposable copy, requires the assigned probe/test to
  * turn RED on its own readings, then restores the fix and requires GREEN again.
  * The working tree under test is never modified.
  *
- *   node acceptance/corpus-drills.mjs [--only=129,142]
+ * The corpus-growth ledger (`ci/corpus-growth.json`) may still hold `plane: 'probe'` assignments
+ * for issues without an offline replay arm; every such assignment must have a corpus drill here.
+ *
+ *   node acceptance/corpus-drills.mjs [--only=144,146]
  */
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -16,12 +17,13 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { disposableCopy, patch } from './lib/mutate.mjs'
+import { CATALOG } from '../tests/replay/defects.mjs'
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const ROOT = process.env.DSH_DRILL_ROOT ?? REPO_ROOT
 const PROBES = resolve(REPO_ROOT, 'acceptance', 'probes')
 const RESULTS = join(REPO_ROOT, 'acceptance', 'results')
-const ONLY = process.argv.find(a => a.startsWith('--only='))?.slice(7)?.split(',')
+const ONLY = process.argv.find(a => a.startsWith('--only='))?.split('=')[1]?.split(',')
 
 function hashesOf(root, dirs) {
   const out = {}
@@ -41,24 +43,24 @@ function hashesOf(root, dirs) {
 const WATCHED_DIRS = ['lib', 'src', 'tests']
 const ORIGINAL_HASHES = hashesOf(ROOT, WATCHED_DIRS)
 
-// Only defects still assigned to the probe plane stay here. #129/#132/#142/#150 were promoted into
-// `tests/replay/defects.mjs` (replay extras, caught by [invariant] checks); the ruler replays them.
-const DRILLS = [
-  {
-    issue: '144', name: 'subagent gate release boundary fails closed',
-    patches: [{ file: 'src/host/variants.ts',
-      find: '  return compareReleases(version, SUBAGENT_GATE_RELEASE) < 0',
-      replace: '  return true; void compareReleases; void SUBAGENT_GATE_RELEASE' }],
-    command: [process.execPath, ['--experimental-strip-types', '--test', 'tests/variants.test.ts']],
-  },
-  {
-    issue: '146', name: 'subprocess realm argv executes inside the distribution (P14)',
-    patches: [{ file: 'lib/wsl-subprocess.js',
-      find: '\t\t"--cd",',
-      replace: '\t\t"--cd-BROKEN",' }],
-    command: [process.execPath, [join(PROBES, 'p14-subprocess.mjs')]],
-  },
-]
+// Every corpus observation comes from the catalog; a unit may also carry an offline `replay` arm
+// (#144 does) without losing its probe observation here.
+const DRILLS = CATALOG.flatMap(unit => unit.variants
+  .filter(variant => variant.drill?.bucket === 'corpus')
+  .map(variant => {
+    const d = variant.drill
+    return {
+      issue: String(d.issue),
+      unitId: unit.id,
+      variantId: variant.id,
+      name: d.name,
+      patches: d.patches,
+      command: d.probe !== undefined
+        ? [process.execPath, [join(PROBES, d.probe)]]
+        : [process.execPath, ['--experimental-strip-types', '--test', d.script]],
+    }
+  }))
+  .sort((a, b) => Number(a.issue) - Number(b.issue))
 
 function run(command, cwd, env) {
   const started = Date.now()
@@ -78,19 +80,17 @@ const ledger = JSON.parse(readFileSync(join(REPO_ROOT, 'ci', 'corpus-growth.json
 const assigned = Object.entries(ledger.required ?? {})
   .filter(([, entry]) => entry.plane === 'probe')
   .map(([issue]) => issue)
-  .sort()
-const drilled = DRILLS.map(d => d.issue).sort()
+const drilled = DRILLS.map(d => d.issue)
 const missing = assigned.filter(issue => !drilled.includes(issue))
-const extra = drilled.filter(issue => !assigned.includes(issue))
-if (missing.length > 0 || extra.length > 0) {
-  console.error(`corpus-drills: ledger and drills disagree (missing ${missing.join(',') || 'none'}, extra ${extra.join(',') || 'none'})`)
+if (missing.length > 0) {
+  console.error(`corpus-drills: ledger probe assignments have no catalog corpus drill (${missing.join(', ')})`)
   process.exit(1)
 }
 
 const results = []
 for (const drill of DRILLS) {
-  if (ONLY && !ONLY.includes(drill.issue)) continue
-  const row = { issue: drill.issue, name: drill.name, verdict: 'UNVERIFIED', readings: {} }
+  if (ONLY && !ONLY.includes(drill.issue) && !ONLY.includes(drill.unitId)) continue
+  const row = { issue: drill.issue, unitId: drill.unitId, variantId: drill.variantId, name: drill.name, verdict: 'UNVERIFIED', readings: {} }
   const env = { ...process.env, DSH_DRILL_ROOT: ROOT, NODE_OPTIONS: '' }
   const base = run(drill.command, ROOT, env)
   row.readings.baseline = base

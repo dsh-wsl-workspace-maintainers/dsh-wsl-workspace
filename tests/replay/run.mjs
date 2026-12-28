@@ -9,14 +9,12 @@
 // state, not to the shapes that broke. Coverage and test counts cannot see that mismatch; replaying the
 // defects is the only reading that says whether the next one of these would be caught.
 //
-// What a row means. Each unit plants the smallest edit that puts its defect's class back into the tree,
-// runs the gates in cost order, and reverts. A unit is `caught` only when **every** plant reddens a
-// gate: one plant surviving is the half of the defect with no apparatus. `source` reads the failing
-// check's own name — `issue-named` when the check says which report it was written for, `generic` when
-// it reddened without naming one. Only the second kind would have stopped the original report, so
-// `replay: X of 20` is reported with the strict number beside it, and the strict number is the one to
-// watch. A device may well have been *born* from an issue and still be class-wide; the label is about
-// what it asserts, not about why it was written.
+// What a row means. Each catalog unit with a `replay` arm plants each of its replay variants (the
+// smallest edit that puts its defect's class back into the tree), runs the gates in cost order, and
+// reverts. A unit is `caught` only when **every** replay variant reddens a gate. Units observed only by
+// an independent probe live in the same `CATALOG` and are counted in `catalogStats`, not hidden under a
+// frozen 20 denominator. `source` reads the failing check's own name (`issue-named`, `invariant`,
+// `generic`), and `invariantStrict` counts units whose replay variants all hit `[invariant]` checks.
 //
 // Nothing here asserts a target. The table in `defects.mjs` carries no expectation, so a rise in the
 // count can only come from a gate that actually reddens.
@@ -27,7 +25,7 @@ import { join, relative, resolve } from 'node:path'
 import {
   LIB_READING, assertCleanTree, baselineRed, buildLib, firstRed, plant, repoRoot, revert, runGate, runnableIds,
 } from '../../scripts/mutation-engine.mjs'
-import { CANONICAL, UNITS, gatesFor } from './defects.mjs'
+import { CATALOG, catalogStats, gatesFor, replayVariants, unitLabel } from './defects.mjs'
 
 /** @returns the CLI options this run was given. */
 function options(argv) {
@@ -59,7 +57,7 @@ function options(argv) {
 function checkPlants(units) {
   let bad = 0
   for (const unit of units) {
-    for (const spec of unit.plants) {
+    for (const spec of replayVariants(unit)) {
       const source = readFileSync(join(repoRoot, spec.file), 'utf8')
       const hits = spec.patch !== undefined
         ? (spec.patch(source) === source ? 0 : 1)
@@ -69,7 +67,7 @@ function checkPlants(units) {
       console.log(`${label} ${unit.id.padEnd(28)} ${spec.file} (${hits})`)
     }
   }
-  console.log(`replay: ${bad === 0 ? 'every plant addresses exactly one spot' : `${bad} plant(s) do not — the table and the tree have drifted`}`)
+  console.log(`replay: ${bad === 0 ? 'every replay variant addresses exactly one spot' : `${bad} replay variant(s) do not — the catalog and the tree have drifted`}`)
   process.exit(bad === 0 ? 0 : 2)
 }
 
@@ -88,7 +86,7 @@ function checkPlants(units) {
  * @returns `'issue-named' | 'invariant' | 'generic'`.
  */
 function catchSource(issue, names) {
-  if (names.some(name => name.includes(`#${issue}`))) return 'issue-named'
+  if (issue !== null && issue !== undefined && names.some(name => name.includes(`#${issue}`))) return 'issue-named'
   return names.some(name => name.includes('[invariant]')) ? 'invariant' : 'generic'
 }
 
@@ -140,17 +138,26 @@ function worstGate(ids, needsBuild) {
 }
 
 const opts = options(process.argv.slice(2))
-const units = opts.only === undefined ? UNITS : UNITS.filter(unit => opts.only.has(unit.id))
+const matchesOnly = unit => opts.only === undefined || opts.only.has(unit.id) || opts.only.has(String(unit.issue)) || opts.only.has(unitLabel(unit)) || (unit.code !== undefined && opts.only.has(unit.code))
+const selectedCatalog = CATALOG.filter(matchesOnly)
+const units = selectedCatalog.filter(unit => replayVariants(unit).length > 0)
 
 if (opts.list) {
-  for (const unit of units) console.log(`${unit.id}\t#${unit.issue}\t${unit.escape}\t${unit.plants.length} plant(s)`)
+  for (const unit of selectedCatalog) {
+    const drills = unit.variants.filter(v => v.drill !== undefined).map(v => v.drill.drillId ?? `#${v.drill.issue}`)
+    console.log(`${unit.id}\t${unitLabel(unit)}\t${replayVariants(unit).length} replay variant(s)\t${drills.length ? `drills: ${drills.join(',')}` : 'no drill arm'}`)
+  }
   process.exit(0)
 }
 
 if (opts.dry) checkPlants(units)
 
 if (units.length === 0) {
-  console.error(`replay: --only named nothing in the table (${UNITS.map(unit => unit.id).join(', ')})`)
+  const probeOnly = selectedCatalog.filter(unit => replayVariants(unit).length === 0)
+  const hint = probeOnly.length > 0
+    ? `selected unit(s) have no offline replay arm and are observed by probe drills: ${probeOnly.map(u => `${unit.id} (run node acceptance/${u.variants.some(v => v.drill?.bucket === 'corpus') ? 'corpus-drills.mjs' : 'drills.mjs'} --only=${u.code ?? u.issue})`).join(', ')}`
+    : `--only named nothing in the catalog (${CATALOG.map(unit => unit.id).join(', ')})`
+  console.error(`replay: ${hint}`)
   process.exit(2)
 }
 
@@ -175,7 +182,7 @@ let gateRuns = 0
 const planeCatches = {}
 for (const unit of units) {
   const results = []
-  for (const plantSpec of unit.plants) {
+  for (const plantSpec of replayVariants(unit)) {
     const applied = plant(plantSpec)
     if (applied !== 1) {
       revert(plantSpec.file)
@@ -239,38 +246,41 @@ for (const unit of units) {
   for (const row of caught) (row.gates ?? []).forEach(g => { planeCatches[g] = (planeCatches[g] ?? 0) + 1 })
   rows.push({
     issue: unit.issue,
+    ...(unit.code === undefined ? {} : { code: unit.code }),
+    label: unitLabel(unit),
     id: unit.id,
-    escape: unit.escape,
-    canonical: unit.canonical,
+    origin: unit.origin,
     verdict,
     strict: verdict === 'caught' && notIssueNamed === caught.length,
     invariantStrict: verdict === 'caught' && invariantCaught === caught.length,
     plants: results,
   })
   const label = verdict === 'caught' ? (rows.at(-1).strict ? 'OK  ' : 'ok  ') : verdict === 'INVALID' ? 'BAD ' : 'MISS'
-  console.log(`${label} ${unit.id.padEnd(28)} #${String(unit.issue).padEnd(4)} ${verdict.padEnd(7)} ${caught.map(row => `${row.detail}${row.source === undefined ? '' : ` [${row.source}]`}`).join(' ; ') || missed.map(row => row.detail).join(' ; ') || invalid.map(row => row.detail).join(' ; ')}`)
+  console.log(`${label} ${unit.id.padEnd(28)} ${unitLabel(unit).padEnd(6)} ${verdict.padEnd(7)} ${caught.map(row => `${row.detail}${row.source === undefined ? '' : ` [${row.source}]`}`).join(' ; ') || missed.map(row => row.detail).join(' ; ') || invalid.map(row => row.detail).join(' ; ')}`)
   for (const row of results) if (row.caughtAs !== undefined) console.log(`       ↳ ${row.caughtAs}`)
 }
 
-const canonical = rows.filter(row => row.canonical)
-const extras = rows.filter(row => !row.canonical)
+const stats = catalogStats(CATALOG)
 const caughtOf = list => list.filter(row => row.verdict === 'caught').length
 const strictOf = list => list.filter(row => row.strict).length
+const invariantStrictCount = list => list.filter(row => row.invariantStrict === true).length
 const broken = rows.filter(row => row.verdict === 'INVALID').length
 const skipped = runnableIds(idsInScope).length !== idsInScope.length
+const allPlants = rows.flatMap(row => row.plants)
+const variantsCaught = allPlants.filter(row => row.verdict === 'caught').length
+const isFullRun = opts.only === undefined && opts.onlyGates === undefined && !opts.allReds
 
 console.log('')
-// A `--only` run must not read like the headline: the denominator says which units were actually run.
-const denominator = opts.only === undefined ? CANONICAL.length : canonical.length
-console.log(`replay: ${gateRuns} gate run(s) were consulted over ${rows.reduce((n, row) => n + row.plants.length, 0)} plant(s)`)
-console.log(`replay: ${caughtOf(canonical)} of ${denominator}${denominator === CANONICAL.length ? '' : ' (selected)'} caught`
-  + ` — class-wide devices (strict): ${strictOf(canonical)}`
-  + ` | extras (${caughtOf(extras)}/${extras.length})`
+// Denominators come from the live catalog: actual entries with a replay arm, and actual replay variants.
+const denominator = isFullRun ? stats.replayUnits : rows.length
+console.log(`replay: ${gateRuns} gate run(s) were consulted over ${allPlants.length} replay variant(s)`)
+console.log(`replay: ${caughtOf(rows)} of ${denominator}${isFullRun ? '' : ' (selected)'} entries with a replay arm caught`
+  + ` (strict ${strictOf(rows)} | declared [invariant] ${invariantStrictCount(rows)})`
+  + ` | variants ${variantsCaught}/${allPlants.length} caught`
   + ` | ${((Date.now() - started) / 1000).toFixed(0)}s`)
-const invariantStrictCount = list => list.filter(row => row.invariantStrict === true).length
-console.log(`replay: declared [invariant] checks catch every plant in ${invariantStrictCount(rows)} of ${rows.length} unit(s)`
-  + ` (canonical ${invariantStrictCount(canonical)}/${canonical.length}, extras ${invariantStrictCount(extras)}/${extras.length})`
-  + ' — an untagged non-issue-named catch still counts in `strict` above, not on this line')
+console.log(`catalog: ${stats.catalogUnits} defect entries / ${stats.catalogVariants} variants total;`
+  + ` ${stats.replayUnits} entries / ${stats.replayVariants} variants have a replay arm;`
+  + ` ${stats.probeOnlyUnits} entries are probe-only; drill observations ${stats.acceptanceDrills} acceptance + ${stats.corpusDrills} corpus`)
 if (skipped) console.log('note: `win32` gate rows were skipped on this platform; those units were judged without it.')
 const skippedByFlag = (process.env.DSH_REPLAY_SKIP_GATES ?? '').split(',').map(id => id.trim()).filter(Boolean)
 if (skippedByFlag.length > 0) {
@@ -283,18 +293,30 @@ if (opts.onlyGates !== undefined) {
 if (broken > 0) console.error(`replay: ${broken} unit(s) could not be measured — a plant that does not apply is not a reading.`)
 
 if (opts.json) {
-  const path = resolve(repoRoot, 'tests', 'replay', 'last-run.json')
-  writeFileSync(path, `${JSON.stringify({
+  const payload = `${JSON.stringify({
     capturedAt: new Date().toISOString(),
     head: execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: repoRoot, encoding: 'utf8' }).trim(),
-    caught: caughtOf(canonical),
-    total: CANONICAL.length,
-    strict: strictOf(canonical),
+    fullRun: isFullRun,
+    caught: caughtOf(rows),
+    total: isFullRun ? stats.replayUnits : rows.length,
+    strict: strictOf(rows),
+    invariantStrict: invariantStrictCount(rows),
+    variantsCaught,
+    variantsTotal: allPlants.length,
+    catalogUnits: stats.catalogUnits,
+    catalogVariants: stats.catalogVariants,
     gates: idsInScope,
     skippedGates: (process.env.DSH_REPLAY_SKIP_GATES ?? '').split(',').filter(entry => entry !== ''),
     rows,
-  }, null, 2)}\n`, 'utf8')
-  console.log(`replay: wrote ${relative(repoRoot, path)}`)
+  }, null, 2)}\n`
+  // Partial/adjudication runs must never overwrite the full benchmark's reading file.
+  if (isFullRun) {
+    const path = resolve(repoRoot, 'tests', 'replay', 'last-run.json')
+    writeFileSync(path, payload, 'utf8')
+    console.log(`replay: wrote ${relative(repoRoot, path)}`)
+  } else {
+    console.log('replay: partial/adjudication run — `last-run.json` left untouched')
+  }
 }
 
 if (Object.keys(planeCatches).length > 1 || opts.onlyGates !== undefined) {

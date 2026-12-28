@@ -12,6 +12,7 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { disposableCopy, libHashes, patch } from './lib/mutate.mjs'
+import { CATALOG } from '../tests/replay/defects.mjs'
 
 const REPO_ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 const ROOT = process.env.DSH_DRILL_ROOT ?? REPO_ROOT
@@ -22,72 +23,41 @@ const RESULTS = join(REPO_ROOT, 'acceptance', 'results')
 const ONLY = process.argv.find(a => a.startsWith('--only='))?.slice(7)?.split(',')
 const ORIGINAL_HASHES = libHashes(ROOT)
 
-const SHELL = 'lib/shell.js'
-// Hashed chunk names change on any shared-module edit; locate the decoder by content.
-const decoderName = readdirSync(join(ROOT, 'lib')).find(name =>
-  /^wsl-[A-Za-z0-9_-]+\.js$/.test(name)
-  && readFileSync(join(ROOT, 'lib', name), 'utf8').includes('function looksUtf16Le(buffer)'))
-if (!decoderName) throw new Error('decoder chunk not found in lib/')
-const DECODER = `lib/${decoderName}`
-const D1_GUARD = 'if (sample < 2 || sample % 2 !== 0) return false;'
-const D6_GUARD = 'if (webServer === void 0) {\n\t\tconsole.warn("dsh-wsl-workspace: this host exposes no webServer service; the dialog data route is not registered");\n\t\treturn;\n\t}'
-const DRILLS = [
-  {
-    id: 'D1', mechanism: 'F2/I1', name: 'odd-length UTF-8 NUL silently decoded as UTF-16LE',
-    probe: 'p2-encoding.mjs',
-    // control-first works on both a defective and a fixed main: on a fixed main
-    // defectPatches injects the regression; on a defective main patches supply the control.
-    mode: 'control-first',
-    patches: [{ file: DECODER, find: 'function looksUtf16Le(buffer) {', replace: `function looksUtf16Le(buffer) {\n\t${D1_GUARD}` }],
-    defectPatches: [{ file: DECODER, find: `\t${D1_GUARD}\n`, replace: '' }],
-  },
-  {
-    id: 'D2', mechanism: 'F3/I3', name: 'caller cancellation misclassified as timedOut',
-    probe: 'p6-termination.mjs', mode: 'inject',
-    patches: [{ file: SHELL,
-      find: 'const timedOut = armed !== void 0 && timeoutOf(armed.signal, "WSL_BASH_TIMEOUT") !== void 0;',
-      replace: 'const timedOut = armed !== void 0 && armed.signal.aborted === true;' }],
-  },
-  {
-    id: 'D3', mechanism: 'F2/I1', name: 'truncation flag hidden while output is spilled',
-    probe: 'p3-truncation.mjs', mode: 'inject',
-    patches: [{ file: SHELL, find: 'truncated: read.lossy,', replace: 'truncated: false,' }],
-  },
-  {
-    id: 'D4', mechanism: 'F3/I5', name: 'cancel/stop does not propagate to the Linux child',
-    probe: 'p7-cleanup.mjs', mode: 'inject',
-    patches: [
-      { file: SHELL, find: 'this.spawnSpec(plan, spec, spec.stdoutMaxBytes, armed?.signal ?? spec.signal)',
-        replace: 'this.spawnSpec(plan, spec, spec.stdoutMaxBytes, void 0)' },
-      { file: SHELL, find: 'running.terminate();', replace: 'void 0;' },
-    ],
-  },
-  {
-    id: 'D5', mechanism: 'F1/I2', name: 'drive-letter cwd refused by the WSL executor',
-    probe: 'p9-drive-cwd.mjs', mode: 'inject',
-    patches: [{ file: SHELL, find: 'const mnt = windowsToMntPath(workdir);', replace: 'const mnt = null;' }],
-  },
-  {
-    id: 'D6', mechanism: 'F4/I7', name: 'plugin crashes when webServer service is absent',
-    probe: 'p11a-host-absence.mjs', mode: 'control-first',
-    patches: [{ file: 'lib/index.js', find: 'const webServer = ctx.get("webServer");',
-      replace: `const webServer = ctx.get("webServer");\n\t${D6_GUARD}` }],
-    defectPatches: [{ file: 'lib/index.js',
-      find: `\t${D6_GUARD}\n`,
-      replace: '' }],
-  },
-  {
-    id: 'D7', mechanism: 'F4/I7', name: '0.2.x host shell seam execute() removed / artifact drift',
-    probe: 'p11b-seam.mjs', mode: 'inject',
-    patches: [{ file: SHELL, find: 'async execute(spec) {', replace: 'async exec(spec) {' }],
-  },
-  {
-    id: 'D8', mechanism: 'F6/I6', name: 'healthy client renders an error strip / false-green UI',
-    probe: 'p16-client-e2e.mjs', mode: 'host',
-    mutationAnchor: { file: 'lib/client.js', find: 'error ? /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {',
-      replace: 'true ? /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {' },
-  },
-]
+let cachedDecoder = null
+function resolveCopyFile(file) {
+  if (file !== 'lib/@utf16-decoder') return file
+  if (cachedDecoder === null) {
+    // Hashed chunk names change on any shared-module edit; locate the decoder by content.
+    const decoderName = readdirSync(join(ROOT, 'lib')).find(name =>
+      /^wsl-[A-Za-z0-9_-]+\.js$/.test(name)
+      && readFileSync(join(ROOT, 'lib', name), 'utf8').includes('function looksUtf16Le(buffer)'))
+    if (!decoderName) throw new Error('decoder chunk not found in lib/')
+    cachedDecoder = `lib/${decoderName}`
+  }
+  return cachedDecoder
+}
+// All acceptance calibration arms come from the single defect catalog. Each row still carries its
+// historical D1..D8 id (`drillId`) so `run-drills.ps1`, release readings and `--only=D1` stay stable,
+// plus `unitId`/`variantId` linking back to the catalog entry and variant it belongs to.
+const DRILLS = CATALOG.flatMap(unit => unit.variants
+  .filter(variant => variant.drill?.bucket === 'acceptance')
+  .map(variant => {
+    const spec = variant.drill
+    const resolveList = list => (list ?? []).map(p => ({ ...p, file: resolveCopyFile(p.file) }))
+    return {
+      id: spec.drillId,
+      unitId: unit.id,
+      variantId: variant.id,
+      mechanism: spec.mechanism,
+      name: spec.name,
+      probe: spec.probe,
+      mode: spec.mode,
+      patches: resolveList(spec.patches),
+      ...(spec.defectPatches ? { defectPatches: resolveList(spec.defectPatches) } : {}),
+    }
+  }))
+  .sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)))
+if (new Set(DRILLS.map(d => d.id)).size !== DRILLS.length) throw new Error('duplicate drillId in unified catalog')
 
 function runProbe(probe, targetRoot, extraEnv = {}) {
   return new Promise(resolve => {
@@ -129,8 +99,8 @@ async function applyAll(copy, patches) {
 
 const results = []
 for (const drill of DRILLS) {
-  if (ONLY && !ONLY.includes(drill.id)) continue
-  const row = { id: drill.id, mechanism: drill.mechanism, name: drill.name, probe: drill.probe, verdict: 'SKIP', readings: {} }
+  if (ONLY && !ONLY.includes(drill.id) && !ONLY.includes(drill.unitId)) continue
+  const row = { id: drill.id, unitId: drill.unitId, variantId: drill.variantId, mechanism: drill.mechanism, name: drill.name, probe: drill.probe, verdict: 'SKIP', readings: {} }
 
   if (drill.mode === 'host') {
     const d8From = process.argv.find(a => a.startsWith('--d8-from='))?.slice('--d8-from='.length)

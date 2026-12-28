@@ -1,7 +1,9 @@
 {
-  "note": "Corpus-growth ledger. Every #NNN > 101 named in CHANGELOG.md must be accounted for here, in the replay table, or in knownPrs. Each probe assignment carries a `file :: anchor` evidence pair verified by scripts/check-corpus-growth.mjs, and each probe assignment has a matching mutation drill in acceptance/corpus-drills.mjs. #129, #132, #142 and #150 were promoted from probe assignments into replay extras (tests/replay/defects.mjs) and removed here to avoid double-counting.",
+  "note": "Corpus-growth ledger. Every #NNN > 101 named in CHANGELOG.md must be accounted for as a unit in the unified defect catalog (tests/replay/defects.mjs), as an anchor-verified probe assignment in required, as an unreplayable record, or in knownPrs (a PR, not a defect). A defect already carrying an offline replay arm in the catalog must not also appear in required. drillCount is the number of acceptance calibration drill arms (D1..D8).",
   "sinceIssue": 101,
   "drillCount": 8,
+  "minCatalogUnits": 33,
+  "minPost101Coverage": 6,
   "knownPrs": {
     "114": "PR: carry DSH_SHELL into WSL bash",
     "115": "PR: variant subagent gate",
@@ -12,10 +14,6 @@
     "130": {
       "plane": "unreplayable",
       "why": "upstream WSLg foreground focus behaviour; README documents the workaround, no plugin src/ fault to plant"
-    },
-    "144": {
-      "plane": "probe",
-      "evidence": "tests/variants.test.ts :: hostLacksSubagentGate is keyed to the release that removed the defect"
     },
     "146": {
       "plane": "probe",
