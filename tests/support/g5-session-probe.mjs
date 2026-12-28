@@ -107,6 +107,7 @@ async function main() {
       sandboxPath: lib('wsl-sandbox.js'),
       bashPath: lib('wsl-bash-tool.js'),
       terminalTool: lib('wsl-terminal-tool.js'),
+      terminalService: lib('wsl-terminal-service.js'),
       mode: 'session',
     },
     lib('wsl-search.js'),
