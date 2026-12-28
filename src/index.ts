@@ -116,6 +116,8 @@ type ResolvedConfig = Required<Config>
 interface WebServerRoute {
   kind: 'exact'
   path: string
+  /** 0.3 defaults an omitted auth rule to `required`; our handler enforces loopback itself. */
+  auth?: 'anonymous' | 'required' | 'deny'
   handler(req: IncomingMessage, res: ServerResponse): Promise<void>
 }
 
@@ -1445,6 +1447,10 @@ export function apply(ctx: Context, config: Config): void {
   ctx.effect(() => webServer.register({
     kind: 'exact',
     path: resolved.route,
+    // 0.3's webserver applies an admission policy before the handler and defaults an omitted rule
+    // to `required`, refusing an unauthenticated loopback POST with 503 before this handler runs.
+    // The route is already loopback-only and tokenless by design; declare that admission explicitly.
+    auth: 'anonymous',
     handler: async (req, res) => {
       if (!isLoopback(req.socket.remoteAddress) || !isLoopbackHost(req.headers.host)) {
         json(res, 403, { ok: false, error: 'loopback-only' })
