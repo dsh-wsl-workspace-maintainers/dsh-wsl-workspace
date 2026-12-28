@@ -323,7 +323,7 @@ const jsRow = standard.plugins.find(row => row.id === 'data-export')
 assert(jsRow !== undefined, 'a kept row survives the transform')
 assert(typeof jsRow.disabled === 'object' && jsRow.disabled.__jsExpr === "process.platform === 'win32'",
   'a !!js disabled expression round-trips as an expression node')
-// The pinned closure is 0.2.2-rc.5, which carries the upstream registration gate. Lock the
+// The pinned closure is 0.3.0-rc.5, which carries the upstream registration gate. Lock the
 // intended product behavior here: the whole delegation group survives exactly once. Allowing a
 // dropped group would let a broken host-version probe pass while WSL sessions silently lose
 // `subagent`; allowing a partial drop would recreate #132's inactive-context failure.
