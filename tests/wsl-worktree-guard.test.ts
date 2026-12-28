@@ -4,6 +4,7 @@ import { denyWorktreeOn9p, worktreeRefusalForRoot } from '../src/host/wsl-worktr
 
 const NINE_P = '\\\\wsl.localhost\\Ubuntu\\home\\ruler\\project'
 const createWorktree = { name: 'create_worktree', arguments: { name: 'fix-login-retry' } }
+const enterWorktree = { name: 'enter_worktree', arguments: { name: 'fix-login-retry' } }
 
 // The failing shape from #146/#153: a WSL workspace root makes Windows git write UNC metadata.
 test('the guard refuses create_worktree on a WSL 9P root', () => {
@@ -29,10 +30,21 @@ test('it stays silent for roots the Windows worktree runtime can handle', () => 
   assert.equal(denyWorktreeOn9p(createWorktree, { workspaceRoot: '\\\\wsl.localhost' }), undefined)
 })
 
-test('it speaks only for create_worktree', () => {
+test('it speaks only for the worktree tools', () => {
   for (const name of ['bash', 'read', 'write', 'edit', 'grep', 'glob', 'run_code', 'wsl_terminal']) {
     assert.equal(denyWorktreeOn9p({ name, arguments: {} }, { workspaceRoot: NINE_P }), undefined, name)
   }
+})
+
+// 0.3.x hosts fold creation into enter_worktree; the same boundary applies there.
+test('enter_worktree is refused on a WSL 9P root too', () => {
+  assert.equal(typeof denyWorktreeOn9p(enterWorktree, { workspaceRoot: NINE_P }), 'string')
+  assert.equal(typeof denyWorktreeOn9p(enterWorktree, { workspaceRoot: '\\\\wsl$\\Ubuntu\\x' }), 'string')
+  assert.equal(denyWorktreeOn9p(enterWorktree, { workspaceRoot: 'C:\\Users\\ruler\\project' }), undefined)
+})
+
+test('exit_worktree is never blocked', () => {
+  assert.equal(denyWorktreeOn9p({ name: 'exit_worktree', arguments: {} }, { workspaceRoot: NINE_P }), undefined)
 })
 
 test('a policy that could not be read is not a refusal', () => {

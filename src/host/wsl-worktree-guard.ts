@@ -20,8 +20,8 @@
  */
 import { isWsl9pRoot } from './wsl-run-code-guard.ts'
 
-/** The host worktree tool this guard speaks for; it is the only name that creates a worktree. */
-const WORKTREE_TOOL_NAME = 'create_worktree'
+/** The host worktree tools this guard speaks for: 0.2.x names `create_worktree`, 0.3.x folds create-into-enter. */
+const WORKTREE_TOOL_NAMES: ReadonlySet<string> = new Set(['create_worktree', 'enter_worktree'])
 
 /**
  * The refusal. One paragraph, in the order a reader needs it: what was asked, why the result would
@@ -29,7 +29,7 @@ const WORKTREE_TOOL_NAME = 'create_worktree'
  * @param root - the session's workspace root, quoted back so the reader sees which path was tested.
  */
 export function worktreeRefusalForRoot (root: string): string {
-  return 'create_worktree cannot create a usable worktree in this session: the host worktree runtime '
+  return 'the worktree tool cannot create a usable worktree in this session: the host worktree runtime '
     + `runs Windows git from its own scope (issue #153), so a worktree under this WSL workspace (${root}) `
     + 'would record a Windows UNC path in .git (gitdir: a wsl.localhost UNC path), which git inside the '
     + 'distribution rejects with "fatal: not a git repository" and the parent lists as prunable. '
@@ -58,7 +58,7 @@ interface PolicyFace {
  * @returns the refusal sentence, or undefined to let the call proceed.
  */
 export function denyWorktreeOn9p (exec: ExecFace, policy: { workspaceRoot?: string } | undefined): string | undefined {
-  if (exec.name !== WORKTREE_TOOL_NAME || policy === undefined) return undefined
+  if (exec.name === undefined || !WORKTREE_TOOL_NAMES.has(exec.name) || policy === undefined) return undefined
   const root = policy.workspaceRoot
   if (typeof root !== 'string' || !isWsl9pRoot(root)) return undefined
   return worktreeRefusalForRoot(root)
