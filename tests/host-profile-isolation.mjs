@@ -123,6 +123,9 @@ const HOST_PACKAGES = [
   'dsh-sandbox',
   'dsh-tools',
   'dsh-tool-fs-search',
+  // `lib/wsl-terminal-service.js` (mounted by the session tier's `terminal-door` row) statically
+  // imports the host base class it scopes; a real profile carries it, so an arm must too.
+  'dsh-terminal',
 ]
 const INCLUDE_NAME = 'cordis-plugin-include'
 
@@ -405,6 +408,7 @@ if (!existsSync(includeEntry)) {
 }
 const hostIncludeModule = await import(pathToFileURL(includeEntry).href)
 const hostEntryListSchema = hostIncludeModule.entryListSchema ?? hostIncludeModule.default?.entryListSchema
+const hostParseEntryYaml = hostIncludeModule.parseEntryYaml ?? hostIncludeModule.default?.parseEntryYaml
 const yaml4Entry = existsSync(join(YAML4_DIR, 'dist', 'js-yaml.mjs'))
   ? join(YAML4_DIR, 'dist', 'js-yaml.mjs')
   : join(YAML4_DIR, 'index.js')
@@ -490,7 +494,9 @@ for (const spec of ARMS) {
     // ── A4: the inlined dialect has to be the Host's dialect, not a self-consistent
     // paraphrase of it. Compare the rows the pinned Host schema produces for the same
     // source document against the rows the product published, for every id both carry.
-    const hostRows = yaml4.load(STANDARD_SRC, { schema: hostEntryListSchema })
+    const hostRows = typeof hostParseEntryYaml === 'function'
+      ? hostParseEntryYaml(STANDARD_SRC)
+      : yaml4.load(STANDARD_SRC, { schema: hostEntryListSchema })
     const standard = outcome.registered.find(d => d.id === 'wsl-standard')
     const productRows = standard?.plugins ?? []
     const pairs = hostRows.filter(host => productRows.some(p => p.id === host.id))

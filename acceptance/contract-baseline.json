@@ -1,6 +1,6 @@
 {
   "note": "Contracts/capabilities only. Kernel, WSL binary version, distro list and plugin version are report facts, not cross-machine baselines.",
-  "pinnedHostVersion": "0.2.2-rc.5",
+  "pinnedHostVersion": "0.3.0-rc.4",
   "declaredDshReleases": [
     "0.1.0-rc.7",
     "0.1.0-rc.8",
