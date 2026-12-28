@@ -29,14 +29,16 @@
 | `npm run test:install` | 安装形状：清单表面（真依赖、不得在调用点 import 宿主包）＋ profile 形树的加载 | ubuntu `runtime-tests` | #47/#89 那一族；`P1-P7` 前提是 fixture 的问题不是产品的问题 |
 | `npm run test:node` | 宿主包在场时的装配：shell 执行形、jobs、search、terminal、client 生命周期、execute 接缝，以及快速装配探针 `host-materialize` / `host-declare` / `persistent-shell-fallback`（合计约 13s，从 nightly 前移以守住 `apply()` 接线） | ubuntu `runtime-tests` | 每个 `assert(...)` 的第二参数就是结论；realm/confine 等 host-boot 慢探针仍在 nightly |
 | `npm run test:seams` | 三套离线接缝驱动（route-envelope、search-run-fakes、tech-debt-exposure）：所有套件零红、零 harness 死亡；平台能力 skip 打印警告但不误判为 Bug | ubuntu `runtime-tests` | 任何命名红或 harness 死亡即失败；合理平台 skip 只告警 |
-| `npm run test:host-seams` | 宿主启动接缝（realm/confine/rc2 消费者、consumer-coverage、profile 形树隔离、materialize/declare/fallback） | windows `acceptance-nightly.yml#host-and-detector`（与已启动的 WSL2 复用）；ubuntu `drift.yml` 仅跑其中 Linux 可答的 consumer-coverage | 前提行 P1-P7 红了是装置问题；不进 PR 关键路径 |
+| `npm run test:host-seams` | 宿主启动接缝（realm/confine/rc2 消费者、consumer-coverage、profile 形树隔离、materialize/declare/fallback） | windows `acceptance-nightly.yml#host-and-detector`（与已启动的 WSL2 复用）；ubuntu `drift.yml` 跑 `consumer-coverage` 与 `test:host-seams`（win32-only 探针打印 `SKIP:` 并以 0 退出） | 前提行 P1-P7 红了是装置问题；不进 PR 关键路径 |
 | `npm run test:win32` | Windows 语义：技能目录扫描、fs 策略、relay 解释器与持久 shell 降级 | windows `acceptance-nightly.yml#compat-wsl-matrix` | #10/#12/#25/#40 那一族；在 ubuntu 上它本就该缺席 |
 | `npm run test:session` | 一个真宿主、一个真会话、六个工具格（bash/read/grep/glob/read_image/job_output）＋每格的耗时上限 | windows `acceptance-nightly.yml#compat-wsl-matrix`（需发行版） | `notMeasured` 只许是声明过的格；耗时超上限就是 #25 那一类回来了 |
 | `npm run test:profile` | profile 形树里"调用时才 import 宿主包"的隔离后果（包含在 `test:host-seams` 内） | windows `acceptance-nightly.yml#host-and-detector` | 前提行 P1-P7 红了是装置问题 |
 | `npm run test:wsl`（`*-real` 驱动） | 真实发行版上的 fs/search/skills/relay/bash/ConPTY 现场 | windows `acceptance-nightly.yml#compat-wsl-matrix`，WSL1 与 WSL2 分别 | 每格自己声明断的是"读法起作用"还是"读法声明"；artifact `wsl-gate-logs-*` 里能看出是哪台 |
 | `npm run test:compat` | 指定宿主版本上装→起→探→卸→再探 | windows，每周 3 个版本窗口 | 只有 `PASS compatible` 算绿；八种判词大多数是环境问题，不是接口漂移 |
-| `upstream-drift`（drift.yml，每周三 03:37） | 上游**未声明**的漂移：registry 上越过 pinned 的最高版本（看 `versions` 而非 dist-tag——rc.3 比 latest 早到一天），锁步组改写后装上，跑 world/contract/node/host-seams/typecheck，并对移动后家族加 Windows+WSL2 行为臂，一版一 issue（绿=窗口可升，红=有人要适配，FAMILY-INCOMPLETE=上游发一半下周再看） | ubuntu（ephemeral、无 pinned 缓存，故意的） | issue 正文带每道门禁的红名与 #56/#87/#60 的历史形态；探测脚本本身的状态机与"只动锁步组"的边界写在 `scripts/probe-upstream.mjs` 头注 |
+| `upstream-drift`（drift.yml，每周三 03:37 UTC，或 dispatch 指定 `version`） | 上游**未声明**的漂移：默认逐一比较 `latest`/`next`/`alpha` 三个 dist-tag（dispatch 给了 `version` 则只探该版本，可填当前 pin 作对照），把越过 pin 且锁步组齐整的第一个 READY 目标改写进锁步 pin 后装上，跑 world/contract/node/consumer-coverage/host-seams/typecheck；定时任务再加一条 Windows+WSL2 L2 行为臂。issue 按首个 READY 目标去重更新，三 tag 读数表附在正文 | 门禁与探测在 ubuntu（ephemeral、无 pinned 缓存，故意的）；行为臂在 windows + WSL2，仅定时触发且有 READY 目标时运行 | issue 正文带每道门禁的红名与 #56/#87/#60 的历史形态；探测脚本本身的状态机与"只动锁步组"的边界写在 `scripts/probe-upstream.mjs` 头注 |
 | `npm run test:replay` | 尺子：对统一缺陷目录（`tests/replay/defects.mjs` 的 `CATALOG`）中**所有带 `replay` 臂的缺陷条目与变体**做离线门禁重放；没有 replay 臂的条目（probe-only）在报告里显式列出，由探针 drill 观测 | **不进 PR 门禁**（它改写工作树）；nightly `acceptance-nightly.yml#replay-heartbeat` 非阻塞心跳跑一次，发布前由 `release:readings` 跑一次 | 只信"植入后必须有闸红"；`--dry` 抓过时植点（支持 `--only` 与 `--only=id1,id2`），`DSH_REPLAY_SKIP_GATES` 回答"这道闸承不承重"。分母取实际目录计数（条目数与变体数同时报），不再有固定 20 分母或 extra 副榜；部分 `--only` 运行不会覆盖全量 `last-run.json`。`strict` 排除名字带 `#issue` 的检查，`[invariant]` 只数带标记的跨形态契约断言 |
+| `npm run test:shapes` | 每个形状走最短一轮：登记→打开→列出→放下 | 本地/维护者；真机臂要 `DSH_SMOKE_REAL=1` | 控制格（默认发行版的 `/` 必须列得出）没过的话，整片"拒绝"读数不算数 |
+| 卫生层：`verify` / `verify:lib-sync` / `verify:artifact` / `verify:plane` / `test:matrix` / `lint:portability` / `typecheck:gate` | 产物同一性、构建可重现、提交产物与源码一致、平面日志、发布矩阵形状、可移植拼写、类型债不增长 | ubuntu `lint-build` / `runtime-tests` / 发布前 | 这些是已回本的地板，重放命中率不是它们的评价标准；要动它们请单独提审 |
 
 ### 新增缺陷的测试纪律（防"只测报告原文"）
 
@@ -44,8 +46,6 @@
 2. 已满足该不变量的旧定向用例可以合并退役，装置体积仍受 `test:apparatus-size` 的 2.0× 上限约束。
 3. 统一缺陷目录（`tests/replay/defects.mjs` 的 `CATALOG`）是缺陷与变体的唯一出处：`drills.mjs`（`bucket: 'acceptance'`，D1–D8）与 `corpus-drills.mjs`（`bucket: 'corpus'`）都从目录读观测臂，不再各自维护平行表。同一逻辑缺陷只能是一个 `unit`；同一改法在离线门禁与探针上各验一遍，写成一个 `variant` 同时挂 `replay` 和 `drill` 两个观测臂，不要复制成两条变体。
 4. 低质量变体（如同一方法改名换个字符串再改一次）合并掉；新变体沿正交维度扩展（跨 provider、UNC/`wsl$`/盘符大小写拼写、嵌套与部分删组、显式 opt-out 与默认能力分界），并先实测能红。`ci/corpus-growth.json` 只收目录之外的 `probe` 锚点或 `unreplayable` 记录；已有离线 `replay` 臂的 issue 不得再进 `required`，post-#101 覆盖按 issue 并集受守恒下限保护。
-| `npm run test:shapes` | 每个形状走最短一轮：登记→打开→列出→放下 | 本地/维护者；真机臂要 `DSH_SMOKE_REAL=1` | 控制格（默认发行版的 `/` 必须列得出）没过的话，整片"拒绝"读数不算数 |
-| 卫生层：`verify` / `verify:lib-sync` / `verify:artifact` / `verify:plane` / `test:matrix` / `lint:portability` / `typecheck:gate` | 产物同一性、构建可重现、提交产物与源码一致、平面日志、发布矩阵形状、可移植拼写、类型债不增长 | ubuntu `lint-build` / `runtime-tests` / 发布前 | 这些是已回本的地板，重放命中率不是它们的评价标准；要动它们请单独提审 |
 
 ## 真机平面的对账（2026-10-21 量 seams/session；2026-10-24 量 wsl，31 枚植入逐枚询闸）
 

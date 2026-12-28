@@ -60,7 +60,10 @@ jobs:
             KEY="$(printf '%s' "$tag" | tr -c 'A-Za-z0-9_' '_')"
             git checkout -- ci/pinned-deps.json
             echo "::group::probe $tag"
-            GITHUB_OUTPUT="drift-out-$KEY.env" node scripts/probe-upstream.mjs "$ARGS" "$tag" | tee "drift-probe-$KEY.log"
+            # An INVALID probe (unknown version or missing dist-tag) exits 2 AFTER writing
+            # state=INVALID to its GITHUB_OUTPUT. Without `|| true`, `bash -eo pipefail` would
+            # abort the loop before copying that state out, losing the other tags' readings.
+            GITHUB_OUTPUT="drift-out-$KEY.env" node scripts/probe-upstream.mjs "$ARGS" "$tag" 2>&1 | tee "drift-probe-$KEY.log" || true
             cat "drift-out-$KEY.env" >> "$GITHUB_OUTPUT"
             sed "s/^/${KEY}_/" "drift-out-$KEY.env" >> drift-probe-vars.env
             echo "::endgroup::"

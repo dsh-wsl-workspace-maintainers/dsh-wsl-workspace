@@ -129,9 +129,9 @@ const coveredPost101 = new Set([
 if (coveredPost101.size < cfg.minPost101Coverage) {
   problems.push(`post-#101 coverage conservation broken: ${coveredPost101.size} distinct issues in catalog or probe assignments, floor ${cfg.minPost101Coverage}`)
 }
-for (const num of Object.keys(knownPrs)) {
+for (const [num, reason] of Object.entries(cfg.knownPrs ?? {})) {
   if (catalogIssues.has(num)) problems.push(`#${num} is listed as a known PR but also has a catalog unit`)
-  if (typeof knownPrs[num] !== 'string' || knownPrs[num].trim().length < 5) {
+  if (typeof reason !== 'string' || reason.trim().length < 5) {
     problems.push(`#${num} in knownPrs needs a reason`)
   }
 }
