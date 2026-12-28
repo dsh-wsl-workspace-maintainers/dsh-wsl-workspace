@@ -73,7 +73,7 @@
 | `shell` | `dsh-experimental-forge-session` | `已调用` | `tests/support/optional-bundle-consumers.mjs :: forge-session-lookup`；0.2.2-rc.1 新入表。forge-bundle 把 forge-session 挂 profile 级；`observeReferences` 经 `ctx.inject(["tools","shell","shellEnv"])`（lib/index.js:506）监听 `tools/result`，对成功的 foreground bash 里的 gh PR 引用经 `scope.shell.resolve/execute`（:536-544）跑只读 lookup。2026-11-07 realm 读数 `Symbol(shell)` / `SandboxBashExecutor`（root）；合成一发 host 形状的 `tools/result`（本机 WSL 起不来，HCS 资源不足），监听器真把 `env gh pr view 1 --repo cli/cli --json url` 交到 root `shell.execute`（workdir=会话 cwd），lookup exitCode=1。触发是合成的，监听器/resolve/execute 是真包代码；真 WSL bash 结果的越 realm 到达本轮未测。为让 root shell 可测，peer `@deepseek-ai/dsh-bash-local` 随钉进闭包（同 rc.2 钉 attachment 的做法）。只在维护者机器上真测，探针按 `SKIP:` 收口于 posix。 |
 | `shell` | `dsh-experimental-liveshare` | `挂载未调用` | `-`；**派生误中**：四形并集里唯一命中是 lib/index.js:3266 的 JSDoc 注释（"`ctx.shell`'s job"，属性形 `ctx.shell` 匹配进注释）；包真实 host inject 只有 `["connection"]`（:7324），从不消费 shell。探针 arm liveshare 挂载并读 realm（root），无 shell 调用可发生。出口：若以后提取器学会跳过注释，这一对会从派生里消失，届时删行。只在维护者机器上真测，探针按 `SKIP:` 收口于 posix。 |
 | `shell` | `dsh-fs-sandbox` | `未挂载` | `-`；新入表（并集形状后才发现的消费者），出口待判 |
-| `shell` | `dsh-permission-presets` | `未挂载` | `-`；权限预设——**#70 的宿主侧就在这一族**，值得单独判 |
+| `shell` | `dsh-permission-presets` | `未挂载` | `-`；权限预设——**#70 的宿主侧就在这一族**，已判：拒绝来自 `dsh-terminal-bash` 的 `ensureSandboxModeFence`，判据是 `ctx.terminals.hasOwnerActivity(owner)`（只认终端注册表里的活 PTY 终端），与本插件的管道 bash 无关；#70 的插件侧触发是 `wsl_terminal` 开出的 `type: 'wsl'` 终端 |
 | `shell` | `dsh-pwsh-sandbox` | `未挂载` | `-`；新入表（并集形状后才发现的消费者），出口待判 |
 | `shell` | `dsh-shell` | `挂载未调用` | `-`；`shell` 服务接口包 |
 | `shell` | `dsh-tmux-context` | `未挂载` | `-`；UI 上下文 |

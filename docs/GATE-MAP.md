@@ -15,7 +15,7 @@
 | D 真机现形（发行版、9P、ConPTY） | `test:session` `test:win32` `test:wsl` 的 `*-real` 驱动 `test:host-seams` 的三台真宿主探针 | windows-latest + `acceptance-nightly.yml#compat-wsl-matrix`，WSL1/WSL2 × src/lib 两平面 |
 | 卫生（已回本，不算覆盖） | `verify` `verify:lib-sync` `verify:artifact` `verify:plane` `test:matrix` `lint:portability` `script-reachability` `check-unit-closure` | ubuntu |
 
-体积基线：见 `ci/apparatus-size.json`（当前 **2.02 倍**，含前十重文件的逐行读数）。数字只记在那份记录里，这张表不抄第二遍；红线见文末。
+体积基线：见 `ci/apparatus-size.json`（含当前比值、上限与前十重文件的逐行读数）。数字只记在那份记录里，这张表不抄第二遍；红线见文末。
 
 ## 明细：逐道闸
 
@@ -52,10 +52,16 @@
 
 三行合起来的结论要写清楚：**"这 20 枚里没有一枚依赖真机平面"是真的**（31/31 都被离线闸先接住，三平面独占全为 0），"**真机平面没有价值**"不是。wsl 平面接住的那 4 枚全部是**驱动自身消费了被植入的缝**（发行版发现、`/mnt` 路径翻译、技能扫描）——它是一个会自己走过真缝的深度冒烟网，而不是回归网：`bash-session-real`（1 094 行）、`bash-parity-real`、`tool-bash-real`、两枚 relay 驱动在 31 枚植入上贡献 0 接住，它们守的是"发版前这十二台驱动在真发行版上还能不能用"和"下一个只会在硬件上现形的新形状"，这两样离线闸按定义给不了。所以减重裁决：**这层没有"证明不承重"的可删大块**——接住集中在 smoke/skills-real/search-real 三处；想裁行数就得接受冒烟深度下降，那是产品决策；2026-10-24 P1 把天花板抬到 2.02 的账，更现实的还法是分母增长（功能开发）与下一轮对元装置的逐条审计。
 
-## 已退役（2026-10-21，带读数）
+## 已退役（带读数）
+
+2026-10-21：
 
 - `tests/artifact-semantics.test.mjs`（G3，245 行）与 `npm run test:artifacts`。
 - `scripts/check-docs-parity.mjs` 与 `npm run test:docs`（11 项文档 parity）。`scripts/unwrap-prose.mjs` **保留**：它不只是校验——`release.yml` 用 `--stdout --section` 从英文 CHANGELOG 生成中文 release notes，砍它会砍掉产品功能。
+
+2026-12-24：
+
+- `tests/deliberate-reds.mjs` 与 `tests/deliberate-reds.test.mjs`（故意红账本，十条债已还清），`scripts/run-seams.mjs` 改零红、零 harness 死亡门禁；`tests/tech-debt-exposure.test.ts` 删去两项只测 Node/OS 自身行为的断言。
 
 依据是上面那条裁决读数：摘掉这两道，重放仍 20/20。**随它们一起离开的断言，写清楚免得将来重新发现**：① 生成的世界里每个挂载路径都必须在包里存在；② README 的章节名集合、CHANGELOG 中英成对、相对链接图、十语一致。这两条现在没有任何装置守——`tests/readme-compat.test.mjs`（仍在 `test:unit`）还守着 README 的兼容表与发布清单，算半个。
 
@@ -81,4 +87,4 @@
 
 ## 红线：装置体积
 
-装置体积不得超过产品代码的 **2 倍**，且新增一道闸必须先有等量旧装置退役。`npm run test:apparatus-size` 在比值越线时红灯，并把当前比值与最重的十个文件打出来——**当前基线 2.02 倍**（本轮从 2.03 降下来：删掉的比新增的多，余量就还给后来的闸），即此刻起任何净增都必须先还体积；每减一处，余量就还给后来的闸。
+装置体积不得超过产品代码的 **2 倍**，且新增一道闸必须先有等量旧装置退役。`npm run test:apparatus-size` 在比值越线时红灯，并把当前比值与最重的十个文件打出来——当前读数与上限见 [`ci/apparatus-size.json`](../ci/apparatus-size.json)（与本文开头的体积基线同一处，不抄第二遍），即此刻起任何净增都必须先还体积；每减一处，余量就还给后来的闸。
