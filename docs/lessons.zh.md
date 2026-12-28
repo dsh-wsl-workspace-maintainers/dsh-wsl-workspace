@@ -10,7 +10,7 @@
 |---|---|---|
 | `verify-fake-green` | 三种"看着绿、其实没测"的断言形态 | 写任何断言之前 |
 | `verify-runtime` | `node --check` 查不出运行时引用；要在真实路径上跑 | 改完模块、提交之前 |
-| `ledger-debt` | 修债必须同提交改账本；控制用例不能读真实数组 | 动 `tests/deliberate-reds.mjs` 或还债时 |
+| `ledger-debt` | 双向仲裁的历史机制（故意红账本已于 0.7.15 退役）；控制用例不能读真实数组 | 读旧记录、或设计新的账本式门禁时 |
 | `control-debt-assertion` | 断言"坏点仍在名单里"的控制用例，还债时必红 | 看到某个控制用例莫名变红时 |
 | `ci-red-loop` | 定位要在推送之前；CI 一轮红只告诉你一件事 | 准备推 CI 之前 |
 | `ci-latency` | "CI 慢"多数是重复 run 或 runner 挂起，不是活多 | 抱怨 CI 慢时 |
@@ -42,21 +42,23 @@
 
 **只跑旁路不算验过**：`node ci/install-pinned.mjs --verify-only` 完全不走 `runNpm`，所以"verify-only 是绿的"对 `runNpm` 毫无信息量。要验就 `node ci/install-pinned.mjs` 真跑一次。
 
-## `ledger-debt`
+## `ledger-debt`（历史机制，0.7.15 已退役）
+
+故意红账本（`tests/deliberate-reds.mjs`）在十条债务全部还清后已删除，`npm run test:seams` 现要求零红、零 harness 死亡。以下教训适用于设计其他账本式门禁：
 
 账本是双向仲裁：未声明的新红 → `run-seams` 失败；**声明过的红转绿 → 也失败**（有人修了产品，欠文件一次编辑）。所以还债与改账本必须在同一个提交里。
 
-控制用例**不能读真实数组**：它一旦读了，每还清一条债就同时少一条控制。本项目已改为自带合成账本（`tests/deliberate-reds.test.mjs` 的 `FIXTURE`）。
+控制用例**不能读真实数组**：它一旦读了，每还清一条债就同时少一条控制。原 `tests/deliberate-reds.test.mjs` 因此改用自带合成账本 `FIXTURE`。
 
 ## `control-debt-assertion`
 
-同一族的另一面：**断言"某个坏点仍在名单里"的控制用例，还债时必红。**本项目三例：
+同一族的另一面：**断言"某个坏点仍在名单里"的控制用例，还债时必红。**本项目出现过的三例：
 
-- `check-portable-spelling.test.mjs` 断言 `src/host/wsl-search.ts:841` 在扫描名单上
-- `deliberate-reds.test.mjs` 断言账本条目数 `>= 10`
-- `tech-debt-exposure` 的 A/B/E 断言 Node 与操作系统自身的行为（argv 过 shell、丢掉子进程的话）
+- `scripts/check-portable-spelling.test.mjs` 曾断言 `src/host/wsl-search.ts` 的 §6 stderr 解码在扫描名单上；还债后已改成断言**债已还**（该文件不再解码 stderr），见其第 108–117 行
+- 原 `tests/deliberate-reds.test.mjs` 断言账本条目数 `>= 10`（随账本退役删除）
+- `tech-debt-exposure` 的 A/B/E 曾断言 Node 与操作系统自身的行为（argv 过 shell、丢掉子进程的话）；其中两项纯 Node/OS 断言已删，保留的四项测的是调用点与字节嗅探
 
-前两种的正解是改成断言**债已还**；第三种根本不该留在门禁里（见 `standards.zh.md` S3）。
+前两例的正解是改成断言**债已还**；第三类根本不该留在门禁里（见 `standards.zh.md` S3）。
 
 ## `ci-red-loop`
 
