@@ -14,11 +14,8 @@
  *     emitted by `wslWorldGroup` (`src/host/variants.ts`). Those keys are exactly the seams where a
  *     realm boundary can starve a consumer, which is what makes them the right set to ask about.
  *   · the consumers come from the pinned host closure (`ci/deps/node_modules/@deepseek-ai/<pkg>/lib`),
- *     matched on the **service id as a string literal**: `get("fs")`, an `inject` declaration
- *     naming `"fs"`, or `super(ctx, "fs")` for a provider. Anchoring on `ctx.fs` instead would
- *     silently miss every bundled package, because the bundler renames `ctx` — measured 2026-10-13:
- *     the property form found 2 consumers of `fs` and missed `dsh-tool-fs`, the string form finds
- *     both. The known pairs from #54 and #78 are pinned as positive controls in
+ *     matched on lookup, injection, provider registration and context property access.
+ *     The known pairs from #54 and #78 are pinned as positive controls in
  *     `tests/consumer-coverage.test.mjs`, so "the extractor returned a small set" can never again be
  *     read as "there is no more to find".
  *
@@ -30,6 +27,8 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+
+import ts from 'typescript'
 
 import { transformPresetForWsl } from '../../src/host/variants.ts'
 
@@ -138,6 +137,38 @@ function packageSources (pkg) {
   return found
 }
 
+// Host bundles include JSDoc, error messages and API catalog strings containing
+// complete examples of service access (#155/#156). Parse only candidate files.
+// An executable interpolation inside a template literal still counts.
+export function sourceMentions (source, id) {
+  const totals = { lookup: 0, inject: 0, provider: 0, property: 0 }
+  const propertyCandidate = new RegExp(`\\bctx\\s*\\??\\.\\s*${id}\\b`).test(source)
+  if (!propertyCandidate && !['"', "'", '`'].some(q => source.includes(q + id + q))) return totals
+  const names = (node, name) => ts.isIdentifier(node)
+    ? node.text === name
+    : ts.isPropertyAccessExpression(node) && node.name.text === name
+  const service = node => node && ts.isStringLiteralLike(node) && node.text === id
+  function visit (node) {
+    if (ts.isPropertyAccessExpression(node) && names(node.expression, 'ctx') && node.name.text === id) totals.property++
+    if (ts.isCallExpression(node)) {
+      if (names(node.expression, 'get') && service(node.arguments[0])) totals.lookup++
+      if (node.expression.kind === ts.SyntaxKind.SuperKeyword && service(node.arguments[1])) totals.provider++
+      if (names(node.expression, 'inject') && node.arguments[0]) injection(node.arguments[0])
+    }
+    if (node.name && names(node.name, 'inject') && node.initializer) injection(node.initializer)
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+        names(node.left, 'inject')) injection(node.right)
+    ts.forEachChild(node, visit)
+  }
+  // Ignore unrelated literals in an inject callback (e.g. the settings page id).
+  function injection (node) {
+    if (service(node)) totals.inject++
+    else ts.forEachChild(node, injection)
+  }
+  visit(ts.createSourceFile('host.js', source, ts.ScriptTarget.Latest))
+  return totals
+}
+
 /**
  * The four shapes counted separately, across one package's whole `lib/` tree.
  *
@@ -150,18 +181,10 @@ function packageSources (pkg) {
  * @returns `{ lookup, inject, provider, property }` occurrence counts.
  */
 export function mentionShapes (pkg, id) {
-  const quoted = [`"${id}"`, `'${id}'`, `\`${id}\``]
-    .map(q => q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
-  const builders = [
-    ['lookup', new RegExp(`get\\(\\s*(?:${quoted})\\s*[,)]`, 'g')],
-    ['inject', new RegExp(`inject[^;]{0,240}?(?:${quoted})`, 'g')],
-    ['provider', new RegExp(`super\\([^,()]{0,40},\\s*(?:${quoted})\\s*[,)]`, 'g')],
-    ['property', new RegExp(`\\bctx\\.${id}\\b`, 'g')],
-  ]
   const totals = { lookup: 0, inject: 0, provider: 0, property: 0 }
   for (const file of packageSources(pkg)) {
-    const source = readFileSync(file, 'utf8')
-    for (const [key, pattern] of builders) totals[key] += (source.match(pattern) ?? []).length
+    const counts = sourceMentions(readFileSync(file, 'utf8'), id)
+    for (const key of Object.keys(totals)) totals[key] += counts[key]
   }
   return totals
 }
