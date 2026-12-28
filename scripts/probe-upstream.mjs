@@ -14,7 +14,7 @@
 // spent that day saying "no drift".
 //
 // What moves: only the lockstep group — the family members whose pin equals the umbrella's pin
-// (the "0.2.x siblings" ci/pinned-deps.json's own comment names). cordis, schemastery and
+// (the lockstep siblings ci/pinned-deps.json names). cordis, schemastery and
 // dsh-client-runtime follow their own version lines upstream and are held at their pins.
 //
 // Verdicts (each also written to $GITHUB_OUTPUT as `state=`/`target=`/`pinned=`):
