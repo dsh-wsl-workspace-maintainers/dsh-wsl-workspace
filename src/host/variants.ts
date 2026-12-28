@@ -107,6 +107,7 @@ function persistentShellRows(
   nodePath: string,
   bashPath: string,
   terminalToolPath: string,
+  terminalServicePath: string | undefined,
   mode: 'session' | 'pty',
 ): string[] {
   if (mode === 'session') {
@@ -140,7 +141,7 @@ function persistentShellRows(
       '        terminals: true',
       '      config:',
       '        - id: pty',
-      "          name: '@deepseek-ai/dsh-terminal'",
+      `          name: '${(terminalServicePath ?? '@deepseek-ai/dsh-terminal').replace(/'/g, "''")}'`,
       '        - id: terminal-wsl',
       "          name: '@deepseek-ai/dsh-terminal-bash'",
       '          config:',
@@ -231,7 +232,7 @@ function wslWorldGroup(
   shellPath: string,
   fsPath: string,
   includeEditor: boolean,
-  persistent?: { relayPath: string; nodePath: string; sandboxPath: string; bashPath: string; terminalTool: string; mode: 'session' | 'pty' },
+  persistent?: { relayPath: string; nodePath: string; sandboxPath: string; bashPath: string; terminalTool: string; terminalService?: string; mode: 'session' | 'pty' },
   searchPath?: string,
   jobsPath?: string,
   sawJobs = false,
@@ -330,7 +331,7 @@ function wslWorldGroup(
           '        maxOutputChars: 16000',
         ]
       : []),
-    ...(persistent === undefined ? [] : persistentShellRows(persistent.relayPath, persistent.nodePath, persistent.bashPath, persistent.terminalTool, persistent.mode)),
+    ...(persistent === undefined ? [] : persistentShellRows(persistent.relayPath, persistent.nodePath, persistent.bashPath, persistent.terminalTool, persistent.terminalService, persistent.mode)),
     '',
   ].join('\n')
 }
@@ -647,7 +648,7 @@ export function transformPresetForWsl(
   source: string,
   shellPath: string,
   fsPath: string,
-  persistent?: { relayPath: string; nodePath: string; sandboxPath: string; bashPath: string; terminalTool: string; mode: 'session' | 'pty' },
+  persistent?: { relayPath: string; nodePath: string; sandboxPath: string; bashPath: string; terminalTool: string; terminalService?: string; mode: 'session' | 'pty' },
   searchPath?: string,
   jobsPath?: string,
   imagePath?: string,

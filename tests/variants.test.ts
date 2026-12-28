@@ -161,6 +161,7 @@ const NODE = 'C:/Program Files/nodejs/node.exe'
 const SANDBOX = 'D:/plugin/lib/wsl-sandbox.js'
 const BASH = 'D:/plugin/lib/wsl-bash-tool.js'
 const TERMINAL = 'D:/plugin/lib/wsl-terminal-tool.js'
+const TERMINAL_SERVICE = 'D:/plugin/lib/wsl-terminal-service.js'
 
 test('the world mounts a persistent WSL shell when the relay paths are supplied', () => {
   const out = transformPresetForWsl(STANDARD_LIKE, SHELL, FS, { relayPath: RELAY, nodePath: NODE, sandboxPath: SANDBOX, bashPath: BASH, terminalTool: TERMINAL, mode: 'pty' })
@@ -534,7 +535,7 @@ test('an explicit watch setting wins', () => {
 
 test('the session tier mounts the pipe tool and the keyboard door, never the host tool', () => {
   const out = transformPresetForWsl(STANDARD_LIKE, SHELL, FS,
-    { relayPath: RELAY, nodePath: NODE, sandboxPath: SANDBOX, bashPath: BASH, terminalTool: TERMINAL, mode: 'session' }, SEARCH, 'D:/plugin/lib/wsl-jobs.js')
+    { relayPath: RELAY, nodePath: NODE, sandboxPath: SANDBOX, bashPath: BASH, terminalTool: TERMINAL, terminalService: TERMINAL_SERVICE, mode: 'session' }, SEARCH, 'D:/plugin/lib/wsl-jobs.js')
   assert.ok(out.includes(`- id: bash-wsl\n      name: '${BASH}'`), 'our bash tool row is mounted')
   assert.ok(!out.includes('dsh-tool-bash-persistent'), 'the host persistent tool is gone — it is the thing that hangs')
   assert.ok(!out.includes(`'@deepseek-ai/dsh-tool-bash'`), 'the one-shot bash is replaced, not added beside it')
@@ -543,7 +544,8 @@ test('the session tier mounts the pipe tool and the keyboard door, never the hos
   // but with this plugin's tool at the keyboard instead of the host tool whose completion check hangs.
   assert.ok(out.includes('    - id: terminal-door'), 'the door group is mounted beside the pipe shell')
   assert.ok(out.includes('- id: terminal-wsl'), 'the door uses the host PTY backend')
-  assert.ok(out.includes("name: '@deepseek-ai/dsh-terminal'"), 'and the host terminal registry')
+  assert.ok(out.includes(`name: '${TERMINAL_SERVICE}'`), 'and this realm\'s fence-free terminal registry (issue #70)')
+  assert.ok(!out.includes("name: '@deepseek-ai/dsh-terminal'"), 'the host registry is not mounted in the door realm')
   assert.ok(out.includes(`name: '${TERMINAL}'`), 'the door row points at this installation\'s tool')
   assert.ok(out.includes('idleSilenceMs: 1200'), 'the quiet fallback is bounded (source note in variants.ts)')
   assert.ok(out.includes('quietMs: 1200'), 'and the tool names the same number to the model')
