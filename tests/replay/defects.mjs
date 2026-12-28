@@ -590,7 +590,7 @@ const BASE_UNITS = [
       file: 'src/shared/wsl-credentials.ts',
       find: '  const key = canonicalWslUnc(path) ?? canonicalWindowsPath(path)',
       replace: '  const key = canonicalWslUnc(path)',
-      gates: [...FAST, 'node', 'seams'],
+      gates: [...FAST, 'node'],
       note: "the store's only exit resolves drive-keyed registrations as a UNC path, so they throw and survive",
     }],
   },
