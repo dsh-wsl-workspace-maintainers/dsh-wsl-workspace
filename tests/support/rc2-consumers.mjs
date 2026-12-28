@@ -108,7 +108,7 @@ const source = preset.slice(pluginsAt + 1, end).map(line => line.replace(new Reg
 const persistent = {
   relayPath: libPath('wsl-relay.js'), nodePath: process.execPath.replaceAll('\\', '/'),
   sandboxPath: libPath('wsl-sandbox.js'), bashPath: libPath('wsl-bash-tool.js'),
-  terminalTool: libPath('wsl-terminal-tool.js'), mode: 'session',
+  terminalTool: libPath('wsl-terminal-tool.js'), terminalService: libPath('wsl-terminal-service.js'), mode: 'session',
 }
 const generated = transformPresetForWsl(source, libPath('shell.js'), libPath('fs.js'), persistent,
   libPath('wsl-search.js'), libPath('wsl-jobs.js'))

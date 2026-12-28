@@ -167,7 +167,7 @@ try {
   const persistent = {
     relayPath: libPath('wsl-relay.js'), nodePath: process.execPath.replace(/\\/g, '/'),
     sandboxPath: ourSandboxPath, bashPath: libPath('wsl-bash-tool.js'),
-    terminalTool: libPath('wsl-terminal-tool.js'), mode: 'session',
+    terminalTool: libPath('wsl-terminal-tool.js'), terminalService: libPath('wsl-terminal-service.js'), mode: 'session',
   }
   const generated = transformPresetForWsl(sourceComposition, libPath('shell.js'), libPath('fs.js'),
     persistent, libPath('wsl-search.js'), libPath('wsl-jobs.js'))

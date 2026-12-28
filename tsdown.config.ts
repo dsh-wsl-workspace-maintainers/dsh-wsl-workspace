@@ -48,6 +48,9 @@ export default defineConfig([
       'wsl-bash-tool': 'src/host/wsl-bash-tool.ts',
       // And the keyboard door beside it: the model-facing shape over the host's PTY registry.
       'wsl-terminal-tool': 'src/host/wsl-terminal-tool.ts',
+      // The door's isolated terminal registry, whose owner-activity fence would otherwise
+      // make a WSL session's permission mode unswitchable (issue #70).
+      'wsl-terminal-service': 'src/host/wsl-terminal-service.ts',
       // And the world's own image read, mounted beside the `tool-fs` row whose `read_image`
       // registration cannot reach this realm (issue #54).
       'wsl-image-tool': 'src/host/wsl-image-tool.ts',
