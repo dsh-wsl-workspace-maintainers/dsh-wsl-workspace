@@ -39,7 +39,7 @@ import { join as joinWindowsPath, posix } from 'node:path'
 import { joinUnc, mntToWindowsPath, parseWslUnc, uncToLinux, windowsToMntPath } from '../shared/paths.ts'
 import { resolveLinuxSymlinks } from '../shared/links.ts'
 import { getWindowsWorkspace } from '../shared/wsl-credentials.ts'
-import { defaultDistroSync } from '../shared/wsl.ts'
+import { defaultDistroSync, distroRunningCached } from '../shared/wsl.ts'
 
 
 /**
@@ -213,6 +213,13 @@ export interface WslSkillIo {
    * unimplemented, and the walk then never pays for a distribution round trip.
    */
   resolveLinks?(uncPaths: readonly string[]): Promise<(string | undefined)[]>
+  /**
+   * Whether `distro` is currently Running. Optional: an injected face without it polls
+   * unconditionally (unit tests). The production face gates the background detector on it, because
+   * any 9P read wakes a stopped distribution (and WSLg's `msrdc.exe` window then steals focus —
+   * issue #130).
+   */
+  distroRunning?(distro: string): Promise<boolean>
 }
 
 /** The node:fs/promises implementation the provider uses in production. */
@@ -221,6 +228,7 @@ export const nodeSkillIo: WslSkillIo = {
   readFile: async (path, options) => readFile(path, options),
   stat: async path => stat(path),
   resolveLinks: async uncPaths => resolveLinuxSymlinks(uncPaths),
+  distroRunning: async distro => distroRunningCached(distro),
 }
 
 /** One discovered skill directory under a WSL workspace. */
@@ -823,6 +831,17 @@ export class WslSkillsProvider {
     if (detector.busy) return
     detector.busy = true
     try {
+      // Issue #130: a poll touches `\\wsl.localhost\…`, and any 9P access wakes an idle-stopped
+      // distribution, whose WSLg client (`msrdc.exe`) then briefly steals the foreground. Check
+      // the WSL service's running set first (it does not wake anything) and skip the poll while
+      // the distribution is asleep; the cache stays valid and the next lookup after real use
+      // resumes detection. A failed check is treated as asleep: skipping one poll is harmless,
+      // waking the user's machine is not.
+      if (this.io.distroRunning !== undefined) {
+        let running = false
+        try { running = await this.io.distroRunning(distro) } catch { running = false }
+        if (!running) return
+      }
       detector.polls += 1
       const walk = detector.polls % this.walkEveryPolls === 0
       let signature: string
