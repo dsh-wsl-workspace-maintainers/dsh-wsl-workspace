@@ -97,6 +97,8 @@ jobs:
       # distribution and Linux directory a session is in. Needs the pinned host tree (schemastery).
       - name: world-consistency table
         run: npm run test:world
+      - name: host consumer ledger
+        run: node --experimental-strip-types --test tests/consumer-coverage.test.mjs
       # The host-interface contract: the names this plugin asks the host to honour, diffed against what
       # the pinned host actually declares. TypeScript covers the typed half; a service string or a tool
       # name two rows claim is invisible to it, and four of the 20 replayed defects are that shape.

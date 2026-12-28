@@ -23,14 +23,14 @@
  *     package; `未挂载` requires that none does. This is the whole lesson in machine form: **mentioning a
  *     package is not calling it**, and the two states used to be indistinguishable in prose.
  *   · **recall controls** — the two pairs we actually got bitten by must be in the derived set, and the
- *     naive `ctx.<id>` property form must be shown to MISS `dsh-tool-fs`. Without those, "36 pairs" is
+ *     property and injection forms must both find them. Without those, "36 pairs" is
  *     just a number somebody read out of a script, and a script that finds nothing looks identical to a
  *     tree with nothing to find.
  *   · **the ratchet** — rows that are not `已调用` are counted against a pinned ceiling. Covering one
  *     means lowering the number in this file; growing it means a host upgrade brought a consumer nobody
  *     looked at, which is the event this gate exists to make loud.
  *
- * Static: no boot, no host, no WSL, no spawn. It reads files and matches them. Node >= 24.
+ * No host boot or WSL required. From 0.3.0-rc.3, also call consumers with recording service doubles.
  *
  * Run with `node --test --experimental-strip-types tests/consumer-coverage.test.mjs`.
  */
@@ -41,24 +41,18 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { closureRelease, derivedConsumers, harnessMentions, isolatedServices, mentionShapes } from './support/consumer-ledger.mjs'
+import { registerConsumerCalls } from './support/consumer-calls.mjs'
+import { closureRelease, derivedConsumers, harnessMentions, isolatedServices, mentionShapes, sourceMentions } from './support/consumer-ledger.mjs'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const LEDGER = join(repoRoot, 'docs', 'CONSUMER-COVERAGE.md')
 
-/**
- * Uncovered-row ceilings by host release. The stable 0.2.2-rc.5 window has 56 pairs and 43 uncovered;
- * 0.2.3-alpha.2 adds four ACP/SDK/Timeline/PTC-executor pairs, three of which still need extra
- * environments, so its ceiling is 47. Rows may declare `since <version> —` in their evidence cell:
- * they are documented ahead of the pin but do not make the stable closure look stale.
- *
- * The ten pairs covered before the 0.2.2-rc.1 bump remain covered, and that bump's three optional-bundle
- * calls keep the stable ceiling at 43. Lower a ceiling when a row gains a real call; raise it only with
- * a named host upgrade and an explicit exit for every newly uncovered row.
- */
+// Stable has 30 uncovered pairs out of 43. Alpha adds four. In 0.3.0-rc.3
+// the uncalled PTC consumer moves from executor to registry. Five of six
+// new pairs are exercised, so the ceiling stays at 34 (see the ledger).
 const NOT_COVERED_CEILINGS = [
-  { since: '0.2.2-rc.5', value: 43 },
-  { since: '0.2.3-alpha.2', value: 47 },
+  { since: '0.2.2-rc.5', value: 30 },
+  { since: '0.2.3-alpha.2', value: 34 },
 ]
 
 function compareVersions (left, right) {
@@ -105,16 +99,49 @@ test('a future since cannot hide a consumer present in the current closure', () 
 })
 
 const hostRelease = closureRelease() ?? '0.0.0'
-const sinceOf = row => /^since (\S+) — /.exec(row.evidence)?.[1]
-const rowApplicable = (row) => {
-  const since = sinceOf(row)
-  if (since === undefined || compareVersions(hostRelease, since) >= 0) return true
+// Evidence can carry an inclusive lower bound and/or exclusive upper bound.
+// A consumer reappearing after retirement must fail the missing-row check.
+function rowApplicable (row, release = hostRelease) {
+  const [, since, until] = /^(?:since (\S+) )?(?:until (\S+) )?— /.exec(row.evidence) ?? []
+  if (until && compareVersions(release, until) >= 0) return false
+  if (!since || compareVersions(release, since) >= 0) return true
   return derived.some(consumer => keyOf(consumer) === keyOf(row))
 }
-const applicableRows = () => rows.filter(rowApplicable)
+const applicableRows = () => rows.filter(row => rowApplicable(row))
 const notCoveredCeiling = () => NOT_COVERED_CEILINGS
   .filter(entry => compareVersions(hostRelease, entry.since) >= 0)
-  .at(-1)?.value ?? 43
+  .at(-1)?.value ?? NOT_COVERED_CEILINGS[0].value
+
+test('retired rows only cover releases in their window', () => {
+  const row = { pkg: 'absent', evidence: 'since 0.2.3-alpha.2 until 0.3.0-rc.3 — `-`' }
+  assert.equal(rowApplicable(row, '0.2.2-rc.5'), false)
+  assert.equal(rowApplicable(row, '0.2.3-alpha.2'), true)
+  assert.equal(rowApplicable(row, '0.3.0-rc.3'), false)
+  const retired = { ...derived[0], evidence: 'until 0.3.0-rc.3 — `-`' }
+  assert.equal(rowApplicable(retired, '0.3.0-rc.2'), true)
+  assert.equal(rowApplicable(retired, '0.3.0-rc.5'), false)
+})
+
+test('service examples in comments and catalog strings do not count as calls', () => {
+  const examples = [
+    '/** ctx.fs and get("fs") */',
+    `const help = "inject: ['fs']";`,
+    '// super(ctx, "fs")',
+    'ctx.slots.inject("plugins.item", () => register({ id: "fs" }));',
+    'const description = `ctx.fs`;',
+  ].join('\n')
+  assert.deepEqual(sourceMentions(examples, 'fs'), { property: 0, lookup: 0, inject: 0, provider: 0 })
+  const code = [
+    'class Example extends Base { static inject = ["fs"]; constructor(ctx) { super(ctx, "fs") } }',
+    'const service = ctx.get("fs");',
+    'ctx.inject(["fs"], () => {});',
+    'Other.inject = { required: ["fs"] };',
+    'const text = `file: ${this.ctx.fs.path}`;',
+  ].join('\n')
+  assert.deepEqual(sourceMentions(code, 'fs'), { property: 1, lookup: 1, inject: 3, provider: 1 })
+})
+
+if (compareVersions(hostRelease, '0.3.0-rc.3') >= 0) registerConsumerCalls()
 
 /** Parse the ledger's table body: rows whose first cell is a backticked service name. */
 function ledgerRows () {
@@ -170,9 +197,12 @@ test('the recall controls hold: each pair we were bitten by is found by two inde
 })
 
 test('every pair the code asks for has a ledger row, and no row is left behind', () => {
-  const documented = new Set(rows.map(keyOf))
+  const applicable = applicableRows()
+  const documented = new Set(applicable.map(keyOf))
+  const actual = new Set(derived.map(keyOf))
+  assert.equal(documented.size, applicable.length, 'overlapping ledger rows')
   const missing = derived.filter(row => !documented.has(keyOf(row))).map(keyOf)
-  const stale = applicableRows().filter(row => !new Set(derived.map(keyOf)).has(keyOf(row))).map(keyOf)
+  const stale = applicable.filter(row => !actual.has(keyOf(row))).map(keyOf)
   assert.deepEqual(missing, [],
     `${missing.length} host consumer(s) reach across a realm we cut and have no row: ${missing.join(' | ')}. `
     + 'Look at each one before writing it down — that look is the coverage this repository was missing.')
