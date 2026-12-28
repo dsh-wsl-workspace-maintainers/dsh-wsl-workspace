@@ -128,8 +128,8 @@
       }
     },
     "0.7.15": {
-      "takenAt": "2026-12-28 1222",
-      "head": "ab8a1f8",
+      "takenAt": "2026-12-28 1356",
+      "head": "addb783",
       "tableSha": "84bc58174a6c",
       "replay": {
         "caught": 29,
@@ -150,7 +150,7 @@
       },
       "contract": {
         "services": 22,
-        "worlds": 8,
+        "worlds": 10,
         "collisions": 0
       },
       "drills": {
