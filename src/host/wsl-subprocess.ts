@@ -42,7 +42,7 @@ import type {
   SubprocessTerminalHandle,
   SubprocessTerminalSpawnSpec,
 } from '@deepseek-ai/dsh-subprocess'
-import type { Context } from '@deepseek-ai/cordis'
+import { Context } from '@deepseek-ai/cordis'
 
 import { isAbsoluteLinuxPath, parseWslUnc, windowsToMntPath } from '../shared/paths.ts'
 import { defaultDistroSync } from '../shared/wsl.ts'
@@ -321,7 +321,14 @@ export class WslSubprocessRuntime extends SubprocessRuntime {
    * @returns the host runtime, or undefined when this world is the only one.
    */
   private hostRuntime (): SubprocessRuntime | undefined {
-    const candidate = this.context.root.get('subprocess') as (SubprocessRuntime & { wslSubprocess?: true }) | undefined
+    // cordis 4.2 names the root context on the `Context.root` symbol; the 4.0 line this plugin's
+    // older host window still runs exposed it as `ctx.root`. Support both so one build answers
+    // the current host and the releases the compat window keeps.
+    const holder = this.context as unknown as Record<PropertyKey, unknown> & { root?: Context }
+    const rootKey = (Context as unknown as { root?: symbol }).root
+    const root = (rootKey === undefined ? undefined : holder[rootKey] as Context | undefined)
+      ?? holder.root ?? this.context
+    const candidate = root.get('subprocess') as (SubprocessRuntime & { wslSubprocess?: true }) | undefined
     if (candidate === undefined) return undefined
     // A bare context answers with a proxy of this very runtime rather than `this`; the marker is
     // what makes "the world's own runtime" recognisable through that proxy (without it the

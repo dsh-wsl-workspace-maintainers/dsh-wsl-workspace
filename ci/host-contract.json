@@ -1,8 +1,8 @@
 {
   "note": "derived by `node scripts/check-host-contract.mjs --update`; the contract this plugin stands on, as the pinned host carried it. Do not hand-edit.",
-  "host": "dsh@0.2.2-rc.5",
+  "host": "dsh@0.3.0-rc.4",
   "contract": {
-    "host": "dsh@0.2.2-rc.5",
+    "host": "dsh@0.3.0-rc.4",
     "services": [
       "agentPresets",
       "agents",
@@ -46,6 +46,137 @@
       ]
     },
     "worlds": [
+      {
+        "key": "chat/session/wsl-world",
+        "rows": [
+          {
+            "id": "shell-wsl",
+            "name": "D:/MyProject/dsh-wsl-workspace/lib/shell.js",
+            "claims": []
+          },
+          {
+            "id": "fs-wsl",
+            "name": "D:/MyProject/dsh-wsl-workspace/lib/fs.js",
+            "claims": []
+          },
+          {
+            "id": "sandbox-wsl",
+            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-sandbox.js",
+            "claims": []
+          },
+          {
+            "id": "tool-fs",
+            "name": "@deepseek-ai/dsh-tool-fs",
+            "claims": [
+              "apply_patch",
+              "edit",
+              "read",
+              "write"
+            ],
+            "suppressed": [
+              "read_image"
+            ]
+          },
+          {
+            "id": "read-image-wsl",
+            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-image-tool.js",
+            "claims": [
+              "read_image"
+            ]
+          },
+          {
+            "id": "bash-wsl",
+            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-bash-tool.js",
+            "claims": [
+              "bash"
+            ]
+          },
+          {
+            "id": "terminal-door",
+            "name": "cordis:group",
+            "claims": []
+          },
+          {
+            "id": "pty",
+            "name": "@deepseek-ai/dsh-terminal",
+            "claims": []
+          },
+          {
+            "id": "terminal-wsl",
+            "name": "@deepseek-ai/dsh-terminal-bash",
+            "claims": []
+          },
+          {
+            "id": "terminal-door-tool",
+            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-terminal-tool.js",
+            "claims": [
+              "wsl_terminal"
+            ]
+          }
+        ]
+      },
+      {
+        "key": "chat/pty/wsl-world",
+        "rows": [
+          {
+            "id": "shell-wsl",
+            "name": "D:/MyProject/dsh-wsl-workspace/lib/shell.js",
+            "claims": []
+          },
+          {
+            "id": "fs-wsl",
+            "name": "D:/MyProject/dsh-wsl-workspace/lib/fs.js",
+            "claims": []
+          },
+          {
+            "id": "sandbox-wsl",
+            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-sandbox.js",
+            "claims": []
+          },
+          {
+            "id": "tool-fs",
+            "name": "@deepseek-ai/dsh-tool-fs",
+            "claims": [
+              "apply_patch",
+              "edit",
+              "read",
+              "write"
+            ],
+            "suppressed": [
+              "read_image"
+            ]
+          },
+          {
+            "id": "read-image-wsl",
+            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-image-tool.js",
+            "claims": [
+              "read_image"
+            ]
+          },
+          {
+            "id": "persistent-shell",
+            "name": "cordis:group",
+            "claims": []
+          },
+          {
+            "id": "pty",
+            "name": "@deepseek-ai/dsh-terminal",
+            "claims": []
+          },
+          {
+            "id": "terminal-wsl",
+            "name": "@deepseek-ai/dsh-terminal-bash",
+            "claims": []
+          },
+          {
+            "id": "persistent-bash",
+            "name": "@deepseek-ai/dsh-tool-bash-persistent",
+            "claims": [
+              "bash"
+            ]
+          }
+        ]
+      },
       {
         "key": "cordis/session/wsl-world",
         "rows": [
