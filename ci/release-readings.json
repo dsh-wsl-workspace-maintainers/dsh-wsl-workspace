@@ -128,22 +128,24 @@
       }
     },
     "0.7.15": {
-      "takenAt": "2026-12-27 0521",
-      "head": "e0fd4bd",
-      "tableSha": "efd500cad456",
+      "takenAt": "2026-12-28 1222",
+      "head": "ab8a1f8",
+      "tableSha": "84bc58174a6c",
       "replay": {
-        "caught": 20,
-        "total": 20,
-        "strict": 19,
+        "caught": 29,
+        "total": 29,
+        "strict": 27,
+        "invariantStrict": 4,
+        "variantsCaught": 43,
+        "variantsTotal": 43,
+        "catalogUnits": 33,
+        "catalogVariants": 48,
         "misses": [],
-        "extras": [
-          "#95 caught",
-          "#96 caught",
-          "#105 caught",
-          "#129 caught",
-          "#132 caught",
-          "#142 caught",
-          "#150 caught"
+        "probeOnlyUnits": [
+          "D2",
+          "D3",
+          "D4",
+          "#146"
         ]
       },
       "contract": {
@@ -155,7 +157,7 @@
         "caught": 8,
         "total": 8,
         "allCaught": true,
-        "file": "drills-2026-12-23T14-59-19-212Z.json"
+        "file": "drills-2026-12-28T12-16-03-098Z.json"
       }
     }
   }
