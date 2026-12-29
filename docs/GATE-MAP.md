@@ -2,7 +2,7 @@
 
 这份文件回答三个问题：**这道闸守哪类缺陷、跑在哪台机器、红了去看什么**。它是 `docs/CHECK-CATALOG.md` 的阅读版——目录里逐条记录每个装置的实现细节与首次读数，这张表只用来在五分钟内定位。改任何一道闸之前先在这里找它；找不到就说明它在管覆盖之外的事，应该被删掉或说清用途。
 
-缺陷四类来自 issue #101 对 29 条 issue 的归因，`A` 假件比真宿主宽容 / `B` 断言不可能失败 / `C` 这一面根本没有装置 / `D` 只在真机现出形。度量工具是 `npm run test:replay`：把 20 个真实缺陷逐个种回工作树，数有几枚被闸接住。
+缺陷四类来自 issue #101 对 29 条 issue 的归因，`A` 假件比真宿主宽容 / `B` 断言不可能失败 / `C` 这一面根本没有装置 / `D` 只在真机现出形。度量工具是 `npm run test:replay`：把统一缺陷目录里带重放臂的真实缺陷逐个种回工作树，按实时目录条目数与变体数统计命中率。
 
 ## 五分钟版：谁守哪一类
 
@@ -36,7 +36,7 @@
 | `npm run test:wsl`（`*-real` 驱动） | 真实发行版上的 fs/search/skills/relay/bash/ConPTY 现场 | windows `acceptance-nightly.yml#compat-wsl-matrix`，WSL1 与 WSL2 分别 | 每格自己声明断的是"读法起作用"还是"读法声明"；artifact `wsl-gate-logs-*` 里能看出是哪台 |
 | `npm run test:compat` | 指定宿主版本上装→起→探→卸→再探 | windows，每周 3 个版本窗口 | 只有 `PASS compatible` 算绿；八种判词大多数是环境问题，不是接口漂移 |
 | `upstream-drift`（drift.yml，每周三 03:37 UTC，或 dispatch 指定 `version`） | 上游**未声明**的漂移：默认逐一比较 `latest`/`next`/`alpha` 三个 dist-tag（dispatch 给了 `version` 则只探该版本，可填当前 pin 作对照），把越过 pin 且锁步组齐整的第一个 READY 目标改写进锁步 pin 后装上，跑 world/contract/node/consumer-coverage/host-seams/typecheck；定时任务再加一条 Windows+WSL2 L2 行为臂。issue 按首个 READY 目标去重更新，三 tag 读数表附在正文 | 门禁与探测在 ubuntu（ephemeral、无 pinned 缓存，故意的）；行为臂在 windows + WSL2，仅定时触发且有 READY 目标时运行 | issue 正文带每道门禁的红名与 #56/#87/#60 的历史形态；探测脚本本身的状态机与"只动锁步组"的边界写在 `scripts/probe-upstream.mjs` 头注 |
-| `npm run test:replay` | 尺子：对统一缺陷目录（`tests/replay/defects.mjs` 的 `CATALOG`）中**所有带 `replay` 臂的缺陷条目与变体**做离线门禁重放；没有 replay 臂的条目（probe-only）在报告里显式列出，由探针 drill 观测 | **不进 PR 门禁**（它改写工作树）；nightly `acceptance-nightly.yml#replay-heartbeat` 非阻塞心跳跑一次，发布前由 `release:readings` 跑一次 | 只信"植入后必须有闸红"；`--dry` 抓过时植点（支持 `--only` 与 `--only=id1,id2`），`DSH_REPLAY_SKIP_GATES` 回答"这道闸承不承重"。分母取实际目录计数（条目数与变体数同时报），不再有固定 20 分母或 extra 副榜；部分 `--only` 运行不会覆盖全量 `last-run.json`。`strict` 排除名字带 `#issue` 的检查，`[invariant]` 只数带标记的跨形态契约断言 |
+| `npm run test:replay` | 尺子：对统一缺陷目录（`tests/replay/defects.mjs` 的 `CATALOG`）中**所有带 `replay` 臂的缺陷条目与变体**做离线门禁重放；没有 replay 臂的条目（probe-only）在报告里显式列出，由探针 drill 观测 | **不进 PR 门禁**（它改写工作树）；nightly `acceptance-nightly.yml#replay-heartbeat` 非阻塞心跳跑一次，发布前由 `release:readings` 跑一次 | 只信"植入后必须有闸红"；`--dry` 抓过时植点（支持 `--only` 与 `--only=id1,id2`），`DSH_REPLAY_SKIP_GATES` 回答"这道闸承不承重"。分母取实际目录计数（条目数与变体数同时报），不再有固定 20 分母或 extra 副榜；部分 `--only` 运行不会覆盖全量 `last-run.json`。`strict` 排除名字带 `#issue` 的检查，`[invariant]` 只数带标记的跨形态契约断言。门禁与 `lib/` 构建都在进程树超时包装下运行（Windows `taskkill /T /F`）：**没有断言失败输出的纯超时不计 `caught` 而判 `INVALID`**（默认单闸 180s、`node`/`win32` 300s，可用 `DSH_GATE_TIMEOUT_MS` 覆盖；构建步骤默认 300s，可用 `DSH_BUILD_TIMEOUT_MS` 覆盖），超时后仍在 `finally` 还原工作树 |
 | `npm run test:shapes` | 每个形状走最短一轮：登记→打开→列出→放下 | 本地/维护者；真机臂要 `DSH_SMOKE_REAL=1` | 控制格（默认发行版的 `/` 必须列得出）没过的话，整片"拒绝"读数不算数 |
 | 卫生层：`verify` / `verify:lib-sync` / `verify:artifact` / `verify:plane` / `test:matrix` / `lint:portability` / `typecheck:gate` | 产物同一性、构建可重现、提交产物与源码一致、平面日志、发布矩阵形状、可移植拼写、类型债不增长 | ubuntu `lint-build` / `runtime-tests` / 发布前 | 这些是已回本的地板，重放命中率不是它们的评价标准；要动它们请单独提审 |
 

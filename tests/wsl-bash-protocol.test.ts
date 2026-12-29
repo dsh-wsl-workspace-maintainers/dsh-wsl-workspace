@@ -13,7 +13,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { BOOTSTRAP_COMMAND, RECORD_TAG, SESSION_ARGV, SNAPSHOT_HELPER, STATE_TAG, dropProtocolEcho, encodeFrame, newNonce, readFrame, restoreChunks, restoreScript, stripRecords } from '../src/host/wsl-bash-protocol.ts'
+import { BOOTSTRAP_COMMAND, RECORD_TAG, SESSION_ARGV, SNAPSHOT_HELPER, STATE_TAG, dropProtocolEcho, encodeFrame, newNonce, readFrame, restoreChunks, restoreScript, stdinPathFor, stripRecords } from '../src/host/wsl-bash-protocol.ts'
 import { STDIN_CAP_BYTES, stdinRefusal } from '../src/shared/wsl-stdin.ts'
 
 const NUL = String.fromCharCode(0)
@@ -122,28 +122,39 @@ test('an echo delivered to a later call than the frame that wrote it is still re
     'the filter keys on both record tags, which every frame line carries')
 })
 
-test('a call with stdin carries it inside the frame and redirects the command at a file', () => {
+test('a call with stdin stages at a deterministic nonce-derived private path and cleans up after status', () => {
   const frame = encodeFrame('read x; echo GOT=$x', undefined, 'hello\n')
   assert.equal(frame.line.includes('hello'), false, 'the text never travels literally on the line')
   assert.equal(frame.stdinPayload, Buffer.from('hello\n').toString('base64'))
   assert.ok(frame.line.includes(frame.stdinPayload), 'it travels as its own base64 payload, like the command')
-  assert.match(frame.line, /mktemp/, 'decoded into a temporary file')
-  assert.match(frame.line, /< "\$__dsh_in"/, 'which becomes the command\'s stdin')
+  assert.equal(frame.stdinPath, stdinPathFor(frame.nonce), 'staged path is derivable from the nonce for kill-time cleanup')
+  assert.ok(frame.line.includes(`umask 077`), 'private file mode (0600) set inside a subshell without changing session umask')
+  assert.ok(frame.line.includes(`< '${frame.stdinPath}'`), 'redirects the command at the deterministic staged path')
   const status = frame.line.indexOf('__dsh_status=$?')
-  const cleanup = frame.line.indexOf('rm -f -- "$__dsh_in"')
+  const cleanup = frame.line.indexOf(`rm -f -- '${frame.stdinPath}'`)
   assert.ok(status > 0 && cleanup > status, 'the exit status is read before the file is removed')
-  // The plain path is byte-identical to what it was: no stdin means no file, no redirect, no cleanup.
+  // The plain path has no staged file, no redirect to a file, and no cleanup line.
   const plain = encodeFrame('echo hi')
   assert.equal(plain.stdinPayload, undefined)
+  assert.equal(plain.stdinPath, undefined)
   assert.match(plain.line, /<\/dev\/null[; ]/)
-  assert.equal(plain.line.includes('mktemp'), false)
+  assert.equal(plain.line.includes('/tmp/dsh-stdin-'), false)
 })
 
-test('the echo filter also drops a line carrying the stdin payload', () => {
-  const stdinPayload = Buffer.from('a secret\n').toString('base64')
-  const echoed = `output\nbash-5.1$ printf %s '${stdinPayload}' | base64 -d > "$__dsh_in"\nmore output\n`
-  const kept = dropProtocolEcho(echoed, 'COMMAND_PAYLOAD', stdinPayload)
-  assert.ok(!kept.includes(stdinPayload), 'the model must not read back what it fed the program')
+test('[invariant] stdin frames always carry one line and a unique staged path per frame', () => {
+  const a = encodeFrame('cat', undefined, 'same input\n')
+  const b = encodeFrame('cat', undefined, 'same input\n')
+  assert.notEqual(a.stdinPath, b.stdinPath, 'two frames never share a staged path, even for identical input')
+  for (const frame of [a, b, encodeFrame('plain', undefined, 'multi\nline\ninput')]) {
+    assert.ok(!frame.line.slice(0, -1).includes('\n'), 'interior newlines would split the frame into two shell commands')
+  }
+})
+
+test('the echo filter also drops a real frame line carrying the stdin payload', () => {
+  const frame = encodeFrame('cat', undefined, 'a secret\n')
+  const echoed = `output\nbash-5.1$ ${frame.line}more output\n`
+  const kept = dropProtocolEcho(echoed, frame.payload, frame.stdinPayload)
+  assert.ok(!kept.includes(frame.stdinPayload!), 'the model must not read back what it fed the program')
   assert.ok(kept.includes('output') && kept.includes('more output'), 'the program\'s own streams survive')
 })
 

@@ -128,18 +128,18 @@
       }
     },
     "0.7.15": {
-      "takenAt": "2026-12-29 0457",
-      "head": "c510e5d",
-      "tableSha": "5ca7f0da3434",
+      "takenAt": "2026-12-29 0554",
+      "head": "78af098",
+      "tableSha": "e9ae2b93bc51",
       "replay": {
-        "caught": 33,
-        "total": 33,
-        "strict": 31,
+        "caught": 34,
+        "total": 34,
+        "strict": 32,
         "invariantStrict": 4,
-        "variantsCaught": 48,
-        "variantsTotal": 48,
-        "catalogUnits": 37,
-        "catalogVariants": 53,
+        "variantsCaught": 51,
+        "variantsTotal": 51,
+        "catalogUnits": 38,
+        "catalogVariants": 56,
         "misses": [],
         "probeOnlyUnits": [
           "D2",
@@ -157,7 +157,7 @@
         "caught": 8,
         "total": 8,
         "allCaught": true,
-        "file": "drills-2026-12-29T04-51-08-673Z.json"
+        "file": "drills-2026-12-29T05-46-48-777Z.json"
       }
     }
   }

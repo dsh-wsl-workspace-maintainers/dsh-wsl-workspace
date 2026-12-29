@@ -46,11 +46,25 @@ export interface CommandFrame {
   payload: string
   /** The encoded stdin text, when the call brought one, for the same echo-matching purpose. */
   stdinPayload?: string
+  /** Where that stdin was staged in `/tmp`, so the session that kills the shell can remove it. */
+  stdinPath?: string
 }
 
 /** Base64 with no line wrapping, so the frame stays one line however long the command is. */
 function encodePayload(command: string): string {
   return Buffer.from(command, 'utf8').toString('base64')
+}
+
+/**
+ * The file a frame's stdin is staged in, derived from its nonce (a `randomUUID()`).
+ *
+ * Deterministic on purpose: a frame cancelled or killed mid-command never runs its own `rm -f`,
+ * so the session that tears the shell down must be able to name what the frame left behind.
+ * @param nonce - the frame's unique nonce.
+ * @returns an absolute path under the distribution's `/tmp`.
+ */
+export function stdinPathFor(nonce: string): string {
+  return `/tmp/dsh-stdin-${nonce}`
 }
 
 /** The shell-state report every frame ends with: cwd, exported environment, options, aliases. */
@@ -180,20 +194,20 @@ export function encodeFrame(command: string, functionCount?: number, stdin?: str
   // `</dev/null` on the eval: a command that reads stdin must never consume protocol bytes.
   // The state record that follows the completion record is what makes a restart transparent: it
   // carries the working directory and the exported environment of the shell that just ran.
+  // A cancelled frame never runs its trailing `rm -f`, so `mktemp`'s anonymous name could never be
+  // cleaned up by the session after a kill. A nonce-derived name is known to both shell and session;
+  // `umask 077` in a subshell keeps the file private (0600) without touching the session's umask.
+  const path = stdinPathFor(nonce)
   const input = stdinPayload === undefined
     ? { setup: '', redirect: '</dev/null' }
     : {
-        // `mktemp` with a fallback, because the failure mode of a missing name is a redirect to `""`
-        // and a message nobody can act on. The file is removed after the status is read, so its
-        // existence never outlives the call.
-        setup: `__dsh_in=$(mktemp 2>/dev/null || printf %s "/tmp/dsh-stdin-$$"); `
-          + `printf %s '${stdinPayload}' | base64 -d > "$__dsh_in"; `,
-        redirect: `< "$__dsh_in"`,
+        setup: `(umask 077; printf %s '${stdinPayload}' | base64 -d > '${path}'); `,
+        redirect: `< '${path}'`,
       }
   const line = input.setup
     + `eval "$(printf %s '${payload}' | base64 -d)" ${input.redirect}; `
     + `__dsh_status=$?; `
-    + (stdinPayload === undefined ? '' : 'rm -f -- "$__dsh_in"; ')
+    + (stdinPayload === undefined ? '' : `rm -f -- '${path}'; `)
     + `printf '\\0${RECORD_TAG}\\0%s\\0%s\\0' '${nonce}' "$__dsh_status"; `
     // One NUL byte on stderr, written after the command and after the completion record: stdout carries
     // the record while stderr carries half the answer, on two pipes with no order between them, so a
@@ -210,7 +224,14 @@ export function encodeFrame(command: string, functionCount?: number, stdin?: str
     // newline), so the head — where the payload and the record tags are — never reaches stderr.
     // Putting a tag at the very end means every possible tail carries something recognisable.
     + `"$( ${stateReport(functionCount)} )" # ${RECORD_TAG}\n`
-  return stdinPayload === undefined ? { nonce, line, payload } : { nonce, line, payload, stdinPayload }
+  // One command per write on the shell's stdin: base64 introduces no newline, so this fires only if
+  // a future edit breaks the assembly — cheaper to fail here than to desynchronise the reader.
+  if (line.slice(0, -1).includes('\n')) {
+    throw new Error('wsl-bash-frame: the encoded frame contains an interior newline')
+  }
+  return stdinPayload === undefined
+    ? { nonce, line, payload }
+    : { nonce, line, payload, stdinPayload, stdinPath: path }
 }
 
 /**
