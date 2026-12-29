@@ -19,7 +19,8 @@ const require = createRequire(import.meta.url)
 // default is the session tier the plugin now mounts by default. The switch is set before the plugin
 // is loaded because the mount decision reads it at boot, not at assertion time.
 const SESSION_TIER = !process.argv.includes('--pty')
-if (!SESSION_TIER) process.env.DSH_WSL_PTY_SHELL = '1'
+if (SESSION_TIER) delete process.env.DSH_WSL_PTY_SHELL
+else process.env.DSH_WSL_PTY_SHELL = '1'
 const home = mkdtempSync(join(tmpdir(), 'dsh-wsl-home-'))
 process.env.DSH_HOME = home
 

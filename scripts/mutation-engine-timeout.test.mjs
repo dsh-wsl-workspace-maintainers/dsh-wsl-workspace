@@ -9,7 +9,18 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { gateTimeoutMs, observedFailure, runTimedCommand } from './mutation-engine.mjs'
+import { gateTimeoutMs, observedFailure, runTimedCommand, failureEvidence } from './mutation-engine.mjs'
+
+test('replay needs a failed check about the measured behavior', () => {
+  const check = (output, props) => failureEvidence('unit', { status: 1, output, ...props }, /workdir/)
+  const failed = 'not ok 2 - workdir round trip'
+  for (const output of ['process crashed', 'ok 1 - workdir\nnot ok 2 - unrelated',
+    'SyntaxError: bad import\n' + failed, 'ERR_MODULE_NOT_FOUND\n' + failed]) assert.deepEqual(check(output), [])
+  assert.deepEqual(check(failed, { status: 7 }), [])
+  assert.deepEqual(check(failed, { timedOut: true }), [])
+  assert.deepEqual(check(failed), ['workdir round trip'])
+  assert.deepEqual(check('✖ workdir round trip (2.1ms)'), ['workdir round trip'])
+})
 
 function alive(pid) {
   try {

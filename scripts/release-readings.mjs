@@ -57,6 +57,7 @@ function contractReading() {
     cwd: repoRoot, encoding: 'utf8',
   })
   const output = `${run.stdout ?? ''}${run.stderr ?? ''}`
+  if (run.status !== 0) throw new Error('host-contract failed:\n' + output.slice(-1500))
   const match = /(\d+) service names, (\d+) worlds, (\d+) collision\(s\)/.exec(output)
   if (match === null) {
     throw new Error(`release-readings: the contract gate produced no reading (exit ${run.status}):\n${output.slice(-400)}`)

@@ -10,8 +10,8 @@
 // defects is the only reading that says whether the next one of these would be caught.
 //
 // What a row means. Each catalog unit with a `replay` arm plants each of its replay variants (the
-// smallest edit that puts its defect's class back into the tree), runs the gates in cost order, and
-// reverts. A unit is `caught` only when **every** replay variant reddens a gate. Units observed only by
+// smallest edit that puts its defect's class back into the tree), runs the closest gates first, and
+// reverts. A unit is `caught` only when **every** variant has related failure evidence. Units observed only by
 // an independent probe live in the same `CATALOG` and are counted in `catalogStats`, not hidden under a
 // frozen 20 denominator. `source` reads the failing check's own name (`issue-named`, `invariant`,
 // `generic`), and `invariantStrict` counts units whose replay variants all hit `[invariant]` checks.
@@ -23,7 +23,7 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 import {
-  LIB_READING, assertCleanTree, baselineRed, buildLib, firstRed, plant, repoRoot, revert, runGate, runnableIds,
+  LIB_READING, assertCleanTree, baselineRed, buildLib, failureEvidence, plant, repoRoot, revert, runGate, runnableIds,
 } from '../../scripts/mutation-engine.mjs'
 import { CATALOG, catalogStats, gatesFor, replayVariants, unitLabel } from './defects.mjs'
 
@@ -63,7 +63,7 @@ function checkPlants(units) {
         ? (spec.patch(source) === source ? 0 : 1)
         : source.split(spec.find).length - 1
       const label = hits === 1 ? 'ok  ' : hits === 0 ? 'STALE' : 'AMBIG'
-      if (hits !== 1) bad += 1
+      if (hits !== 1 || !topics[unit.id]) bad += 1
       console.log(`${label} ${unit.id.padEnd(28)} ${spec.file} (${hits})`)
     }
   }
@@ -86,59 +86,84 @@ function checkPlants(units) {
  * @returns `'issue-named' | 'invariant' | 'generic'`.
  */
 function catchSource(issue, names) {
-  if (issue !== null && issue !== undefined && names.some(name => name.includes(`#${issue}`))) return 'issue-named'
+  if (issue != null && names.some(name => new RegExp('#' + issue + '(?!\\d)').test(name))) return 'issue-named'
   return names.some(name => name.includes('[invariant]')) ? 'invariant' : 'generic'
 }
 
-/**
- * The checks that reddened, as the runner said them. Collects enough names to see an invariant behind
- * two targeted regressions; callers take `slice(0, 2)` when only a short label is wanted.
- * @param output - the red gate's own stdout+stderr.
- * @returns up to 20 failing check names, or the closing lines when nothing matched.
- */
-function summarise(output) {
-  const names = []
-  for (const match of output.matchAll(/^\s*(?:✖|not ok \d+ -)\s+(.+?)(?:\s*\(\d+[^)]*\))?\s*$/gm)) {
-    const name = match[1].trim()
-    // The runner repeats a header before its summary; it is not the name of a check.
-    if (name === '' || name === 'failing tests:') continue
-    if (!names.includes(name)) names.push(name)
-    if (names.length === 20) break
-  }
-  if (names.length === 0) {
-    for (const match of output.matchAll(/(?:AssertionError|Error): ([^\n]{10,160})/g)) {
-      names.push(match[1].trim())
-      break
-    }
-  }
-  if (names.length > 0) return names
-  return [output.trim().split('\n').filter(line => line.trim() !== '').slice(-2).join(' | ').slice(0, 200)]
+// Behavior expected to fail, independent of ticket numbers, source spelling and runner order.
+// A new failure outside this surface requires review, never an automatic catch.
+const topics = {
+  'presets-namespace': /preset|dialog|roster/i,
+  'persona-target-fields': /persona|suffix|prefix/i,
+  'execfile-result-shape': /distro|listing|promisify/i,
+  'js-yaml-unpinned': /dependencies|js-yaml/i,
+  'jobs-pull-sources': /job_output|pull-source/i,
+  'undeclared-bare-import': /specifier|manifest/i,
+  'jobs-producer-without-tools': /producer|job tools/i,
+  'frontmatter-block-scalar': /frontmatter|block scalar/i,
+  'persona-placeholder': /prompt variable|reference occurrence/i,
+  'skill-scan-root': /project root|ancestor|enclosing project/i,
+  'skill-cache-serve': /cache|invalidat/i,
+  'reference-translation': /reference|translation|drvfs/i,
+  'roster-failure-anonymous': /broken variant|roster|own reason/i,
+  'image-row-unmounted': /image read|read.image/i,
+  'run-code-guard-shape': /run_code|9P|Wsl9pRoot/i,
+  'drive-cwd-refused': /workdir|drive|cwd|mnt form/i,
+  'empty-error-strip': /error row|blank message|empty error/i,
+  'wsl-exe-path-fallback': /PATH executable|absolute.*executable|UTF-?16|odd-length|NUL/i,
+  'fallback-interpreter-demotes': /interpreter|persistent shell/i,
+  'shell-seam-and-tier': /execute|PTY group|persistent tool|bash-wsl|session tool/i,
+  'stale-bundle-ships': /lib\//,
+  'rail-letter-blank': /rail|sidebar/i,
+  'duplicate-tool-name': /tool.name|persistent WSL shell|description override|registers|collision/i,
+  'drive-workspace-no-exit': /registered key|drive key|workspace removal/i,
+  'nested-delegation-group': /delegation|nested group/i,
+  'source-session-world': /workspace|cwd|reference|distribution/i,
+  'watch-poll-disabled': /watch|file change feed/i,
+  'webserver-absence-crash': /webServer/i,
+  'subagent-gate-release-boundary': /subagentgate|subagent gate/i,
+  'share-linux-name-readdressed': /spellable|unspellable|joinUnc/i,
+  'attachment-host-path-identity': /attachment|processPathFromHostPath/i,
+  'skills-linked-project-skipped': /linked-in|symlink/i,
+  'skills-budget-silent-truncation': /budget|truncat/i,
+  'stdin-staging-cancellation-leak': /stdin|staged path/i,
 }
 
-/**
- * Run every consulted gate and report all of the reds, not the first one.
- *
- * First-red ordering is what makes a late gate look useless: a plant caught by `unit` in five seconds
- * never reaches the plane that might also have caught it. This mode is how the real-machine layer
- * (`seams` / `session` / `wsl`) is asked whether anything depends on it.
- */
-function worstGate(ids, needsBuild) {
-  const reds = []
-  let built = null
-  for (const id of runnableIds(ids)) {
-    if (needsBuild && LIB_READING.has(id) && built === null) {
-      built = buildLib()
-      if (!built.ok) return { gate: ['build'], output: built.detail }
+// Prioritize the closest execution boundary. All other gates remain eligible on a miss.
+function orderedGates(unit, file) {
+  const ids = gatesFor(unit)
+  const preferred = file === 'package.json' ? 'install'
+    : file.endsWith('.tsx') ? 'client'
+    : /\/(wsl-skills|relay-node)\.ts$/.test(file) && unit.id !== 'drive-cwd-refused' ? 'win32'
+    : /^(src\/(index|fs|shell)|src\/host\/(wsl-jobs|wsl-bash-session))\.ts$/.test(file) ? 'node'
+    : undefined
+  return ids.includes(preferred) ? [preferred, ...ids.filter(id => id !== preferred)] : ids
+}
+
+function measure(unit, spec) {
+  const gates = [], names = []
+  let built = false
+  for (const id of runnableIds(opts.onlyGates ?? orderedGates(unit, spec.file))) {
+    if (!built && LIB_READING.has(id)) {
+      const build = buildLib()
+      if (!build.ok) return { verdict: 'INVALID', detail: 'lib build failed: ' + build.detail.slice(-400) }
+      built = true
     }
     const result = checkGate(id)
-    if (!result.ok) reds.push({ id, ...result })
+    if (result.ok) continue
+    const evidence = failureEvidence(id, result, topics[unit.id])
+    if (!evidence.length) {
+      const why = result.timedOut ? 'timeout' : 'no matching failure evidence, exit ' + result.status
+      return { verdict: 'INVALID', detail: id + ': ' + why + ' (' + spec.variantId + ')' }
+    }
+    gates.push(id)
+    names.push(...evidence)
+    if (!opts.allReds) break
   }
-  if (reds.length === 0) return { gate: null, output: '' }
+  if (!gates.length) return { verdict: 'MISS', detail: spec.note + ' — no gate reddened' }
   return {
-    gate: reds.map(entry => entry.id),
-    output: reds.map(entry => entry.output).join('\n'),
-    timedOut: reds.some(entry => entry.timedOut && !entry.timedOutAfterFailure),
-    timedOutAfterFailure: false,
+    verdict: 'caught', gates, detail: gates.join('+') + ': ' + spec.note,
+    source: catchSource(unit.issue, names), caughtAs: names.slice(0, 2).join(' / ').slice(0, 200),
   }
 }
 
@@ -207,44 +232,7 @@ for (const unit of units) {
       continue
     }
     try {
-      // `--only-gates` **replaces** the consulted set rather than intersecting it: the units list the
-      // gates their class normally reaches, so intersecting with `seams` would consult nothing and
-      // report "0 of 20" as if that were a reading about the plane. (It did, on the first run.)
-      const consulted = opts.onlyGates === undefined ? gatesFor(unit) : opts.onlyGates
-      // A bundle-reading plane cannot see an `src/` plant unless the bundle is rebuilt for it. The
-      // per-plant `build` flag is tuned to the everyday gates, so consulting `session`/`seams`/`wsl`
-      // has to force the rebuild itself — the first plane run silently measured a stale `lib/`.
-      const needsBuild = plantSpec.build === true || consulted.some(id => LIB_READING.has(id))
-      const { gate, output, timedOut, timedOutAfterFailure } = opts.allReds
-        ? worstGate(consulted, needsBuild)
-        : firstRed(consulted, needsBuild, checkGate)
-      if (gate === null) {
-        results.push({ verdict: 'MISS', detail: `${plantSpec.note} — no gate reddened` })
-        continue
-      }
-      // A failed `lib/` build before the gates ran is NOT a catch: when `clean-lib` deletions are blocked
-      // (e.g. by a sandbox shim) or the bundler crashes, gate='build' used to count as "caught" and reported
-      // 20/20 without ever running `test:node`. Only the gates' own reds count. (#89's undeclared bare
-      // import is caught upstream by `install`, so no unit relies on a build failure to be caught.)
-      if (gate === 'build' || (Array.isArray(gate) && gate.includes('build'))) {
-        results.push({ verdict: 'INVALID', detail: `lib build failed before any gate ran (not a catch): ${output.slice(-400)}` })
-        continue
-      }
-      // A process-tree timeout without any observed assertion failure is a hung instrument, not a
-      // catch: never credit a hang to the test suite. `revert` still runs in `finally` below.
-      if (timedOut && !timedOutAfterFailure) {
-        results.push({ verdict: 'INVALID', detail: `gate ${String(gate)} timed out without an assertion failure (not a catch): ${plantSpec.note}` })
-        continue
-      }
-      const names = summarise(output)
-      const gates = Array.isArray(gate) ? gate : [gate]
-      results.push({
-        verdict: 'caught',
-        detail: `${gates.join('+')}${timedOut ? ' (timeout after assertion failure)' : ''}: ${plantSpec.note}`,
-        gates,
-        source: gates.includes('build') ? 'build' : catchSource(unit.issue, names),
-        caughtAs: names.slice(0, 2).join(' / ').slice(0, 200),
-      })
+      results.push({ variantId: plantSpec.variantId, ...measure(unit, plantSpec) })
     } catch (error) {
       results.push({ verdict: 'ERROR', detail: String(error?.message ?? error) })
     } finally {

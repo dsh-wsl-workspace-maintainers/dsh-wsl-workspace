@@ -3,6 +3,8 @@ import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { WslShellExecutor } from '../src/shell.ts'
 
+type Spawn = { cwd: string; argv: readonly string[] }
+
 const config = {
   distro: 'Ubuntu',
   wslPath: 'wsl.exe',
@@ -14,21 +16,6 @@ const config = {
   graceMs: 1_000,
 }
 
-function commandFor(workdir: string, loginShell: boolean): string {
-  const executor = new WslShellExecutor(new Context(), { ...config, loginShell })
-  const spec = executor.resolve({ command: 'pwd', workdir })
-  const plan = (executor as unknown as { plan(value: typeof spec): { argv: readonly string[] } }).plan(spec)
-  return plan.argv.at(-1) ?? ''
-}
-
-test('login shell preserves a workdir containing a single quote', () => {
-  assert.equal(commandFor("/tmp/a'b", true), "cd '/tmp/a'\\''b' && pwd")
-})
-
-test('non-login shell leaves the command unchanged', () => {
-  assert.equal(commandFor("/tmp/a'b", false), 'pwd')
-})
-
 /**
  * A fake subprocess handle whose collected readers hand back a scripted reply.
  *
@@ -36,23 +23,43 @@ test('non-login shell leaves the command unchanged', () => {
  * `WslShellExecutor` to build a real `ShellProcess`, so what is asserted is the product's own output
  * object rather than a stand-in for it.
  */
-function fakeSubprocess(reply: { stdout: string; stderr: string }) {
+function fakeSubprocess(reply: { stdout: string; stderr: string }, observe?: (spec: Spawn) => void) {
   const reader = (text: string) => ({ readFrom: () => ({ text, nextOffset: text.length, lossy: false }) })
   return {
-    spawn: () => ({
-      done: Promise.resolve({ exitCode: 0, signal: null }),
-      terminate: () => true,
-      collected: { stdout: reader(reply.stdout), stderr: reader(reply.stderr) },
-    }),
+    spawn: (spec: Spawn) => {
+      observe?.(spec)
+      return {
+        done: Promise.resolve({ exitCode: 0, signal: null }),
+        terminate: () => true,
+        collected: { stdout: reader(reply.stdout), stderr: reader(reply.stderr) },
+      }
+    },
   }
 }
 
-function startedProcess(reply: { stdout: string; stderr: string }) {
+function startedProcess(reply: { stdout: string; stderr: string }, workdir = '/tmp', loginShell = true, observe?: (spec: Spawn) => void) {
   const ctx = new Context()
-  // The executor declares `static inject = ['subprocess']` and reaches `this.ctx.subprocess.spawn`.
-  ;(ctx as unknown as { subprocess: unknown }).subprocess = fakeSubprocess(reply)
-  const executor = new WslShellExecutor(ctx, config)
-  return executor.start(executor.resolve({ command: 'echo hi' }))
+  ;(ctx as unknown as { subprocess: unknown }).subprocess = fakeSubprocess(reply, observe)
+  const executor = new WslShellExecutor(ctx, { ...config, loginShell })
+  return executor.start(executor.resolve({ command: 'pwd', workdir }))
+}
+
+// Inspect the public spawn request. Host cwd and Linux --cd have different grammars.
+for (const login of [true, false]) {
+  test('shell workdir reaches the host and Linux with loginShell=' + login, () => {
+    for (const [workdir, linux, quoted] of [
+      ["/tmp/a'b", "/tmp/a'b", "'/tmp/a'\\''b'"],
+      ['R:\\Release Notes\\子目录', '/mnt/r/Release Notes/子目录', "'/mnt/r/Release Notes/子目录'"],
+    ]) {
+      let request: Spawn | undefined
+      startedProcess({ stdout: '', stderr: '' }, workdir, login, spec => { request = spec })
+      assert.ok(request)
+      assert.equal(request.cwd, workdir.startsWith('/') ? process.cwd() : workdir)
+      const cd = request.argv.indexOf('--cd')
+      assert.ok(cd >= 0)
+      assert.deepEqual(request.argv.slice(cd), ['--cd', linux, '-e', 'bash', login ? '-lc' : '-c', login ? 'cd ' + quoted + ' && pwd' : 'pwd'])
+    }
+  })
 }
 
 test('a background process carries the observed readers the host contract requires', () => {

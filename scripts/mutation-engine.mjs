@@ -308,26 +308,20 @@ export function buildLib() {
   return { ok: true, detail: '' }
 }
 
-/**
- * Run the gates in order and stop at the first red.
- *
- * The build happens **lazily, only when a bundle-reading gate is reached and the plant asked for it**:
- * building up front would make the verdict depend on the build pipeline for defects an earlier gate
- * already catches — measured the hard way, twice.
- * @param ids - gate ids, in run order.
- * @param needsBuild - whether the plant lives in a module the bundle is built from.
- * @returns `{ gate: null }` when everything stayed green, else `{ gate, output, timedOut?, timedOutAfterFailure? }`
- *   for the first red — with `gate: 'build'` when the mutated tree cannot be bundled at all.
- */
-export function firstRed(ids, needsBuild, check = runGate) {
-  let built = null
-  for (const id of runnableIds(ids)) {
-    if (needsBuild && LIB_READING.has(id) && built === null) {
-      built = buildLib()
-      if (!built.ok) return { gate: 'build', output: built.detail, timedOut: built.timedOut === true }
-    }
-    const result = check(id)
-    if (!result.ok) return { gate: id, output: result.output, timedOut: result.timedOut, timedOutAfterFailure: result.timedOutAfterFailure }
+// Only actual failure reports are eligible. Never search the whole log for a topic:
+// passing tests and npm's command echo also mention the interface under test.
+export function failureEvidence(id, { status, output, timedOut, error }, topic) {
+  if (status !== 1 || timedOut || error || !topic) return []
+  if (/\b(?:ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|ERR_MODULE_LINK_FAILURE|SyntaxError|ERR_UNKNOWN_FILE_EXTENSION|ERR_TEST_FAILURE_ENVIRONMENT)\b/.test(output)) return []
+  const names = []
+  for (const line of output.split(/\r?\n/)) {
+    const name = line.match(/^\s*(?:✖|not ok \d+ -)\s+(.+?)(?:\s+\(\d+[^)]*ms\))?\s*$/)?.[1]
+      ?? line.match(/^\s*(?:AssertionError(?: \[ERR_ASSERTION\])?|Error: preset materialization): (.+)/)?.[1]
+    if (name && topic.test(name) && !names.includes(name)) names.push(name)
   }
-  return { gate: null, output: '' }
+  if (id === 'contract' && /^host-contract: \d+ unregistered tool-name collision/m.test(output)) {
+    return output.split(/\r?\n/).filter(line => / registers ".+" from rows /.test(line) || /replay unit/.test(line))
+  }
+  if (id === 'libsync' && /^verify-lib-sync: RED/m.test(output)) return ['committed lib/ differs from HEAD']
+  return names
 }
