@@ -84,7 +84,8 @@ export function applyWorktreeGuard (ctx: GuardContext): void {
     // Check at dispatch, including after hot reload. A local subprocess row
     // alone cannot authorize the host's worktree tools.
     const mounted = ctx.get('worktrees') as { wslWorktrees?: boolean } | undefined
-    if (mounted?.wslWorktrees === true) return undefined
+    const router = ctx.get('wslWorktreeRouting') as { active(): boolean } | undefined
+    if (mounted && (mounted.wslWorktrees === true || router?.active())) return undefined
     return denyWorktreeOn9p(exec, policy?.resolve({
       ...exec.agent?.session === undefined ? {} : { session: exec.agent.session },
     }))

@@ -201,6 +201,27 @@ jobs:
         run: node acceptance/run-l2.mjs
       - name: L3 real host integration probes (npm-installed pinned host)
         run: ./acceptance/run-l3.ps1 -Root "$PWD"
+      # Only the disposable runner provisions a second distribution. Keep
+      # the existing L2 and L3 defaults untouched until those probes finish.
+      - name: Add a second Ubuntu for simultaneous worktree sessions
+        uses: Vampire/setup-wsl@v3
+        with:
+          distribution: Ubuntu-22.04
+          set-as-default: 'false'
+          use-cache: 'false'
+      - name: Concurrent worktrees in two WSL2 distributions and Windows
+        run: |
+          foreach ($distro in @('Ubuntu-24.04', 'Ubuntu-22.04')) {
+            $version = (wsl.exe -l -v | Out-String).Replace([string][char]0, '')
+            if ($version -notmatch ([regex]::Escape($distro) + '\s+\S+\s+2\s')) {
+              wsl.exe --set-version $distro 2
+              if ($LASTEXITCODE -ne 0) { throw 'Cannot select WSL2' }
+            }
+            wsl.exe -d $distro --cd /tmp --exec /bin/sh -ec 'command -v git || (apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git)'
+            if ($LASTEXITCODE -ne 0) { throw 'Missing guest Git' }
+          }
+          $env:DSH_TEST_WORKTREE_MATRIX = '1'
+          npm run test:worktree
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -57,6 +57,7 @@
     ".": "./lib/index.js",
     "./shell": "./lib/shell.js",
     "./fs": "./lib/fs.js",
+    "./worktree-router": "./lib/wsl-worktree-router.js",
     "./worktree": "./lib/wsl-worktree.js",
     "./forge-panel": "./lib/wsl-forge-panel.js",
     "./client": "./lib/client.js",
@@ -174,6 +175,7 @@
   },
   "files": [
     "lib",
+    "vendor/landlock",
     "cordis.patch.yml",
     "LICENSE",
     "NOTICE",

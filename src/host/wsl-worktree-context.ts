@@ -8,9 +8,11 @@ import { FsError, type FsTarget } from '@deepseek-ai/dsh-fs'
 import type { SandboxPolicy } from '@deepseek-ai/dsh-sandbox'
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { PassThrough, Transform } from 'node:stream'
+import { fileURLToPath } from 'node:url'
 import { posix, win32 } from 'node:path'
-import { assertShareSpellable, isValidWslUsername, joinUnc, parseWslUnc } from '../shared/paths.ts'
+import { assertShareSpellable, isValidWslUsername, joinUnc, parseWslUnc, windowsToMntPath } from '../shared/paths.ts'
 import { worktreeUsername } from '../shared/wsl-credentials.ts'
 
 interface World {
@@ -21,6 +23,7 @@ interface World {
 interface Policy {
   mode: string
   workspaceRoot: string
+  additionalWritableRoots?: readonly string[]
 }
 
 function world(path: string): World | undefined {
@@ -51,7 +54,7 @@ function wslExe(): string {
 function read(target: World, args: string[], signal?: AbortSignal, maxBuffer = 65536): Promise<Buffer> {
   return new Promise((accept, reject) => {
     execFile(wslExe(), launch({ ...target, linuxPath: '/' }, args), {
-      windowsHide: true, encoding: 'buffer', timeout: 10000, signal, maxBuffer,
+      windowsHide: true, env: { ...process.env, WSLENV: '' }, encoding: 'buffer', timeout: 10000, signal, maxBuffer,
     }, (error, bytes) => {
       if (error === null) accept(bytes)
       else if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') reject(new FsError('File too large', 'FS_TOO_LARGE'))
@@ -103,8 +106,7 @@ function files(ctx: Context) {
     async lstat(path: string, options?: { cwd?: string }, signal?: AbortSignal) {
       const target = coordinate(path, options?.cwd)
       if (!target) return host.lstat(path, options, signal)
-      const script = 'try { const s = require("node:fs").lstatSync(process.argv[1]); process.stdout.write(s.isDirectory() ? "directory" : "file") } catch (e) { if (e.code !== "ENOENT") throw e }'
-      const result = await read(target, [linuxNode(), '-e', script, target.linuxPath], signal)
+      const result = await read(target, ['/bin/sh', '-c', inspectFile, 'stat', target.linuxPath], signal)
       return result.length ? { type: result.toString('utf8') } : undefined
     },
     async readBytes(target: FsTarget, signal: AbortSignal, maxBytes: number) {
@@ -125,11 +127,92 @@ function files(ctx: Context) {
   }
 }
 
+// On the pinned releases the only Node child allocates the checkout.
+// Match its entire program before using the equivalent coreutils sequence.
+// Unknown programs keep the host's Node contract, including any override.
+const allocationDigest = 'b8d90f585a55bccbb976a6725753fb88944de7a3c209338b33bcab7290d50e8a'
+const allocateDirectory = [
+  'set -euC',
+  'pool=$1; destination=$2',
+  '/usr/bin/mkdir -p -- "$(/usr/bin/dirname -- "$pool")"',
+  'if /usr/bin/mkdir -- "$pool" 2>/dev/null; then',
+  '  printf "*\\n" > "$pool/.gitignore"',
+  'else',
+  '  test -d "$pool" && test ! -L "$pool" || exit 1',
+  'fi',
+  '/usr/bin/mkdir -p -- "$(/usr/bin/dirname -- "$destination")"',
+  'exec /usr/bin/mkdir -- "$destination"',
+].join('\n')
+
+const inspectFile = [
+  'export LC_ALL=C',
+  'kind=$(/usr/bin/stat --format=%F -- "$1" 2>&1) || {',
+  '  case "$kind" in *": No such file or directory") exit 0;; *) exit 1;; esac',
+  '}',
+  'if test "$kind" = directory; then printf directory; else printf file; fi',
+].join('\n')
+
 function linuxNode(): string {
   const command = process.env.DSH_WSL_WORKTREE_NODE ?? '/usr/bin/node'
   if (!command.startsWith('/')) throw new Error('Expected an absolute WSL Node path')
   return command
 }
+
+const digests = {
+  x64: 'a752bc72f111fcc573c3e61fb90fa544541dac0ca498d2e279e1630d7c659b31',
+  arm64: 'f6ae2ad5893e3123f45329ade5518b33c3ac3b102978001ff1c6a6a8ebe2ad9b',
+}
+
+function launcher(): { path: string; digest: string } {
+  const custom = process.env.DSH_WSL_LANDLOCK
+  if (custom !== undefined) {
+    if (!custom.startsWith('/')) throw new Error('Expected an absolute DSH_WSL_LANDLOCK path')
+    return { path: custom, digest: '' }
+  }
+  const arch = process.env.PROCESSOR_ARCHITEW6432?.toLowerCase() === 'arm64'
+    || process.env.PROCESSOR_ARCHITECTURE?.toLowerCase() === 'arm64' ? 'arm64' : process.arch
+  if (arch !== 'arm64' && arch !== 'x64') throw new Error('Unsupported WSL Landlock architecture')
+  const file = fileURLToPath(new URL('../vendor/landlock/linux-' + arch, import.meta.url))
+  const path = windowsToMntPath(file)
+  if (path === null) throw new Error('Set DSH_WSL_LANDLOCK to a trusted launcher accessible in WSL')
+  return { path, digest: digests[arch] }
+}
+
+function writable(target: World, policy: Policy): string[] {
+  const root = world(policy.workspaceRoot)
+  if (!root || !['workspace-write', 'read-only'].includes(policy.mode)) throw new Error('Unsupported WSL worktree sandbox policy')
+  sameWorld(root, target)
+  if (policy.mode === 'read-only') return []
+  const roots = new Set([root.linuxPath])
+  for (const extra of policy.additionalWritableRoots ?? []) {
+    const grant = world(extra)
+    if (!grant) throw new Error('Expected a WSL writable root')
+    sameWorld(target, grant)
+    roots.add(grant.linuxPath)
+  }
+  for (const path of roots) {
+    if (posix.normalize(path) !== path || /[\r\n]/.test(path)) throw new Error('Non-canonical WSL writable root')
+  }
+  return [...roots]
+}
+
+// Validate paths in the selected account's filesystem. A link must never
+// turn a grant into write access to an unrelated physical tree.
+const checkGrants = [
+  'set -eu',
+  'runner=$1; expected=$2; shift 2',
+  'test -x "$runner" && test "$(/usr/bin/realpath -e -- "$runner")" = "$runner" || exit 1',
+  'for root do',
+  '  test -d "$root" && test "$(/usr/bin/realpath -e -- "$root")" = "$root" || exit 2',
+  '  case "$runner" in "$root"/*) exit 3;; esac',
+  '  test "$root" != / || exit 3',
+  'done',
+  'if test -n "$expected"; then',
+  '  actual=$(/usr/bin/sha256sum < "$runner")',
+  '  test "${actual%% *}" = "$expected" || exit 4',
+  'fi',
+  'exec "$runner" --probe',
+].join('\n')
 
 /** Translate only whole UNC operands, leaving refs, options and inline scripts untouched. */
 export function worktreeCommand(cwd: string, argv: readonly string[], env: NodeJS.ProcessEnv,
@@ -146,13 +229,9 @@ export function worktreeCommand(cwd: string, argv: readonly string[], env: NodeJ
   })
   const grants: string[] = []
   if (policy) {
-    const root = world(policy.workspaceRoot)
-    if (!root || !['workspace-write', 'read-only'].includes(policy.mode)) throw new Error('Unsupported WSL worktree sandbox policy')
-    sameWorld(root, target)
-    const runner = process.env.DSH_WSL_LANDLOCK
-    if (!runner?.startsWith('/')) throw new Error('WSL worktrees require an absolute DSH_WSL_LANDLOCK launcher for restricted access')
-    grants.push(runner, '--ro', '/', '--rw', '/dev/null')
-    if (policy.mode === 'workspace-write') grants.push('--rw', root.linuxPath)
+    const roots = writable(target, policy)
+    grants.push(launcher().path, '--ro', '/', '--rw', '/dev/null')
+    for (const path of roots) grants.push('--rw', path)
     grants.push('--')
   }
   // Windows env entries are not Linux env entries. Preserve the native
@@ -163,6 +242,12 @@ export function worktreeCommand(cwd: string, argv: readonly string[], env: NodeJ
     if (!/^[A-Za-z_][A-Za-z_0-9]*$/.test(key)) throw new Error('Invalid worktree environment variable')
     if (value === undefined) unset.push('-u', key)
     else set.push(key + '=' + value)
+  }
+  if (argv[0] === 'node' && process.env.DSH_WSL_WORKTREE_NODE === undefined
+    && args.length === 5 && args[0] === '--input-type=module' && args[1] === '-e'
+    && createHash('sha256').update(args[2]!.replaceAll('\r\n', '\n')).digest('hex') === allocationDigest) {
+    return launch(target, ['/usr/bin/env', ...unset, ...set, ...grants, '/bin/sh', '-c', allocateDirectory,
+      'worktree', args[3]!, args[4]!])
   }
   return launch(target, ['/usr/bin/env', ...unset, ...set, ...grants, executable, ...args])
 }
@@ -276,7 +361,9 @@ export function worktreeContext(ctx: Context, scope = ctx.isolate('fs').isolate(
         }
         const args = worktreeCommand(cwd, legacy ? requested.slice(0, -1) : requested, spec.env ?? {}, policy)
         if (policy) {
-          const probe = await read(target, [process.env.DSH_WSL_LANDLOCK!, '--probe'], signal)
+          const runner = launcher()
+          const probe = await read(target, ['/bin/sh', '-c', checkGrants, 'check', runner.path, runner.digest,
+            ...writable(target, policy)], signal)
           if (probe.toString('utf8').trim() !== 'landlock: fully enforced') throw new Error('Full WSL Landlock enforcement is required')
         }
         signal?.throwIfAborted()

@@ -1242,11 +1242,7 @@ export function apply(ctx: Context, config: Config): void {
   // Windows sandbox cannot start at all. Refuse that one shape in words instead of letting the worker
   // die with a Win32 code. See `src/host/wsl-run-code-guard.ts` for the measurements behind it.
   applyRunCodeGuard(ctx)
-  // Issue #146/#153: the host worktree runtime runs Windows git from its own scope, so a worktree
-  // created under a WSL workspace records UNC metadata the distribution's git cannot read. Refuse
-  // that shape and point at `git worktree add` inside the distribution. See
-  // `src/host/wsl-worktree-guard.ts`; remove this guard when the host resolves worktrees through the
-  // session's execution world.
+  // Refuse UNC tool creation if neither the automatic router nor a legacy adapter is active.
   applyWorktreeGuard(ctx)
 
   const agentPresets = ctx.get('agentPresets') as unknown as AgentPresetsService | undefined

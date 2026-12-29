@@ -21,7 +21,10 @@ test('concurrent worktree operations keep the distro, policy, cwd and Git operan
   const roots = ['\\\\wsl$\\DemoA\\project', '\\\\wsl.localhost\\DemoB\\project']
   const policy = (workspaceRoot: string) => ({ mode: 'workspace-write', workspaceRoot })
   delete process.env.DSH_WSL_LANDLOCK
-  assert.throws(() => worktreeCommand(roots[0]!, ['git'], {}, policy(roots[0]!)), /LANDLOCK/)
+  if (process.platform === 'win32') {
+    const argv = worktreeCommand(roots[0]!, ['git'], {}, policy(roots[0]!))
+    assert.match(argv[argv.indexOf('--ro') - 1]!, /\/vendor\/landlock\/linux-(?:arm64|x64)$/)
+  } else assert.throws(() => worktreeCommand(roots[0]!, ['git'], {}, policy(roots[0]!)), /LANDLOCK/)
   process.env.DSH_WSL_LANDLOCK = '/opt/landlock-run'
   const commands = await Promise.all(roots.map(async root => worktreeCommand(root,
     ['git', '--work-tree', root, 'worktree', 'add', '--', root + '\\checkout'],
@@ -37,7 +40,17 @@ test('concurrent worktree operations keep the distro, policy, cwd and Git operan
   }
   assert.throws(() => worktreeCommand(roots[0]!, ['git', roots[1]!], {}), /different WSL/)
   assert.throws(() => worktreeCommand(roots[0]!, ['git'], {}, policy(roots[1]!)), /different WSL/)
-  const readonly = worktreeCommand(roots[0]!, ['git'], {}, { ...policy(roots[0]!), mode: 'read-only' })
+  const grant = (extras: string[]) => worktreeCommand(roots[0]!, ['git'], {}, {
+    ...policy(roots[0]!), additionalWritableRoots: extras,
+  })
+  const extra = '\\\\wsl.localhost\\DemoA\\extra'
+  const added = grant([extra, extra, roots[0]!])
+  assert.deepEqual(added.slice(added.indexOf('--ro')), ['--ro', '/', '--rw', '/dev/null',
+    '--rw', '/project', '--rw', '/extra', '--', '/usr/bin/git'])
+  assert.throws(() => grant([extra + '\\..\\escape']), /canonical/)
+  assert.throws(() => grant([roots[1]!]), /different WSL/)
+  assert.throws(() => grant(['D:\\unrelated']), /WSL writable root/)
+  const readonly = worktreeCommand(roots[0]!, ['git'], {}, { ...policy(roots[0]!), mode: 'read-only', additionalWritableRoots: [extra] })
   assert.deepEqual(readonly.slice(readonly.indexOf('--ro')), ['--ro', '/', '--rw', '/dev/null', '--', '/usr/bin/git'])
 })
 

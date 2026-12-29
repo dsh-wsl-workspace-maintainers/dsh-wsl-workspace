@@ -11,6 +11,7 @@
       "fs",
       "jobs",
       "llm",
+      "loader",
       "logger",
       "remote.agentPresets",
       "sandboxPolicy",
@@ -26,7 +27,8 @@
       "uiWorkspace",
       "webServer",
       "workspaces",
-      "worktrees"
+      "worktrees",
+      "wslWorktreeRouting"
     ],
     "toolNamesByOwnFile": {
       "lib/wsl-bash-tool.js": [

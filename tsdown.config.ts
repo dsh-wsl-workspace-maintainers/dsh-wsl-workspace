@@ -57,6 +57,7 @@ export default defineConfig([
       // And the world's own subprocess runtime (issue #146), opt-in: it executes a tool's program
       // inside the distribution and delegates terminal allocation back to the host runtime.
       'wsl-subprocess': 'src/host/wsl-subprocess.ts',
+      'wsl-worktree-router': 'src/host/wsl-worktree-router.ts',
       'wsl-worktree': 'src/host/wsl-worktree.ts',
       'wsl-forge-panel': 'src/host/wsl-forge-panel.ts',
     },
