@@ -1,6 +1,12 @@
 # Testing
 
-> **Repository-only paths.** The package publishes only `lib/`, `cordis.patch.yml`, both READMEs, this file, both CHANGELOGs, `LICENSE`, `NOTICE` and `docs/driving.*`. Everything below that names `src/`, `tests/`, `scripts/`, `ci/` or the rest of `docs/` is a repository coordinate and is **not published** — those commands need the repository, not the tarball.
+> **Repository-only paths.** The package publishes `lib/`, `native/wsl-observe.cs`, `vendor/landlock/`, `cordis.patch.yml`, both READMEs, this file, both CHANGELOGs, `LICENSE`, `NOTICE` and `docs/driving.*`. Commands referring to `src/`, `tests/`, `scripts/`, `ci/` or the rest of `docs/` require the repository checkout.
+
+## Idle refresh on WSL2
+
+On a Windows machine with WSLg enabled, set `DSH_TEST_WSL_DISTRO` to the name of an unused, stopped test distribution and run `npm run test:wsl-idle`. The test refuses an active distribution. It creates a temporary tree under `/tmp`, measures discovery at the 4096-directory limit, checks external edits after 61 seconds, waits for natural shutdown and repeats reads using a stale positive status. It checks for share access and wakeups before explicitly restarting the guest to verify recovery. Cleanup removes only its own fixture.
+
+The separate Desktop check requires two full 16-minute idle windows with real preview and skill subscriptions. Record foreground-window changes, WSLg process starts, distribution state and background share calls during each window. Verify edits after an explicit restart. A passing provider test alone does not cover the Desktop window or focus behavior.
 
 > **Cross-system acceptance layer (0.7.15+).** Independent-oracle gates live under `acceptance/` (repo-only, not shipped in the npm tarball): `run-l0.mjs` (artifact identity), `run-l2.mjs` (real WSL incl. ConPTY relay), `run-l3.ps1` / `run-l4.ps1` (npm-pinned host + browser E2E S1–S7), `run-nightly.ps1`, `run-drills.ps1`, and `run-m.ps1` (Desktop). They run alongside the existing buckets below in `checks` and gate publishing through workflow `acceptance-release-preflight` (`.github/workflows/acceptance-release.yml`). Design and boundaries: `docs/cross-system-test-architecture.zh.md`.
 

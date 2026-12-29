@@ -50,7 +50,8 @@ import {
   windowsToMntPath,
 } from './shared/paths.ts'
 import { pollWatch, directorySignature, fileSignature } from './shared/poll-watch.ts'
-import { allowBackgroundRead, defaultDistroSync, noteWslActivity } from './shared/wsl.ts'
+import { previewSignature } from './shared/wsl-observe.ts'
+import { defaultDistroSync } from './shared/wsl.ts'
 import { inReferenceExecution, observeReferenceDistro, ownsReferenceWorld } from './shared/reference-world.ts'
 
 /** Plugin config. `cwd`/`distro` are optional because UNC workdirs carry both. */
@@ -112,6 +113,7 @@ export class WslFileSystem extends LocalFileSystem {
 
   private readonly distro: string | undefined
   private readonly watchPollMs: number | undefined
+  private readonly observePreview = previewSignature
   private readonly executionCwd = new AsyncLocalStorage<string | undefined>()
 
   constructor(ctx: Context, config: Config) {
@@ -140,8 +142,6 @@ export class WslFileSystem extends LocalFileSystem {
     })
     ctx.on('tools/execute', (exec: ToolDispatchExecution, next: () => Promise<ToolExecutionResult>) => {
       const cwd = exec.agent?.session.header.cwd
-      const distro = cwd && parseWslUnc(cwd)?.distro
-      if (distro) noteWslActivity(distro)
       return inReferenceExecution(exec.agent?.session.id, () => this.executionCwd.run(cwd, next))
     })
     // The 9P/drvfs substrate has no hard links and no Win32 security semantics:
@@ -283,8 +283,6 @@ export class WslFileSystem extends LocalFileSystem {
   override async resolve(path: string, opts?: { cwd?: string; signal?: AbortSignal }): Promise<FsTarget> {
     if (opts?.signal?.aborted) throw new FsError('resolve aborted', 'FS_ABORTED')
     const { input, cwd } = this.translate(path, opts?.cwd)
-    const distro = parseWslUnc(input)?.distro
-    if (distro) noteWslActivity(distro)
     const resolved = { cwd, ...opts?.signal !== undefined ? { signal: opts.signal } : {} }
     let local: FsTarget
     try {
@@ -474,33 +472,25 @@ export class WslFileSystem extends LocalFileSystem {
     const aborted = () => signal?.aborted === true
     if (aborted()) throw new FsError('watch aborted', 'FS_ABORTED')
     const path = String(target.targetKey)
-    const distro = parseWslUnc(path)?.distro
-    let closed = false
+    const unc = parseWslUnc(path)
+    const controller = new AbortController()
+    const lifetime = AbortSignal.any([signal, controller.signal])
+    // A UNC subscription is passive even on first attach or reconnect. No
+    // stat or other host filesystem call is allowed on that branch.
     let raw: ReturnType<typeof fileSignature> | undefined
-    const canRead = async () => {
-      const running = distro === undefined || await allowBackgroundRead(distro)
-      if (aborted()) throw new FsError('watch aborted', 'FS_ABORTED')
-      return running && !closed
-    }
-    // Subscription and reconnection are also background operations. Even stat
-    // wakes the share. Without a baseline, refresh once on the first live tick.
     const signature = async () => {
-      if (!await canRead()) return undefined
-      if (raw === undefined) {
+      if (lifetime.aborted) return undefined
+      if (unc) return this.observePreview(unc.distro, unc.linuxPath, lifetime)
+      if (!raw) {
         const info = await this.stat(target, signal).catch(() => undefined)
-        if (!await canRead()) return undefined
+        if (lifetime.aborted) return undefined
         raw = info?.type === 'directory' ? directorySignature(path) : fileSignature(path)
       }
-      const value = await raw()
-      if (aborted()) throw new FsError('watch aborted', 'FS_ABORTED')
-      return value
+      return raw()
     }
-    const stop = await pollWatch({ intervalMs, signature, changed: () => {
-      if (distro) noteWslActivity(distro)
-      changed()
-    } })
+    const stop = await pollWatch({ intervalMs, signature, changed })
     const close = async () => {
-      closed = true
+      controller.abort()
       signal.removeEventListener('abort', close)
       await stop()
     }

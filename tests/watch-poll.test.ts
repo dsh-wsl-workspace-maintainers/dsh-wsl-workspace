@@ -13,9 +13,10 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import childProcess from 'node:child_process'
-import { syncBuiltinESMExports } from 'node:module'
-import { allowBackgroundRead, distroRunningCached, noteWslActivity } from '../src/shared/wsl.ts'
+import { EventEmitter } from 'node:events'
+import type { ChildProcessWithoutNullStreams } from 'node:child_process'
+import { PassThrough } from 'node:stream'
+import { metadataStream, supportsObserver } from '../src/shared/wsl-observe.ts'
 import { mkdtemp, rm, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -24,57 +25,35 @@ import { directorySignature, fileSignature, pollWatch } from '../src/shared/poll
 /** Resolve after `ms`, so a poll interval can elapse. */
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-test('#130 never reuse Running after shutdown, even inside one poll interval', async t => {
-  const original = childProcess.execFile
-  let running = true
-  let probes = 0
-  t.mock.timers.enable({ apis: ['Date'], now: 100 })
-  t.after(() => { childProcess.execFile = original; syncBuiltinESMExports() })
-  childProcess.execFile = ((exe: string, args: string[], _opts: unknown, done: Function) => {
-    assert.deepEqual(args, ['-l', '--running', '-q'])
-    probes++
-    queueMicrotask(() => done(null, Buffer.from(running || exe === 'other.exe' ? 'Lab\r\n' : ''), Buffer.alloc(0)))
-  }) as unknown as typeof original
-  syncBuiltinESMExports()
-  const check = () => distroRunningCached('Lab', 'test.exe')
-  assert.equal(await check(), true)
-  running = false
-  t.mock.timers.tick(100)
-  assert.equal(await check(), false)
-  t.mock.timers.tick(1500)
-  assert.equal(await check(), false)
-  assert.equal(probes, 2)
-  assert.equal(await distroRunningCached('Lab', 'other.exe'), true, 'separate WSL executables')
-  running = true
-  t.mock.timers.tick(8500)
-  assert.deepEqual(await Promise.all([check(), check(), check()]), [true, true, true])
-  assert.equal(probes, 4, 'concurrent callers share only an in-flight probe')
-  assert.equal(await check(), true)
-  assert.equal(probes, 5)
-  assert.equal(await allowBackgroundRead('Lab'), true)
-  t.mock.timers.tick(35000)
-  assert.equal(await allowBackgroundRead('Lab'), true, 'a fixed 35s duty cycle would delay an active preview')
-  t.mock.timers.tick(25000)
-  assert.equal(await allowBackgroundRead('Lab'), false, 'unchanged readers let the distro idle-stop')
-  t.mock.timers.tick(25000)
-  assert.equal(await allowBackgroundRead('Lab'), true, 'a running distro resumes')
-  t.mock.timers.tick(59000)
-  const scan = new AbortController()
-  assert.equal(await allowBackgroundRead('Lab', scan.signal), true)
-  t.mock.timers.tick(2000)
-  assert.equal(await allowBackgroundRead('Lab', scan.signal), true, 'an admitted walk finishes')
-  assert.equal(await allowBackgroundRead('Lab', new AbortController().signal), false, 'an idle reader cannot take over')
-  assert.equal(await allowBackgroundRead('Lab'), true, 'a draining scan does not freeze the preview')
-  scan.abort()
-  assert.equal(await allowBackgroundRead('Lab'), false)
-  noteWslActivity('Lab')
-  assert.equal(await allowBackgroundRead('Lab'), true, 'interactive activity ends the gap')
-  running = false
-  noteWslActivity('Lab')
-  assert.equal(await allowBackgroundRead('Lab'), false, 'activity never replaces a live check')
-  running = true
-  noteWslActivity('Lab')
-  assert.equal(await allowBackgroundRead('Lab'), true, 'an explicit use clears a stale negative')
+test('#130 only use the service ABI on verified versions', () => {
+  for (const version of ['2.5.9.0', '2.6.3.0', '2.7.14.0', '2.8.12.0', '2.9.13.0', '3.0.5.0']) {
+    assert.equal(supportsObserver('WSL version: ' + version + '\r\nKernel: 6.18'), true)
+  }
+  for (const version of ['2.5.7.0', '2.9.2.0', '3.0.6.0', '3.1.0.0', '3.0.5.1', '', 'invalid']) {
+    assert.equal(supportsObserver('WSL version: ' + version), false)
+  }
+})
+
+test('#130 metadata stream handles split UTF-8, multiple requests and an interrupted final record', async () => {
+  const scope = new AbortController()
+  const stdout = new PassThrough()
+  const stdin = new PassThrough()
+  const child = Object.assign(new EventEmitter(), { stdout, stdin, stderr: new PassThrough(), kill() {} })
+  const read = metadataStream(child as unknown as ChildProcessWithoutNullStreams, scope.signal)
+  const first = read('list', '/work space')
+  const second = read('stat', '/work space/file')
+  const third = read('preview', '/work space/missing')
+  assert.equal(stdin.read().toString(), 'list\0/work space\0stat\0/work space/file\0preview\0/work space/missing\0')
+  const frames = Buffer.from('directory\0d中文\nname\0\0missing\0\0file\0partial')
+  stdout.write(frames.subarray(0, 12))
+  stdout.write(frames.subarray(12))
+  assert.deepEqual(await first, ['directory', 'd中文\nname'])
+  assert.deepEqual(await second, ['missing'])
+  const failure = assert.rejects(third, /interrupted/)
+  child.emit('close', 4)
+  await failure
+  await assert.rejects(read('stat', '/after'), /Unavailable/)
+  scope.abort()
 })
 
 /** A scratch directory that is removed with the test's process. */

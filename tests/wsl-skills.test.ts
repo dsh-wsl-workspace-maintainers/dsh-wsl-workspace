@@ -12,10 +12,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { WslSkillsProvider, type WslSkillIo } from '../src/host/wsl-skills.ts'
-import { allowBackgroundRead } from '../src/shared/wsl.ts'
-import childProcess from 'node:child_process'
-import { syncBuiltinESMExports } from 'node:module'
-
 /** In-memory filesystem node. */
 interface FakeNode {
   directory: boolean
@@ -724,6 +720,22 @@ test('stops watching when the registration is disposed', async () => {
   assert.equal(invalidations, 0)
 })
 
+/** A fake guest on the independent metadata channel, with no foreground IO. */
+function metadataOf(base: WslSkillIo, before: (op: string) => void): NonNullable<WslSkillIo['observe']> {
+  return async () => async (op, path) => {
+    before(op)
+    try {
+      if (op === 'list') {
+        const entries = await base.readdir(unc(path), { withFileTypes: true })
+        return ['directory', ...entries.map(e => (e.isDirectory() ? 'd' : e.isSymbolicLink() ? 'l' : 'f') + e.name)]
+      }
+      const info = await base.stat(unc(path))
+      if (info.isDirectory()) return ['directory']
+      return ['file', new Date(info.mtimeMs ?? 0).toISOString() + '|' + (info.size ?? 0)]
+    } catch { return ['missing'] }
+  }
+}
+
 test('does not poll a stopped distribution, and resumes when it runs again (issue #130)', async () => {
   const root = tree()
   dir(root, ['home', 'mille', 'repro-ws-root', 'proj', '.dsh', 'skills'])
@@ -736,7 +748,7 @@ test('does not poll a stopped distribution, and resumes when it runs again (issu
     readdir: async (path, options) => { reads += 1; return base.readdir(path, options) },
     stat: async path => { reads += 1; return base.stat(path) },
     readFile: async (path, options) => { reads += 1; return base.readFile(path, options) },
-    distroRunning: async () => running,
+    observe: metadataOf(base, () => { if (!running) throw Error('stopped') }),
   }
   const control = countingControl()
   const provider = new WslSkillsProvider(control, io, 10)
@@ -754,7 +766,7 @@ test('does not poll a stopped distribution, and resumes when it runs again (issu
   running = true
   await delay(80)
   assert.equal(control.invalidations(), 1, 'the first poll after it runs sees the change')
-  assert.equal(reads > afterInitial, true)
+  assert.equal(reads, afterInitial, 'live ticks also avoid the share')
   control.dispose()
 })
 
@@ -772,14 +784,11 @@ test('#130 a shutdown mid-walk suspends the sample and preserves the catalog for
   let reads = 0
   const io: WslSkillIo = {
     ...base,
-    distroRunning: async () => running,
-    readdir: async (path, options) => {
+    observe: metadataOf(base, op => {
+      if (!running) throw Error('distribution stopped before the read')
       reads++
-      if (suspendOnListing) running = false
-      return base.readdir(path, options)
-    },
-    stat: async path => { reads++; return base.stat(path) },
-    resolveLinks: async () => { reads++; return [] },
+      if (suspendOnListing && op === 'list') running = false
+    }),
   }
   const provider = new WslSkillsProvider(control, io)
   assert.equal((await provider.list({ cwd: CWD_WORKSPACE_ROOT })).length, 1)
@@ -1000,27 +1009,15 @@ test('skill root budget warns only past 64 roots, once per provider across repea
 
 test('#130 a slow 4096-directory discovery publishes the last new root on its first walk', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setInterval'] })
-  const original = childProcess.execFile
   const control = countingControl()
-  t.after(() => {
-    control.dispose()
-    childProcess.execFile = original
-    syncBuiltinESMExports()
-  })
+  t.after(() => control.dispose())
   let probes = 0
-  childProcess.execFile = ((_file: string, args: string[], _opts: unknown, done: Function) => {
-    assert.deepEqual(args, ['-l', '--running', '-q'])
-    probes++
-    queueMicrotask(() => {
-      // The measured status query on Windows took about 145ms. A coalesced
-      // 16-wide walk starting at 30s crosses both 35s and 60s before finishing.
-      t.mock.timers.tick(145)
-      done(null, Buffer.from('Ubuntu\n'), Buffer.alloc(0))
-    })
-  }) as unknown as typeof original
-  syncBuiltinESMExports()
   const root = rootWithPlainDirectories(4095)
-  const provider = new WslSkillsProvider(control, { ...createIo(root), distroRunning: allowBackgroundRead })
+  const base = createIo(root)
+  const observe = metadataOf(base, op => {
+    if (op === 'list' && ++probes % 16 === 0) t.mock.timers.tick(300)
+  })
+  const provider = new WslSkillsProvider(control, { ...base, observe })
   const options = { cwd: CWD_WORKSPACE_ROOT }
   assert.deepEqual(await provider.list(options), [])
   const late = ['home', 'mille', 'repro-ws-root', 'd4094', '.dsh', 'skills']
@@ -1031,7 +1028,7 @@ test('#130 a slow 4096-directory discovery publishes the last new root on its fi
     await new Promise<void>(done => setImmediate(done))
   }
   assert.ok(Date.now() > 60000)
-  assert.ok(probes > 200 && probes < 300, 'one fresh query per concurrent wave')
+  assert.equal(probes, 4097, '4096 directories and one skill listing')
   assert.equal(control.invalidations(), 1)
   assert.deepEqual((await provider.list(options)).map(skill => skill.name), ['late'])
 })

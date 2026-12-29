@@ -197,8 +197,8 @@ export async function listDistros(wslPath = 'wsl.exe'): Promise<string[]> {
  *
  * `wsl.exe -l --running -q` asks the WSL service for its running set; unlike any access to
  * `\\wsl.localhost\…` it does **not** start a stopped distribution (measured 2026-12-28: a
- * Stopped distro stayed Stopped and no `msrdc.exe` appeared). Issue #130's periodic polls use
- * this gate so a stopped distribution is left asleep instead of being woken every few seconds.
+ * Stopped distro stayed Stopped and no msrdc.exe appeared). A Running answer
+ * is diagnostic only. It must never authorize a background share access.
  * Older builds without `--running` fall back to parsing the state column of `wsl.exe -l -v`,
  * which is equally non-waking.
  * @param distro - the distribution name as WSL knows it.
@@ -236,100 +236,6 @@ export async function isDistroRunning(distro: string, wslPath = 'wsl.exe'): Prom
     if (match !== null && match[1]?.trim() === distro.trim()) return /^Running$/i.test(match[2] ?? '')
   }
   return false
-}
-
-/** Cache lifetime for a Stopped answer: it stays stopped until someone uses it. */
-const STOPPED_TTL_MS = 10_000
-const stoppedAt = new Map<string, number>()
-const statusProbes = new Map<string, Promise<boolean>>()
-
-/**
- * Concurrent pollers can share the same query. A completed Running answer must
- * never authorize another read: the distro may already have stopped (#130).
- * Only a negative answer can safely delay a poll. Real requests bypass this gate.
- * @param distro - the distribution name.
- * @param wslPath - the `wsl.exe` executable (absolute or PATH name).
- * @returns whether the distribution is currently Running.
- */
-export async function distroRunningCached(distro: string, wslPath = 'wsl.exe'): Promise<boolean> {
-  const key = JSON.stringify([wslPath, distro])
-  const hit = stoppedAt.get(key)
-  if (hit !== undefined) {
-    const elapsed = Date.now() - hit
-    if (elapsed >= 0 && elapsed < STOPPED_TTL_MS) return false
-    stoppedAt.delete(key)
-  }
-  const pending = statusProbes.get(key)
-  if (pending !== undefined) return pending
-  const probe = isDistroRunning(distro, wslPath)
-  statusProbes.set(key, probe)
-  try {
-    const running = await probe
-    if (!running) stoppedAt.set(key, Date.now())
-    return running
-  } finally {
-    statusProbes.delete(key)
-  }
-}
-
-// An unchanged preview and the skill detector together can keep WSL alive
-// forever. Give it a chance to stop only after two discovery periods without
-// activity. Unlike a fixed duty cycle, interactive work cancels the idle gap.
-const IDLE_MS = 60_000
-const IDLE_STOP_MS = 25_000
-interface BackgroundState {
-  activeAt: number
-  quietAt?: number
-  scans: Set<AbortSignal>
-}
-const observers = new Map<string, BackgroundState>()
-
-/** Reset only the idle timer. Activity never authorizes reading a stopped share. */
-export function noteWslActivity(distro: string): void {
-  stoppedAt.delete(JSON.stringify(['wsl.exe', distro]))
-  const state = observers.get(distro.toLowerCase())
-  if (state) {
-    state.activeAt = Date.now()
-    delete state.quietAt
-  }
-}
-
-/**
- * Check WSL before every background IO. An admitted scan may finish before
- * idle shutdown, even if it is slower than the idle interval. Its scope only
- * coordinates the idle gap, never the result of a Running query.
- */
-export async function allowBackgroundRead(distro: string, scan?: AbortSignal): Promise<boolean> {
-  const key = distro.toLowerCase()
-  const running = await distroRunningCached(distro).catch(() => false)
-  if (!running) {
-    observers.delete(key)
-    return false
-  }
-  if (scan?.aborted) return false
-  const now = Date.now()
-  let state = observers.get(key)
-  if (!state) {
-    state = { activeAt: now, scans: new Set() }
-    observers.set(key, state)
-  }
-  if (now < state.activeAt || (state.quietAt !== undefined && now - state.quietAt >= IDLE_STOP_MS)) {
-    state.activeAt = now
-    delete state.quietAt
-  }
-  const { scans } = state
-  if (now - state.activeAt >= IDLE_MS) {
-    // Drain existing walks before starting the gap. A second walk must
-    // not keep an idle distro alive by taking over from the first one.
-    if (scans.size > 0) return scan === undefined || scans.has(scan)
-    state.quietAt ??= now
-    return false
-  }
-  if (scan && !scans.has(scan)) {
-    scans.add(scan)
-    scan.addEventListener('abort', () => scans.delete(scan), { once: true })
-  }
-  return true
 }
 
 /**

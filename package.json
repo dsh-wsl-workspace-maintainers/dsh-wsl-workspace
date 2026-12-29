@@ -50,6 +50,7 @@
     "test:world": "node --experimental-strip-types --test tests/world-consistency.test.mjs",
     "test:client": "node --test tests/client-dom.test.mjs",
     "test:worktree": "node --experimental-strip-types tests/support/worktree-session.mjs",
+    "test:wsl-idle": "node --experimental-strip-types tests/support/wsl-idle.mjs",
     "test:install": "node --experimental-strip-types --test tests/install-shapes.test.mjs",
     "test:session": "node --experimental-strip-types tests/support/g5-session-probe.mjs"
   },
@@ -175,6 +176,7 @@
   },
   "files": [
     "lib",
+    "native/wsl-observe.cs",
     "vendor/landlock",
     "cordis.patch.yml",
     "LICENSE",

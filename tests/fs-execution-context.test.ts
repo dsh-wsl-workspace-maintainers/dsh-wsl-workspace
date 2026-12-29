@@ -3,9 +3,6 @@ import assert from 'node:assert/strict'
 import { Context } from '@deepseek-ai/cordis'
 import type { ToolDispatchExecution, ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import { WslFileSystem } from '../src/fs.ts'
-import { syncBuiltinESMExports } from 'node:module'
-import childProcess from 'node:child_process'
-import promises from 'node:fs/promises'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -110,57 +107,35 @@ test('Git 2.34 listing rejects records whose path, HEAD or annotations are ambig
 
 test('#130 an edited preview keeps its 5s cadence across idle thresholds', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
-  const savedExec = childProcess.execFile
-  const savedStat = promises.lstat
-  t.after(() => {
-    childProcess.execFile = savedExec
-    promises.lstat = savedStat
-    syncBuiltinESMExports()
-  })
   let version = 1
-  childProcess.execFile = ((_file: string, args: string[], _opts: unknown, done: Function) => {
-    assert.deepEqual(args, ['-l', '--running', '-q'])
-    done(null, Buffer.from('ActivePreview\n'), Buffer.alloc(0))
-  }) as unknown as typeof savedExec
-  promises.lstat = (async () => ({ size: version })) as unknown as typeof savedStat
-  syncBuiltinESMExports()
   const changed: number[] = []
   const close = await WslFileSystem.prototype.watch.call({
-    watchPollMs: 5000, stat: async () => ({ type: 'file' }),
+    watchPollMs: 5000, observePreview: async () => String(version),
   } as unknown as WslFileSystem, { targetKey: sessionCwd('ActivePreview') } as never,
   () => changed.push(Date.now()), new AbortController().signal)
   t.after(close)
   for (let second = 1; second <= 130; second++) {
     t.mock.timers.tick(1000)
-    if (second % 30 === 1 && second > 30) version++
+    if (second === 61 || second === 121) version++
     await new Promise<void>(done => setImmediate(done))
   }
-  assert.deepEqual(changed, [35000, 65000, 95000, 125000])
+  assert.deepEqual(changed, [65000, 125000])
 })
 
 test('#130 suspended first watch and resubscription avoid all stat calls, then refresh once', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
-  const savedExec = childProcess.execFile
-  const savedStat = promises.lstat
-  t.after(() => {
-    childProcess.execFile = savedExec
-    promises.lstat = savedStat
-    syncBuiltinESMExports()
-  })
   let running = false
   let reads = 0
   let changes = 0
   let version = 1
-  childProcess.execFile = ((_file: string, args: string[], _opts: unknown, done: Function) => {
-    assert.deepEqual(args, ['-l', '--running', '-q'])
-    done(null, Buffer.from(running ? 'PreviewLab\n' : ''), Buffer.alloc(0))
-  }) as unknown as typeof savedExec
-  promises.lstat = (async () => { reads++; return { size: version } }) as unknown as typeof savedStat
-  syncBuiltinESMExports()
   const signal = new AbortController().signal
   const watch = () => WslFileSystem.prototype.watch.call({
     watchPollMs: 5000,
-    stat: async () => { reads++; return { type: 'file' } },
+    stat: async () => { reads++; throw new Error('must not touch the share') },
+    observePreview: async (distro: string) => {
+      assert.equal(distro, 'PreviewLab')
+      return running ? String(version) : undefined
+    },
   } as unknown as WslFileSystem, { targetKey: sessionCwd('PreviewLab') } as never, () => { changes++ }, signal)
   const tick = async () => {
     t.mock.timers.tick(5000)
@@ -186,9 +161,10 @@ test('#130 suspended first watch and resubscription avoid all stat calls, then r
   await tick()
   assert.equal(changes, 2)
   await close()
-  const stopped = reads
+  version++
   await tick()
-  assert.equal(reads, stopped)
+  assert.equal(changes, 2)
+  assert.equal(reads, 0)
 })
 
 const sessionCwd = (distro: string) => `\\\\wsl.localhost\\${distro}\\home\\user\\project`

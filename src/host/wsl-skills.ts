@@ -24,11 +24,9 @@
  * resolution behave identically. Non-WSL lookups return nothing and leave
  * the host's own providers untouched.
  *
- * All filesystem reads go through `node:fs` against the `\\wsl.localhost\…`
- * 9P share (the same substrate `WslFileSystem` uses); the distribution-side
- * resolution rides `wsl.exe` through `execFile` (no shell interpolation), and
- * an injectable IO face keeps the discovery logic unit-testable without a
- * live distro.
+ * Foreground lookups read via node:fs and resolve links in the distribution.
+ * Background discovery uses an existing-instance metadata channel. A stopped
+ * guest suspends the sample and cannot be started by polling.
  *
  * @module dsh-wsl-workspace/host/wsl-skills
  */
@@ -39,7 +37,8 @@ import { join as joinWindowsPath, posix } from 'node:path'
 import { joinUnc, mntToWindowsPath, parseWslUnc, uncToLinux, windowsToMntPath } from '../shared/paths.ts'
 import { resolveLinuxSymlinks } from '../shared/links.ts'
 import { getWindowsWorkspace } from '../shared/wsl-credentials.ts'
-import { allowBackgroundRead, defaultDistroSync, noteWslActivity } from '../shared/wsl.ts'
+import { openObservation, type Observe } from '../shared/wsl-observe.ts'
+import { defaultDistroSync } from '../shared/wsl.ts'
 
 
 /**
@@ -218,13 +217,8 @@ export interface WslSkillIo {
    * unimplemented, and the walk then never pays for a distribution round trip.
    */
   resolveLinks?(uncPaths: readonly string[]): Promise<(string | undefined)[]>
-  /**
-   * Whether `distro` is currently Running. Optional: an injected face without it polls
-   * unconditionally (unit tests). The production face gates the background detector on it, because
-   * any 9P read wakes a stopped distribution (and WSLg's `msrdc.exe` window then steals focus —
-   * issue #130).
-   */
-  distroRunning?(distro: string, scan?: AbortSignal): Promise<boolean>
+  /** Open-only metadata transport. In-memory test substrates need no guest. */
+  observe?(distro: string, signal: AbortSignal): Promise<Observe>
 }
 
 /** The node:fs/promises implementation the provider uses in production. */
@@ -233,35 +227,71 @@ export const nodeSkillIo: WslSkillIo = {
   readFile: async (path, options) => readFile(path, options),
   stat: async path => stat(path),
   resolveLinks: async uncPaths => resolveLinuxSymlinks(uncPaths),
-  distroRunning: allowBackgroundRead,
+  observe: openObservation,
 }
 
-/**
- * A walk can span many seconds. Check at each IO boundary, including the
- * readlink fallback, and discard the whole sample if part of it was suspended.
- * The discovery helpers intentionally absorb individual missing-file errors.
- */
+/** A production walk has a single guest connection. Never fall back from
+ * a broken channel to the share, even if WSL reported Running earlier. */
 function backgroundIo(io: WslSkillIo, distro: string, scan: AbortSignal, active: () => boolean) {
   let suspended = false
-  const current = () => !suspended && active()
-  async function read<T>(operation: () => Promise<T>): Promise<T> {
-    if (current() && io.distroRunning !== undefined) {
-      try {
-        if (!await io.distroRunning(distro, scan)) suspended = true
-      } catch {
-        suspended = true
-      }
-    }
-    if (!current()) throw new Error('WSL skill poll suspended')
-    return operation()
+  const current = () => !suspended && !scan.aborted && active()
+  const suspend = (): never => {
+    suspended = true
+    throw new Error('WSL skill poll suspended')
   }
-  const resolveLinks = io.resolveLinks?.bind(io)
+  let stream: Promise<Observe> | undefined
+  const observe: Observe = async (operation, path) => {
+    if (!current() || !io.observe) return suspend()
+    try {
+      const read = await (stream ??= io.observe(distro, scan))
+      if (!current()) return suspend()
+      return await read(operation, path)
+    } catch {
+      // Missing files are explicit records. Transport failure must invalidate
+      // the sample even where discovery catches individual filesystem errors.
+      return suspend()
+    }
+  }
+  const metadata = async (op: 'list' | 'stat' | 'link', path: string) => {
+    const unc = parseWslUnc(path)
+    if (!unc || unc.distro !== distro) return suspend()
+    const fields = await observe(op, unc.linuxPath)
+    if (fields[0] === 'error' || fields[0] === 'missing') throw new Error('Unavailable entry')
+    return fields
+  }
   const guarded: WslSkillIo = {
-    readdir: (path, options) => read(() => io.readdir(path, options)),
-    stat: path => read(() => io.stat(path)),
-    readFile: (path, options) => read(() => io.readFile(path, options)),
-    ...(resolveLinks === undefined ? {} : {
-      resolveLinks: (paths: readonly string[]) => read(() => resolveLinks(paths)),
+    async readdir(path, options) {
+      if (!current()) return suspend()
+      if (!io.observe || windowsToMntPath(path)) return io.readdir(path, options)
+      const [kind, ...children] = await metadata('list', path)
+      if (kind !== 'directory') return suspend()
+      return children.map(item => ({
+        name: item.slice(1),
+        isDirectory: () => item[0] === 'd',
+        isFile: () => item[0] === 'f',
+        isSymbolicLink: () => item[0] === 'l',
+      } as Dirent))
+    },
+    async stat(path) {
+      if (!current()) return suspend()
+      if (!io.observe || windowsToMntPath(path)) return io.stat(path)
+      const [kind, stamp] = await metadata('stat', path)
+      if (kind === 'directory' || kind === 'link') return { isDirectory: () => kind === 'directory' }
+      const [time, size] = stamp?.split('|') ?? []
+      if (kind !== 'file' || !time || !size || !Number.isFinite(Date.parse(time)) || !Number.isFinite(Number(size))) return suspend()
+      return { isDirectory: () => false, mtimeMs: Date.parse(time), size: Number(size) }
+    },
+    readFile: async () => suspend(),
+    ...(io.resolveLinks === undefined ? {} : {
+      async resolveLinks(paths: readonly string[]) {
+        if (!current()) return suspend()
+        if (!io.observe) return io.resolveLinks!(paths)
+        return Promise.all(paths.map(async path => {
+          const [kind, real] = await metadata('link', path)
+          if (kind !== 'target') return suspend()
+          return real ? joinUnc(distro, real) : undefined
+        }))
+      },
     }),
   }
   return { guarded, current }
@@ -554,7 +584,7 @@ async function shapeOfRoot(root: SkillRoot, entries: readonly SkillEntry[], io: 
   const stamps = await Promise.all(entries.map(async (entry) => {
     try {
       const info = await io.stat(entry.path)
-      return `${entry.name}:${entry.kind}:${info.mtimeMs ?? 0}:${info.size ?? 0}`
+      return `${entry.name}:${entry.kind}:${Math.trunc(info.mtimeMs ?? 0)}:${info.size ?? 0}`
     } catch {
       return `${entry.name}:${entry.kind}:gone`
     }
@@ -750,6 +780,7 @@ export class WslSkillsProvider {
     polls: number
     /** True while a poll is still in flight, so a slow pass cannot stack up. */
     busy: boolean
+    suspended: boolean
   }>()
 
   constructor(
@@ -804,7 +835,6 @@ export class WslSkillsProvider {
     const workspace = workspaceOf(options.cwd)
     if (workspace === null) return []
     const unc = { distro: workspace.distro, linuxPath: workspace.linuxPath }
-    noteWslActivity(unc.distro)
     // Host parity: the session's project root is the nearest `.git` ancestor
     // of the cwd, so lookups from inside a project subtree still see that
     // project's skills; nested projects below it join via the bounded BFS.
@@ -813,7 +843,7 @@ export class WslSkillsProvider {
     const scanRoot = (await nearestGitAncestor(unc.distro, unc.linuxPath, this.io)) ?? unc.linuxPath
     const cacheKey = `${unc.distro}\u0000${scanRoot}`
     const cached = this.cache.get(cacheKey)
-    if (cached !== undefined) {
+    if (cached !== undefined && !this.detectors.get(cacheKey)?.suspended) {
       // Published already: serve it without touching the share again. The
       // detector this lookup once started is what notices a change, and it
       // drops this entry before the next request can be served from it.
@@ -906,6 +936,7 @@ export class WslSkillsProvider {
       roots,
       polls: 0,
       busy: false,
+      suspended: false,
     }
     // A pending poll must never hold the host process open (or outlive it).
     if (typeof detector.timer.unref === 'function') detector.timer.unref()
@@ -916,18 +947,17 @@ export class WslSkillsProvider {
   private async detect(cacheKey: string, distro: string, scanRoot: string): Promise<void> {
     const detector = this.detectors.get(cacheKey)
     if (detector === undefined || this.control.signal.aborted) return
-    // A pass over a slow share can outlast the interval; letting the timer start
-    // another one would stack `wsl.exe` calls and make every later poll read a
-    // half-finished shape. One pass at a time per scan root.
+    // Preserve a slow pass across timer ticks. One pass at a time per root.
     if (detector.busy) return
     detector.busy = true
     const scan = new AbortController()
+    const scope = AbortSignal.any([this.control.signal, scan.signal])
+    const { guarded, current } = backgroundIo(this.io, distro, scope, () =>
+      !this.control.signal.aborted && this.detectors.get(cacheKey) === detector)
     try {
-      const { guarded, current } = backgroundIo(this.io, distro, scan.signal, () =>
-        !this.control.signal.aborted && this.detectors.get(cacheKey) === detector)
       // Keep a missed full walk due until it finishes, so the first live
       // poll after suspension can discover a newly created skill directory.
-      const walk = ++detector.polls >= this.walkEveryPolls
+      const walk = detector.suspended || ++detector.polls >= this.walkEveryPolls
       let signature: string
       try {
         const discovered = walk ? await discoverSkillRoots(distro, scanRoot, guarded) : undefined
@@ -944,11 +974,11 @@ export class WslSkillsProvider {
         return
       }
       if (signature === detector.signature) return
-      noteWslActivity(distro)
       detector.signature = signature
       this.cache.delete(cacheKey)
       this.control.invalidate()
     } finally {
+      detector.suspended = !current()
       scan.abort()
       detector.busy = false
     }
@@ -971,8 +1001,6 @@ export class WslSkillsProvider {
    */
   async get(candidate: WslSkillCandidate, options: WslSkillLookupOptions): Promise<WslSkillDefinition | undefined> {
     this.control.signal.throwIfAborted()
-    const distro = parseWslUnc(candidate.locator.path)?.distro
-    if (distro) noteWslActivity(distro)
     const parsed = await readSkill(candidate.locator.path, this.io, options.signal)
     if (parsed === undefined || parsed.name !== candidate.name) return undefined
     return {
