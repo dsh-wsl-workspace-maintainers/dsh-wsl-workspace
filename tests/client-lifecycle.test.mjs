@@ -508,7 +508,7 @@ test('a release without a right Sidebar loads, and the hook simply does not inst
   // must still mount (the W action and the variant binding are its other jobs).
   const f = fixture({ legacy: false, sidebarRight: false });
   await flush();
-  assert.equal(f.pending.length, 1);
+  assert.deepEqual(f.pending.flatMap(entry => entry.deps).sort(), ['inputTriggers', 'sidebarRight']);
   assert.equal(f.services.sidebarRight, undefined);
   assert.deepEqual(f.selected(), ['wsl-standard']);
   f.dispose();

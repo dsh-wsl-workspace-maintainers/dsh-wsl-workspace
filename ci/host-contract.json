@@ -9,6 +9,7 @@
       "attachments",
       "connection",
       "fs",
+      "inputTriggers",
       "jobs",
       "llm",
       "loader",

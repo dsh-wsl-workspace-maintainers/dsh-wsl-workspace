@@ -27,6 +27,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { ClientContext } from '@deepseek-ai/dsh-client-runtime/client'
 import { referenceSession as referenceSessionApi, check as checkApi, describe as describeApi, listDir as listDirApi, listDistros as listDistrosApi, listWorkspaceRecords as listWorkspaceRecordsApi, registerWindows as registerWindowsApi, removeWorkspace as removeWorkspaceApi, setWorkspaceUser as setWorkspaceUserApi, variantStatus as variantStatusApi, type WslVariantOutcome, type WslWorkspaceRecord } from './api.ts'
 import { hasOptedOut, optOutSession } from './session-optout.ts'
+import { skillMenu } from './skill-menu.ts'
 import { waitForReferenceReady } from './reference-ready.ts'
 import { traceReference } from '../shared/reference-trace.ts'
 import { AddWslWorkspace, type AddWslWorkspaceInjected } from './AddWslWorkspace.tsx'
@@ -738,6 +739,25 @@ export function apply(ctx: ClientContext): void {
 
   // File-reference path translation (issue #49).
   //
+  ctx.inject(['inputTriggers'], (scope: ClientContext) => {
+    const menu = skillMenu({
+      get: key => scope.get(key),
+      userOnly: () => (scope.locale.bind('skill' as never) as unknown as (key: string) => string)('menu.userOnly'),
+      workspace: id => {
+        const summary = sessions.list.getSnapshot().byId[id]
+        if (!summary?.cwd || !isWslWorkspace(summary.cwd, wslWindowsPaths)) return
+        const preset = getAgentPreset(summary)
+        if (!preset || (preset !== LEGACY_WSL_PRESET_ID && !referenceVariants.has(preset))) return
+        return { cwd: summary.cwd, preset }
+      },
+    })
+    scope.on('internal/status', menu.sync)
+    scope.effect(() => {
+      menu.sync()
+      return menu.dispose
+    }, 'dsh-wsl-workspace: WSL skill menu')
+  })
+
   // A WSL session's file references carry absolute LINUX paths, and the host
   // resolves such a path with `node:path.resolve(cwd, path)` — where a POSIX
   // absolute path is root-relative, so `/mnt/d/x` lands on the workspace drive

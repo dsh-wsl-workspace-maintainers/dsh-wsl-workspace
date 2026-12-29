@@ -437,22 +437,12 @@ export const CLAIMS = [
   defineClaim({
     id: 'panel-claims-a-ten-second-cache',
     issue: '#52 (baseline: the merged issue51 tip)',
-    // An absence as well, and one whose subject is the same sentence the "10 seconds" sits in:
-    // deleting that sentence must not read as the debt having been paid.
+    // Guard against removing the catalog description to satisfy the old TTL check.
     requires: [
       { lang: 'zh', pattern: /技能目录/, why: 'the sentence describing skill-catalog discovery' },
       { lang: 'en', pattern: /skill catalog/i, why: 'the sentence describing skill-catalog discovery' },
     ],
-    debt: {
-      owed: 'src/client/locales.ts says the skill catalog is "cached per scan root for 10 seconds". '
-        + 'The skills provider has no TTL: `src/host/wsl-skills.ts` re-checks a served scan root '
-        + 'every `REFRESH_POLL_MS` (3 s) and runs a full re-discovery every `DISCOVERY_POLL_MS` '
-        + '(30 s), and its own comment records that 10 s was the *old* value of the refresh poll '
-        + 'before the two-tier split. The sentence describes a mechanism that was replaced.',
-      repair: 'Restate the sentence as the two cadences it actually has (re-check ~3 s, full '
-        + 're-discovery ~30 s) — the same two numbers `help.known.body` already states. Owned by '
-        + 'whoever next touches the help text.',
-    },
+    debt: null,
     async run() {
       const panel = await panels()
       const hits = []
