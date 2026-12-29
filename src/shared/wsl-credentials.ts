@@ -11,7 +11,9 @@
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { canonicalWindowsPath, isValidWslUsername, joinUnc, parseWslUnc } from './paths.ts'
+import { canonicalWindowsPath, canonicalWslUnc, isValidWslUsername, parseWslUnc } from './paths.ts'
+
+export { canonicalWslUnc }
 
 /** One workspace's stored credentials. */
 interface WorkspaceEntry {
@@ -138,13 +140,18 @@ function liveStore(): { store: WorkspaceStore; dropped: string[] } {
 }
 
 /**
- * Canonicalize any accepted WSL UNC spelling into the store's key form.
- * @param path - candidate workspace path (either UNC host form).
- * @returns the canonical UNC path, or null when the path is not a WSL UNC.
+ * A UNC workspace names its own distribution. On a drive, a tool may override
+ * the registered distribution, but the registered user belongs to that distro.
+ * Leave session and system defaults to the caller.
  */
-export function canonicalWslUnc(path: string): string | null {
-  const parsed = parseWslUnc(path)
-  return parsed === null ? null : joinUnc(parsed.distro, parsed.linuxPath)
+export function workspaceTarget(cwd: string | undefined, configured?: string) {
+  const path = cwd ?? ''
+  const unc = parseWslUnc(path)
+  if (unc) return { distro: unc.distro, username: getWorkspaceUsername(path) }
+  const stored = getWindowsWorkspace(path)
+  const distro = configured?.trim() || stored?.distro || undefined
+  const matches = distro && distro.toLowerCase() === stored?.distro?.toLowerCase()
+  return { distro, username: matches ? stored?.username : undefined }
 }
 
 /**

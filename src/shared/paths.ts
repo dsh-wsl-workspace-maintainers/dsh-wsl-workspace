@@ -167,6 +167,12 @@ export function joinUnc(distro: string, linuxPath: string): string {
   return `\\\\wsl.localhost\\${distro}${suffix}`
 }
 
+/** Shared by the browser and the store. Preserve case in the Linux directory. */
+export function canonicalWslUnc(path: string): string | null {
+  const parsed = parseWslUnc(path)
+  return parsed === null ? null : joinUnc(parsed.distro, parsed.linuxPath)
+}
+
 /**
  * Translate a Windows drive path to the drvfs mount path WSL distributions
  * conventionally expose it at (`C:\foo` → `/mnt/c/foo`). Only single-letter
@@ -242,6 +248,12 @@ export function canonicalWindowsPath(path: string): string | null {
   if (match === null) return null
   const rest = (match[2] ?? '').replace(/[\\/]+/g, '\\').replace(/\\$/, '').toLowerCase()
   return `${(match[1] ?? '').toLowerCase()}:\\${rest}`
+}
+
+/** Compare aliases without folding Linux path segments or rewriting a stored key. */
+export function workspaceKey(path: string): string {
+  const unc = parseWslUnc(path)
+  return unc ? joinUnc(unc.distro.toLowerCase(), unc.linuxPath) : canonicalWindowsPath(path) ?? path
 }
 
 /**

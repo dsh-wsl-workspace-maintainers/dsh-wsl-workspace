@@ -50,6 +50,7 @@ import {
   windowsToMntPath,
 } from './shared/paths.ts'
 import { pollWatch, directorySignature, fileSignature } from './shared/poll-watch.ts'
+import { getWindowsWorkspace } from './shared/wsl-credentials.ts'
 import { defaultDistroSync, distroRunningCached } from './shared/wsl.ts'
 import { inReferenceExecution, observeReferenceDistro, ownsReferenceWorld } from './shared/reference-world.ts'
 
@@ -252,17 +253,19 @@ export class WslFileSystem extends LocalFileSystem {
   /**
    * Resolve the distribution an absolute Linux path opens inside. The chain:
    * the caller cwd when it is a WSL UNC path, then the current tool
-   * execution's session cwd, then the configured `distro`,
-   * then the host's default distribution from the Lxss registry. The registry
-   * fallback is reserved for calls that genuinely have no session.
+   * execution's UNC cwd, then the configured distro, a drive registration
+   * and finally the system default.
    */
   private distroFor(cwd?: string): string {
     const fromCwd = parseWslUnc(cwd ?? '')
     if (fromCwd !== null) return fromCwd.distro
-    const fromExecution = parseWslUnc(this.executionCwd.getStore() ?? '')
+    const execution = this.executionCwd.getStore()
+    const fromExecution = parseWslUnc(execution ?? '')
     if (fromExecution !== null) return fromExecution.distro
     const distro = this.distro
     if (distro !== undefined && distro !== '') return distro
+    const registered = getWindowsWorkspace(execution ?? cwd ?? this.config.cwd ?? '')?.distro
+    if (registered) return registered
     const fallback = defaultDistroSync()
     if (fallback !== undefined) return fallback
     throw new FsError('wsl-fs: Linux path carries no distribution and none is configured', 'FS_IO_ERROR')

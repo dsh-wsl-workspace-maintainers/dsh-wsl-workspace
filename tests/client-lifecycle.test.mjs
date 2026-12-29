@@ -38,7 +38,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
  */
 const TEST_DEADLINE_MS = 60
 
-function fixture({ legacy = false, late = false, startService = legacy ? 'legacy' : 'ui', sidebarRight = false, records = [], roster, variantStatus = 'absent', apiHttpStatus = null, apiHangs = false, referenceBindings } = {}) {
+function fixture({ legacy = false, late = false, startService = legacy ? 'legacy' : 'ui', sidebarRight = false, records = [], workspaceList, roster, variantStatus = 'absent', apiHttpStatus = null, apiHangs = false, referenceBindings } = {}) {
   let plugin, dialog, tick;
   const subscribers = new Set();
   // The host's `variantStatus` answer, mutable so a test can move it between two reads: a generation
@@ -69,6 +69,7 @@ function fixture({ legacy = false, late = false, startService = legacy ? 'legacy
       list: { getSnapshot: () => state, subscribe: fn => { subscribers.add(fn); return () => subscribers.delete(fn); } },
     },
     workspaces: {
+      list: workspaceList,
       create: async () => { calls.push(['create']); return { workspaceId: 'w1' }; },
     },
   };
@@ -146,68 +147,25 @@ function fixture({ legacy = false, late = false, startService = legacy ? 'legacy
     console: { ...console, debug: (...args) => diagnostics.push(args) },
     AbortController,
     document: { getElementById: () => ({}), querySelector: () => ({}) },
-    // `api.ts` gives every host call a deadline, so the client needs this global. Two things about
-    // how it is supplied:
-    //
-    //  · **It is the platform's own implementation, not a stub.** A fake answering `{aborted: false}`
-    //    for ever would keep these tests green while proving nothing about the semantics the product
-    //    relies on — the same shape of false green this file's siblings exist to prevent.
-    //  · **Only the clock is shortened.** `AbortSignal.timeout` is intercepted so a 30-second deadline
-    //    becomes 60 ms, which is what lets a test actually reach the timeout branch instead of waiting
-    //    half a minute for it. Everything else — the class, `aborted`, the `abort` event, the
-    //    `reason` — is the real thing, so `instanceof AbortSignal` still holds and the branch under
-    //    test is the branch the product runs.
-    //
-    // The #52 branch had reached for `AbortController` + `setTimeout` here, because its own `call()`
-    // was built from those. This one is built from `AbortSignal.timeout`, so only the class is needed
-    // — a global handed in for machinery the source no longer uses is a global that hides the day the
-    // machinery changes.
+    // Only shorten the clock. Keep native abort events, reasons and instanceof checks.
     AbortSignal: new Proxy(AbortSignal, {
       get: (target, key) => key === 'timeout'
         ? ms => target.timeout(Math.min(ms, TEST_DEADLINE_MS))
         : Reflect.get(target, key, target),
     }),
-    // The plugin's host API calls: only the workspace record read has a shape
-    // under test, and every other route answers an empty list.
-    //
-    // `init.signal` is recorded and honoured rather than ignored: the deadline the product attaches
-    // to a call is a claim until something drives it, and a fake that drops the argument cannot tell
-    // a call that carries a deadline from one that carries none. `status` is present because the
-    // client reads it: the status leads every refusal, so a body claiming `{ok:true}` on a 404 must
-    // not be mistaken for a value.
     fetch: async (_url, init) => {
       apiSignals.push(init.signal);
       if (apiHangs) {
-        // Fetch rejects with an error named `AbortError` when its signal aborts, and the product
-        // tells that apart from a transport refusal by name, so the fake has to as well. The plain
-        // timer is this realm's, and exists because the deadline's own timer is unref'd — without
-        // something ref'd the event loop would empty and the test would end mid-call.
-        //
-        // The second timer is a bound on the fake itself, and it is not decoration: without it, a
-        // product that has **lost** its deadline leaves this promise unsettled for ever, the test
-        // never returns, and the runner cancels the tests after it
-        // (`cancelledByParent … the event loop has already resolved`). Measured by reverting
-        // `api.ts` — four unrelated tests went red from that cascade. A fake that can hang the suite
-        // is a fake that reports the defect as damage somewhere else.
-        return await new Promise((_resolve, reject) => {
-          const keepAlive = setTimeout(() => {}, 60_000)
-          const giveUp = setTimeout(() => {
-            clearTimeout(keepAlive)
-            reject(new Error(
-              `the fixture waited ${TEST_DEADLINE_MS * 20} ms and the call was never aborted: `
-              + 'the product attached no deadline to it',
-            ))
-          }, TEST_DEADLINE_MS * 20)
+        // The watchdog also keeps Node alive while the native abort timer is unref'd.
+        return new Promise((_resolve, reject) => {
+          const giveUp = setTimeout(() => reject(new Error('the call was never aborted')), TEST_DEADLINE_MS * 20);
           const abort = () => {
-            clearTimeout(keepAlive)
-            clearTimeout(giveUp)
-            const error = new Error('The operation was aborted')
-            error.name = 'AbortError'
-            reject(error)
-          }
-          if (init.signal?.aborted === true) abort()
-          else init.signal?.addEventListener('abort', abort, { once: true })
-        })
+            clearTimeout(giveUp);
+            reject(new DOMException('The operation was aborted', 'AbortError'));
+          };
+          if (init.signal?.aborted) abort();
+          else init.signal?.addEventListener('abort', abort, { once: true });
+        });
       }
       if (apiHttpStatus !== null) {
         // A non-2xx answer, with a body that is not JSON: a proxy's error page is the real case, and
@@ -220,29 +178,21 @@ function fixture({ legacy = false, late = false, startService = legacy ? 'legacy
         };
       }
       const { method, params } = JSON.parse(init.body);
-      if (method === 'referenceSession') {
-        calls.push(['referenceSession', params.sessionId]);
-        return { ok: true, status: 200, json: async () => referenceBindings === undefined
-          ? { ok: false, error: 'unknown method referenceSession' }
-          : { ok: true, value: await (referenceBindings[params.sessionId] ?? { status: 'unknown' }) } };
-      }
-      if (method === 'variantStatus') {
-        // An old host has no such case in its switch, so the route answers
-        // `{ok:false, error:'unknown method "variantStatus"'}` — which the client has to read as
-        // "this host predates the outcome", and not as a failure.
-        return {
-          ok: true,
-          status: 200,
-          json: async () => outcome === 'absent'
-            ? { ok: false, error: 'unknown method "variantStatus"' }
-            : { ok: true, value: outcome },
-        };
-      }
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({ ok: true, value: method === 'listWorkspaceRecords' ? records : [] }),
+      if (method === 'removeWorkspace') calls.push(['remove', params.path]);
+      const reply = async () => {
+        if (method === 'referenceSession') {
+          calls.push(['referenceSession', params.sessionId]);
+          return referenceBindings === undefined
+            ? { ok: false, error: 'unknown method referenceSession' }
+            : { ok: true, value: await (referenceBindings[params.sessionId] ?? { status: 'unknown' }) };
+        }
+        if (method === 'variantStatus') return outcome === 'absent'
+          ? { ok: false, error: 'unknown method "variantStatus"' }
+          : { ok: true, value: outcome };
+        if (method === 'listWorkspaceRecords') return { ok: true, value: typeof records === 'function' ? await records() : records };
+        return { ok: true, value: [] };
       };
+      return { ok: true, status: 200, json: reply };
     },
   });
   plugin.apply(ctx);
@@ -260,8 +210,81 @@ function fixture({ legacy = false, late = false, startService = legacy ? 'legacy
   };
 }
 
+test('workspace reconciliation keeps UNC aliases and distinguishes Linux case', async () => {
+  const key = '\\\\wsl.localhost\\Debian\\home\\Repo';
+  const other = '\\\\wsl.localhost\\Debian\\home\\repo';
+  for (const path of [key, key + '\\', '//wsl$/debian/home/Repo', '\\\\wsl$\\Debian\\home\\Repo']) {
+    const f = fixture({
+      workspaceList: { getSnapshot: () => ({ items: [{ path }] }) },
+      records: [{ path: key }, { path: other }],
+    });
+    await flush();
+    f.dispose();
+    assert.deepEqual(f.calls.filter(([op]) => op === 'remove'), [['remove', other]], path);
+  }
+});
+
 for (const legacy of [true, false]) {
   const line = legacy ? 'legacy' : 'current';
+
+  test(line + ': only the newest workspace response can bind or retire a registration', async () => {
+    const cwd = 'R:\\Sample\\Workspace';
+    const registered = [{ path: 'r:\\sample\\workspace', distro: 'Debian' }];
+    for (const adding of [false, true]) {
+      const reads = [];
+      let changed;
+      const f = fixture({ legacy, records: () => new Promise(resolve => reads.push(resolve)),
+        workspaceList: {
+          getSnapshot: () => ({ items: [{ path: cwd }] }),
+          subscribe: notify => { changed = notify; return () => { changed = undefined; }; },
+        },
+      });
+      f.summary.blank = false;
+      f.summary.cwd = cwd;
+      await flush();
+      changed();
+      await flush();
+      assert.equal(reads.length, 2);
+      reads[1](adding ? registered : []);
+      await flush();
+      reads[0]([...(adding ? [] : registered), { path: 'R:\\Stale' }]);
+      await flush();
+      f.summary.blank = true;
+      f.emit();
+      await flush();
+      f.dispose();
+      assert.deepEqual(f.selected(), adding ? ['wsl-standard'] : [], 'late snapshot replaced the latest binding');
+      assert.ok(!f.calls.some(([op]) => op === 'remove'), 'a stale read requested removal');
+    }
+  });
+
+  test(line + ': a successful drive registration wins over a read already in flight', async () => {
+    const old = Promise.withResolvers();
+    const f = fixture({ legacy, records: () => old.promise });
+    f.summary.blank = false;
+    f.summary.cwd = 'R:/Sample';
+    await flush();
+    assert.equal(await f.dialog.createWorkspace('/mnt/r/Sample', undefined, 'Debian'), undefined);
+    old.resolve([]);
+    await flush();
+    f.summary.blank = true;
+    f.emit();
+    await flush();
+    f.dispose();
+    assert.deepEqual(f.selected(), ['wsl-standard']);
+  });
+
+  test(line + ': a disposed client never binds or prunes on a late reply', async () => {
+    const read = Promise.withResolvers();
+    const f = fixture({ legacy, records: () => read.promise,
+      workspaceList: { getSnapshot: () => ({ items: [{ path: 'R:\\Elsewhere' }] }) } });
+    f.summary.cwd = 'R:\\Late';
+    await flush();
+    f.dispose();
+    read.resolve([{ path: 'R:\\Late', distro: 'Debian' }]);
+    await flush();
+    assert.deepEqual(f.calls, []);
+  });
 
   test(`${line}: apply() survives a runtime that exposes no version-specific service`, async () => {
     const f = fixture({ legacy, late: true, startService: 'none' });

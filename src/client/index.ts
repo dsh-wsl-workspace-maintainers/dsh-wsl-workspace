@@ -34,7 +34,7 @@ import { mountWorkspaceMenuExit } from './workspaceMenuExit.ts'
 import { raiseWslNotice, WslNoticeOverlay } from './notice.tsx'
 import { ensureStyles } from './styles.ts'
 import { zh, en } from './locales.ts'
-import { canonicalWindowsPath, isWslUnc, joinUnc, mntToWindowsPath } from '../shared/paths.ts'
+import { canonicalWindowsPath, isWslUnc, joinUnc, mntToWindowsPath, workspaceKey } from '../shared/paths.ts'
 import { distroOfWorkspace, isWslWorkspace, mountReferenceNavigation, referenceCoordinate, referenceSourceWorld, type ReferenceSession } from './references.ts'
 
 /** Required services (cordis fiber inject). */
@@ -129,13 +129,24 @@ interface WslLegacyConnection {
     }
   }
 }
-/**
- * Mount the sidebar action and the auto-binding effect.
- * @param ctx - the browser plugin context.
- */
-export function apply(ctx: ClientContext): void {
-  const workspaces = ctx.get('workspaces') as unknown as WslWorkspacesFace
-  const sessions = ctx.get('sessions') as unknown as WslSessionsFace
+/** Only an on-screen change from a WSL preset to a plain one is a user exit. */
+function bindingDecision(
+  current: string | undefined,
+  previous: string | undefined,
+  onScreen: boolean,
+  defaultPreset: string | undefined,
+  variants: ReadonlySet<string>,
+): string | undefined {
+  if (current?.startsWith('wsl-')) return undefined
+  if (onScreen && previous?.startsWith('wsl-') && current !== undefined) return 'exit'
+  const base = current === LEGACY_WSL_PRESET_ID ? defaultPreset ?? 'standard' : current ?? defaultPreset
+  if (!base || base === LEGACY_WSL_PRESET_ID || base.startsWith('wsl-')) return undefined
+  const target = 'wsl-' + base.toLowerCase()
+  return variants.has(target) ? target : undefined
+}
+
+/** Resolve both DSH service generations lazily. No binding policy lives here. */
+function sessionHost(ctx: ClientContext, workspaces: WslWorkspacesFace, sessions: WslSessionsFace) {
   // Version-dependent services are resolved ON USE - never through `inject`
   // (a release without the service would refuse to mount the plugin at all)
   // and never once at apply time. This plugin applies before the UI domain
@@ -232,6 +243,16 @@ export function apply(ctx: ClientContext): void {
     }
   }
 
+  return { listAgentPresets, selectAgentPreset, resolveSessionStarter, getAgentPreset, noteAgentPresetCompat }
+}
+
+/** Mount the sidebar and session binding subscriptions. */
+export function apply(ctx: ClientContext): void {
+  const workspaces = ctx.get('workspaces') as unknown as WslWorkspacesFace
+  const sessions = ctx.get('sessions') as unknown as WslSessionsFace
+  const { listAgentPresets, selectAgentPreset, resolveSessionStarter, getAgentPreset, noteAgentPresetCompat } =
+    sessionHost(ctx, workspaces, sessions)
+
   ensureStyles()
 
   ctx.effect(
@@ -252,6 +273,8 @@ export function apply(ctx: ClientContext): void {
   // stores it at registration time; a reference that leaves the drive mounts can
   // only be opened through that distribution's UNC share (issue #49).
   let driveDistros = new Map<string, string>()
+  // A local write also supersedes snapshots already in flight.
+  let workspaceRevision = 0
 
   // Why each `wsl-*` variant the roster carries is broken, kept beside the
   // healthy ids instead of being filtered away with them: the roster's own
@@ -337,6 +360,7 @@ export function apply(ctx: ClientContext): void {
     } catch (error) {
       return error instanceof Error ? error.message : String(error)
     }
+    workspaceRevision++
     const canonical = canonicalWindowsPath(removed)
     if (canonical !== null) {
       wslWindowsPaths = new Set([...wslWindowsPaths].filter(key => key !== canonical))
@@ -445,6 +469,7 @@ export function apply(ctx: ClientContext): void {
           // The browser binding below recognizes the drive cwd as WSL.
           const view = await workspaces.create({ path: winPath })
           await registerWindowsApi(linuxPath, distro, username)
+          workspaceRevision++
           const canonical = canonicalWindowsPath(winPath)
           if (canonical !== null) {
             wslWindowsPaths = new Set(wslWindowsPaths).add(canonical)
@@ -457,6 +482,7 @@ export function apply(ctx: ClientContext): void {
         const uncPath = joinUnc(distro, linuxPath)
         const view = await workspaces.create({ path: uncPath })
         await setWorkspaceUserApi(uncPath, username)
+        workspaceRevision++
         await startSession(view.workspaceId)
         noticeCreated()
         return undefined
@@ -511,11 +537,13 @@ export function apply(ctx: ClientContext): void {
   // host refuses non-blank sessions (agent-preset-locked), so the swap is
   // attempted at most a few times per session.
   ctx.effect(() => {
+    let disposed = false
+    let rosterRevision = 0
     const inFlight = new Set<string>()
     const attempts = new Map<string, number>()
     // The preset each session was last seen with, so a move from `wsl-*` back to
     // a plain mode can be recognised as the user's own choice.
-    const lastPreset = new Map<string, string>()
+    const lastPreset = new Map<string, { cwd: string; preset: string }>()
     const MAX_ATTEMPTS = 3
     // Healthy `wsl-<mode>` variant ids plus the roster's default preset id
     // (what a session with no explicit choice gets). Refreshed periodically
@@ -523,10 +551,9 @@ export function apply(ctx: ClientContext): void {
     let variants = new Set<string>()
     let defaultPreset: string | undefined
     const refreshRoster = (): void => {
-      void listAgentPresets().then((result: {
-        ok: boolean; presets: { id: string; broken?: string; isDefault?: boolean }[]
-      }) => {
-        if (!result.ok) return
+      const revision = ++rosterRevision
+      void listAgentPresets().then(result => {
+        if (disposed || revision !== rosterRevision || !result.ok) return
         variants = new Set(result.presets
           .filter((entry: { id: string; broken?: string }) =>
             entry.broken === undefined && entry.id.startsWith('wsl-'))
@@ -556,15 +583,6 @@ export function apply(ctx: ClientContext): void {
       })
     }
     refreshRoster()
-    /**
-     * The store key as the browser can compute it: the host's workspace paths
-     * arrive in the same two shapes the store is keyed by, and both sides need
-     * one spelling before they can be compared.
-     * @param path - a workspace path in any spelling.
-     * @returns the comparable key.
-     */
-    const storeKey = (path: string): string =>
-      isWslUnc(path) ? path.replace(/[\\/]+/g, '\\').toLowerCase() : canonicalWindowsPath(path) ?? path
     /** Whether this page has ever seen a non-empty host workspace list. */
     let seenNonEmptyHostList = false
     /**
@@ -604,9 +622,9 @@ export function apply(ctx: ClientContext): void {
     const reconcileRegistrations = (records: WslWorkspaceRecord[]): void => {
       const state = workspaces.list?.getSnapshot()
       if (state === undefined || !Array.isArray(state.items) || !hostListSettled(state.items)) return
-      const hosted = new Set(state.items.map(item => storeKey(item.path)))
+      const hosted = new Set(state.items.map(item => workspaceKey(item.path)))
       for (const record of records) {
-        if (hosted.has(storeKey(record.path))) continue
+        if (hosted.has(workspaceKey(record.path))) continue
         // A failed removal is not retried here: the next refresh re-reads the
         // store and re-asks, and a registration that outlived its workspace is
         // worse than one that takes a minute longer to go.
@@ -614,7 +632,9 @@ export function apply(ctx: ClientContext): void {
       }
     }
     const refreshWorkspaces = (): void => {
-      void listWorkspaceRecordsApi().then((records: WslWorkspaceRecord[]) => {
+      const revision = ++workspaceRevision
+      void listWorkspaceRecordsApi().then(records => {
+        if (disposed || revision !== workspaceRevision) return
         const keys = new Set<string>()
         const distros = new Map<string, string>()
         for (const record of records) {
@@ -628,7 +648,7 @@ export function apply(ctx: ClientContext): void {
         // Same late-input rule as the roster: the `/mnt/<drive>` key set
         // decides binding for drive-cwd sessions.
         maybeBind()
-        reconcileRegistrations(records)
+        if (!disposed && revision === workspaceRevision) reconcileRegistrations(records)
       }).catch(() => {
         // A failed store read leaves the previous sets; sessions stay on
         // their current composition until the next refresh.
@@ -636,62 +656,41 @@ export function apply(ctx: ClientContext): void {
     }
     refreshWorkspaces()
     const maybeBind = (): void => {
+      if (disposed) return
       const state = sessions.list.getSnapshot()
       for (const id of state.ids) {
         const summary = state.byId[id]
         if (summary === undefined || !summary.blank || summary.cwd === undefined) continue
-        // A session belongs to the WSL world when its cwd is a WSL UNC path,
-        // or a Windows drive path registered as a `/mnt/<drive>` workspace
-        // (9P cannot serve drvfs, so those workspaces carry drive cwds).
-        const canonical = canonicalWindowsPath(summary.cwd)
-        const isWsl = isWslUnc(summary.cwd)
-          || (canonical !== null && wslWindowsPaths.has(canonical))
-        if (!isWsl) continue
-        // A session the user took out of the WSL world stays out: without this the
-        // scan below would recompose it on the next tick (issue #129's session exit).
-        if (hasOptedOut(id)) continue
+        if (!isWslWorkspace(summary.cwd, wslWindowsPaths) || hasOptedOut(id)) continue
+        const requestedCwd = summary.cwd
         const current = getAgentPreset(summary)
-        // A blank session that moved off a `wsl-*` variant got there by the user:
-        // the mode picker is the only control a blank session actually exposes
-        // (the host renders no row menu for one), and the binder below would
-        // otherwise recompose it on the next tick and make the picker look broken.
-        const previous = lastPreset.get(id)
-        lastPreset.set(id, current ?? '')
-        // Only the session on screen: its picker is what a plain value can come
-        // from. A `wsl-*` → plain change on any other blank session is the host
-        // handing back a default after a roster change, not somebody choosing.
-        if ((summary.retainedBy?.mainView ?? 0) > 0
-          && previous !== undefined && previous.startsWith('wsl-')
-          && current !== undefined && !current.startsWith('wsl-')) {
+        const cwd = workspaceKey(requestedCwd)
+        const last = lastPreset.get(id)
+        const previous = last?.cwd === cwd ? last.preset : undefined
+        const decision = bindingDecision(current, previous, (summary.retainedBy?.mainView ?? 0) > 0, defaultPreset, variants)
+        lastPreset.set(id, { cwd, preset: current ?? '' })
+        if (decision === undefined) continue
+        if (decision === 'exit') {
           optOutSession(id)
-          // The pass that recognises the user's choice must not also undo it:
-          // the binding below would run on the same tick, before the opt-out
-          // check got another look at this session.
           continue
         }
-        if (current !== undefined && current.startsWith('wsl-')) continue
-        // Legacy standalone `wsl` (now folded into the variants): remap it to
-        // the default mode's variant, since the standalone preset no longer
-        // exists in the roster.
-        const base = current === LEGACY_WSL_PRESET_ID
-          ? (defaultPreset ?? 'standard')
-          : (current ?? defaultPreset)
-        if (base === undefined || base === LEGACY_WSL_PRESET_ID || base.startsWith('wsl-')) continue
-        const target = `wsl-${base.toLowerCase()}`
-        if (!variants.has(target)) continue
+        const target = decision
         if (inFlight.has(id) || (attempts.get(id) ?? 0) >= MAX_ATTEMPTS) continue
         inFlight.add(id)
         void selectAgentPreset(id, target)
-          .then((result: { ok: boolean }) => {
-            if (result.ok) noteAgentPresetCompat(id, target)
+          .then(result => {
+            if (!result.ok) {
+              attempts.set(id, (attempts.get(id) ?? 0) + 1)
+              return
+            }
+            if (disposed) return
+            const latest = sessions.list.getSnapshot().byId[id]
+            if (latest?.blank && latest.cwd && workspaceKey(latest.cwd) === cwd && !hasOptedOut(id)
+              && isWslWorkspace(latest.cwd, wslWindowsPaths) && getAgentPreset(latest) === current) {
+              noteAgentPresetCompat(id, target)
+            }
           })
-          .catch(() => {
-            // A refused or aborted swap (session already produced output,
-            // roster churn, reconnect) leaves the session on its current
-            // composition; count the attempt so a stuck session stops
-            // retrying after MAX_ATTEMPTS.
-            attempts.set(id, (attempts.get(id) ?? 0) + 1)
-          })
+          .catch(() => { attempts.set(id, (attempts.get(id) ?? 0) + 1) })
           .finally(() => {
             inFlight.delete(id)
           })
@@ -728,6 +727,7 @@ export function apply(ctx: ClientContext): void {
       refreshWorkspaces()
     }, 60_000)
     return () => {
+      disposed = true
       unsubscribe()
       unsubscribeWorkspaces()
       window.clearInterval(timer)

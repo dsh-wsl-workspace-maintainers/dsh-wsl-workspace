@@ -375,6 +375,8 @@ describe('target and argv resolution', () => {
 
   it('maps a UNC target back to its Linux spelling', () => {
     assert.equal(linuxTarget('\\\\wsl.localhost\\Ubuntu\\home\\mille\\ws'), '/home/mille/ws')
+    assert.equal(linuxTarget('//wsl$/Ubuntu/home', 'ubuntu'), '/home')
+    assert.throws(() => linuxTarget('//wsl$/Alpine/home', 'Debian'), /Alpine.*Debian/)
     assert.equal(linuxTarget('src'), 'src')
     assert.equal(linuxTarget(undefined), '')
   })

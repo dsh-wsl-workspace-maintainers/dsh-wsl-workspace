@@ -28,6 +28,8 @@ import { EventEmitter } from 'node:events'
 
 import type { SubprocessHandle } from '@deepseek-ai/dsh-subprocess'
 import { BOOTSTRAP_COMMAND, RECORD_TAG, STATE_TAG } from '../src/host/wsl-bash-protocol.ts'
+import { apply as applyBash } from '../src/host/wsl-bash-tool.ts'
+import { fakeContext } from './support/fake-context.ts'
 import { WslBashSession, type WslBashSpawnHost, type WslBashSessionSpec } from '../src/host/wsl-bash-session.ts'
 
 /** One scripted outcome for a command. `silent` never answers; `exit` ends the shell instead. */
@@ -139,6 +141,27 @@ function spec(): WslBashSessionSpec {
 
 const BOOT: Answer = {}
 const tick = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+
+test('a live shell accepts aliases but never executes in a different workspace', async () => {
+  const { host, shells } = fakeHost(() => BOOT)
+  let execute!: (args: unknown, exec: unknown) => Promise<unknown>
+  const tools = { register(tool: { execute: typeof execute }) { execute = tool.execute } }
+  let dispose!: () => void
+  const ctx = { effect: (fn: () => () => void) => { dispose = fn() } }
+  applyBash(fakeContext({ ...host, tools }))
+  const run = (cwd: string, workdir?: string) => execute(
+    { command: 'pwd', description: 'check workspace', ...(workdir ? { workdir } : {}) },
+    { agent: { ctx, id: 'fixed', session: { header: { cwd } } } },
+  )
+  try {
+    await run('//wsl.localhost/Debian/repo')
+    await run('//wsl$/Debian/repo/')
+    await assert.rejects(run('//wsl$/Debian/repo', '//wsl$/Alpine/repo'), /Alpine.*Debian/)
+    await assert.rejects(run('//wsl$/Debian/Repo'), /workspace changed/)
+    assert.equal(shells.length, 1)
+    assert.deepEqual(shells[0]!.frames.map(commandOf), [BOOTSTRAP_COMMAND, 'pwd', 'pwd'])
+  } finally { dispose?.() }
+})
 
 test('one command round-trips, and the frame echo never reaches the answer', async () => {
   const { host, shells } = fakeHost(command =>

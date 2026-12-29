@@ -36,8 +36,8 @@
  */
 
 import { spawn } from 'node:child_process'
-import { isValidWslUsername, joinUnc, parseWslUnc, windowsToMntPath } from '../shared/paths.ts'
-import { getWindowsWorkspace, getWorkspaceUsername } from '../shared/wsl-credentials.ts'
+import { isValidWslUsername, parseWslUnc, windowsToMntPath } from '../shared/paths.ts'
+import { workspaceTarget } from '../shared/wsl-credentials.ts'
 import { READINESS_COPY_KEY, bridgeReadiness, readinessReassertion } from '../shared/wsl-env.ts'
 import { defaultDistroSync } from '../shared/wsl.ts'
 
@@ -82,41 +82,19 @@ function resolveDistro(uncDistro: string | undefined, storedDistro: string | und
  * @returns the username, or undefined for the distribution default user.
  */
 function resolveUser(storedUser: string | undefined): string | undefined {
-  const fromEnv = process.env.DSH_WSL_USER
+  const source = process.env.DSH_WSL_DISTRO
+  const fromEnv = !source || source.toLowerCase() === distro.toLowerCase() ? process.env.DSH_WSL_USER : undefined
   const user = fromEnv !== undefined && fromEnv !== '' ? fromEnv : storedUser
   if (user === undefined || user === '') return undefined
   if (!isValidWslUsername(user)) fail(`persistent shell: refusing the malformed username "${user}"`)
   return user
 }
 
-/**
- * The workspace coordinates this cwd has a stored entry for, if any.
- *
- * A UNC cwd names its distribution itself and only carries a user; a Windows-drive cwd
- * (`/mnt/<drive>` workspace) names neither, so both come from the entry the dialog wrote.
- * An absent entry is an empty answer, never a guess.
- * @param cwd - this process's working directory.
- * @param unc - the parsed UNC form of that cwd, when it is one.
- * @returns the stored username and/or distribution.
- */
-function storedCoordinates(cwd: string, unc: { distro: string, linuxPath: string } | null): { username?: string, distro?: string } {
-  if (unc !== null) {
-    const username = getWorkspaceUsername(joinUnc(unc.distro, unc.linuxPath))
-    return username === undefined ? {} : { username }
-  }
-  const entry = getWindowsWorkspace(cwd)
-  if (entry === undefined) return {}
-  return {
-    ...entry.username === undefined ? {} : { username: entry.username },
-    ...entry.distro === undefined ? {} : { distro: entry.distro },
-  }
-}
-
 const cwd = process.cwd()
 const unc = parseWslUnc(cwd)
-const stored = storedCoordinates(cwd, unc)
+const stored = workspaceTarget(cwd)
 const distro = resolveDistro(unc?.distro, stored.distro)
-const user = resolveUser(stored.username)
+const user = resolveUser(stored.distro?.toLowerCase() === distro.toLowerCase() ? stored.username : undefined)
 // The PTY's cwd is what `wsl.exe` inherits; it accepts both the UNC form of its
 // own filesystem and a drive path (mapped to `/mnt/<drive>`), so it is handed
 // through unchanged and only the login shell's `cd` needs the Linux spelling.

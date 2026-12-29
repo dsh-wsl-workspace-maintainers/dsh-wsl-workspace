@@ -78,8 +78,8 @@ function outcome(value) {
  * distribution on this machine would answer a shape the session never had (`defaultDistroSync()` is
  * `undefined` on the Linux runner and a real name on a maintainer machine, which is not a reading).
  */
-function bashOf(cwd) {
-  const spec = buildSessionSpec({ ...PROBE_CONFIG, distro: '' }, cwd)
+function bashOf(cwd, distro = '') {
+  const spec = buildSessionSpec({ ...PROBE_CONFIG, distro }, cwd)
   if (spec === undefined) return { kind: 'refused' }
   const at = (flag) => {
     const index = spec.argv.indexOf(flag)
@@ -175,7 +175,7 @@ async function run(shape, provider) {
     for (const [key, value] of Object.entries(shape.sessionEnv)) process.env[key] = value
     process.env.DSH_HOME = home
     if (provider === 'search') return searchOf(shape.cwd, shape.configured)
-    if (provider === 'bash') return bashOf(shape.cwd)
+    if (provider === 'bash') return bashOf(shape.cwd, shape.configured)
     if (provider === 'terminal') return terminalOf(shape.cwd)
     return await skillsOf(shape.cwd)
   } finally {
@@ -266,6 +266,44 @@ test('the registry arithmetic bites in both directions', async () => {
   const drift = judge(shape, 'search', { kind: 'world', distro: DRIVE_DISTRO, linuxCwd: '/mnt/f/WRONG' })
   assert.equal(drift.length, 1, 'a provider answering a different Linux directory must redden')
   assert.match(drift[0], /linuxCwd/)
+})
+
+test('bash and search honor UNC, then tool config, then drive registration', () => {
+  for (const [cwd, config, distro, linuxCwd] of [
+    ['\\\\wsl.localhost\\Debian\\repo', 'Configured', 'Debian', '/repo'],
+    ['//wsl$/Debian/repo', 'Configured', 'Debian', '/repo'],
+    [DRIVE_CWD, 'Configured', 'Configured', '/mnt/f/TechEnergy/Code/Scanner'],
+    [DRIVE_CWD, '   ', DRIVE_DISTRO, '/mnt/f/TechEnergy/Code/Scanner'],
+    ['/repo', 'Configured', 'Configured', '/repo'],
+  ]) {
+    for (const resolve of [bashOf, searchOf]) {
+      assert.deepEqual(resolve(cwd, config), { kind: 'world', distro, linuxCwd }, resolve.name + ' ' + cwd)
+    }
+  }
+})
+
+test('a drive username travels only with its own distribution, even without session env', () => {
+  const saved = [process.env.DSH_WSL_DISTRO, process.env.DSH_WSL_USER]
+  try {
+    delete process.env.DSH_WSL_DISTRO
+    delete process.env.DSH_WSL_USER
+    const spec = buildSessionSpec(PROBE_CONFIG, DRIVE_CWD)
+    assert.deepEqual(spec.argv.slice(0, 5), ['wsl.exe', '-d', DRIVE_DISTRO, '-u', 'g1user'])
+    assert.equal(spec.env.DSH_WSL_DISTRO, DRIVE_DISTRO)
+    assert.equal(spec.env.DSH_WSL_USER, 'g1user')
+    process.env.DSH_WSL_DISTRO = DRIVE_DISTRO
+    process.env.DSH_WSL_USER = 'ambient'
+    const override = buildSessionSpec({ ...PROBE_CONFIG, distro: 'Configured' }, DRIVE_CWD)
+    assert.equal(override.argv.includes('-u'), false)
+    assert.equal(override.env.DSH_WSL_USER, undefined)
+    assert.equal(resolveTarget(DRIVE_CWD, 'Configured').username, undefined)
+    assert.equal(resolveTarget(DRIVE_CWD, DRIVE_DISTRO).username, 'g1user')
+  } finally {
+    for (const [i, key] of ['DSH_WSL_DISTRO', 'DSH_WSL_USER'].entries()) {
+      if (saved[i] === undefined) delete process.env[key]
+      else process.env[key] = saved[i]
+    }
+  }
 })
 
 test('the drive registration the session env reads is the one the store holds', async () => {

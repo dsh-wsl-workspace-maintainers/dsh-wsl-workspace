@@ -45,6 +45,7 @@ import type {
 import { Context } from '@deepseek-ai/cordis'
 
 import { isAbsoluteLinuxPath, parseWslUnc, windowsToMntPath } from '../shared/paths.ts'
+import { getWindowsWorkspace } from '../shared/wsl-credentials.ts'
 import { defaultDistroSync } from '../shared/wsl.ts'
 
 /** Provider config: the distribution to run in, and where `wsl.exe` lives. */
@@ -113,21 +114,11 @@ export function launchTargetOf (cwd: string, fallbackDistro: string | undefined)
   const unc = parseWslUnc(cwd)
   if (unc !== null) return { distro: unc.distro, linuxCwd: unc.linuxPath }
   const mnt = windowsToMntPath(cwd)
-  if (mnt !== null) {
-    const distro = fallbackDistro ?? defaultDistroSync()
-    if (distro === undefined || distro === '') {
-      throw new Error(`wsl-subprocess: no distribution for ${cwd} — the workspace did not record one`)
-    }
-    return { distro, linuxCwd: mnt }
-  }
-  if (isAbsoluteLinuxPath(cwd)) {
-    const distro = fallbackDistro ?? defaultDistroSync()
-    if (distro === undefined || distro === '') {
-      throw new Error(`wsl-subprocess: no distribution for ${cwd} — the workspace did not record one`)
-    }
-    return { distro, linuxCwd: cwd }
-  }
-  throw new Error(`wsl-subprocess: ${cwd} is outside the WSL execution world`)
+  const linuxCwd = mnt ?? (isAbsoluteLinuxPath(cwd) ? cwd : undefined)
+  if (linuxCwd === undefined) throw new Error(`wsl-subprocess: ${cwd} is outside the WSL execution world`)
+  const distro = fallbackDistro ?? (mnt === null ? undefined : getWindowsWorkspace(cwd)?.distro) ?? defaultDistroSync()
+  if (!distro) throw new Error(`wsl-subprocess: no distribution for ${cwd} — the workspace did not record one`)
+  return { distro, linuxCwd }
 }
 
 /**

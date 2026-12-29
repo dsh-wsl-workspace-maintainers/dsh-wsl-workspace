@@ -1,5 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync, writeFileSync, unlinkSync, rmdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { launchTargetOf } from '../src/host/wsl-subprocess.ts'
 import { Context } from '@deepseek-ai/cordis'
 import type { ToolDispatchExecution, ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import { WslFileSystem } from '../src/fs.ts'
@@ -91,6 +95,28 @@ test('default-distro selection is observed at execution time, not recomputed by 
   } finally { cp.execFileSync = original; syncBuiltinESMExports() }
 })
 
+
+test('a registered drive selects the same file and subprocess target without a default', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'drive-selection-'))
+  const path = join(home, 'wsl-workspaces.json')
+  const before = process.env.DSH_HOME
+  writeFileSync(path, JSON.stringify({ 'r:\\project': { distro: 'Registered' } }))
+  process.env.DSH_HOME = home
+  t.after(() => {
+    if (before === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = before
+    unlinkSync(path)
+    rmdirSync(home)
+  })
+  const cwd = 'R:/Project'
+  const ctx = referenceWorldRegistry(new Context())
+  await ctx.plugin(WslFileSystem, {})
+  await ctx.serial('agent/created', { agent: { session: { id: 'drive-session', header: { cwd } } }, source: 'create' } as never)
+  const { referenceBinding } = await import('../src/shared/reference-world.ts')
+  assert.deepEqual(referenceBinding('drive-session'), { status: 'bound', distro: 'Registered' })
+  assert.deepEqual(launchTargetOf(cwd, undefined), { distro: 'Registered', linuxCwd: '/mnt/r/Project' })
+  assert.equal(launchTargetOf(cwd, 'Configured').distro, 'Configured')
+})
 
 test('a newly composed WSL agent publishes its provider coordinate before any tool call', async () => {
   const { createScope, scopeTarget } = await import('@deepseek-ai/dsh-scope')
