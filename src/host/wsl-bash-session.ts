@@ -268,6 +268,14 @@ export class WslBashSession {
   /** The frame in flight, for the echo filter the spill file shares with the answer. */
   private framePayload: string | undefined
   private frameStdinPayload: string | undefined
+  /**
+   * Stdin files staged by frames that have not yet written their completion record.
+   *
+   * A settled frame removed its own file before printing the record. Anything still in this set
+   * when the shell is killed belongs to a frame that never reached its `rm -f`, so {@link kill}
+   * removes it before any replacement shell starts.
+   */
+  private readonly pendingStdinPaths = new Set<string>()
   private journal = ''
   private functionsBody = ''
   private functionCount: number | undefined
@@ -525,10 +533,13 @@ export class WslBashSession {
     const watch: FrameWatch = { startedAt: Date.now(), lastBytes: this.out.length + this.err.length, lastLookAt: 0, ownTerminal, looks: 0, failed: 0, witnessed: false, viaRoot: false }
     this.framePayload = frame.payload
     this.frameStdinPayload = frame.stdinPayload
+    if (frame.stdinPath !== undefined) this.pendingStdinPaths.add(frame.stdinPath)
     stdin.write(frame.line)
     for (;;) {
       const done = readCompletion(this.out, frame.nonce)
       if (done !== undefined) {
+        // The shell ran its own `rm -f` before writing this completion record; nothing to clean.
+        if (frame.stdinPath !== undefined) this.pendingStdinPaths.delete(frame.stdinPath)
         // stderr travels on its own pipe, so the completion record on stdout can arrive first: the wait
         // has to happen **before** either stream is taken, or it waits for nothing (measured on the src
         // plane: `echo oops >&2` came back `(no output)` and those bytes landed in the next call's
@@ -1015,13 +1026,52 @@ export class WslBashSession {
     }
   }
 
-  /** Terminate the current child, if any, and wait for the seam to report it gone. */
+  /** Terminate the current child, wait for it to go, then clear stdin files of frames that never settled. */
   private async kill(): Promise<void> {
     const handle = this.handle
     this.handle = undefined
-    if (handle === undefined) return
-    handle.terminate()
-    await handle.done.catch(() => undefined)
+    if (handle !== undefined) {
+      handle.terminate()
+      await handle.done.catch(() => undefined)
+    }
+    // Runs even when the child was already gone (`handle === undefined`): staged files outlive it.
+    await this.removeStagedStdin()
+  }
+
+  /**
+   * Remove stdin files of frames killed before they could run their own `rm -f`.
+   *
+   * Only called after the session shell itself has been terminated (or is already gone), so a
+   * running command can never be given an empty stdin file underneath it. Runs before `rebuild()`
+   * spawns the replacement shell, and is bounded by its own deadline so cleanup can never hold
+   * `dispose()` or `run()` open. Best effort: a failed cleanup is swallowed rather than masking
+   * the call's own outcome, and staged names are nonce-derived so leftovers are attributable.
+   */
+  private async removeStagedStdin(): Promise<void> {
+    if (this.pendingStdinPaths.size === 0) return
+    const paths = [...this.pendingStdinPaths]
+    this.pendingStdinPaths.clear()
+    if (this.spec.reaperArgv.length === 0) return
+    const script = `rm -f -- ${paths.map(path => `'${path}'`).join(' ')}`
+    const env: Record<string, string> = { ...this.spec.env }
+    // Like every other helper here, it must not carry the session token it helps clean up after.
+    delete env.DSH_WSL_SESSION
+    const watchdog = deadline(undefined, this.spec.bootTimeoutMs, 'WSL_BASH_STDIN_CLEANUP')
+    try {
+      const handle = this.ctx.subprocess.spawn({
+        argv: [...this.spec.reaperArgv, script],
+        cwd: this.spec.cwd,
+        env,
+        stdio: { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' },
+        graceMs: this.spec.graceMs,
+        signal: watchdog.signal,
+      })
+      await handle.done.catch(() => undefined)
+    } catch {
+      // A host that cannot spawn the cleanup leaves at most the nonce-named file; never mask kill.
+    } finally {
+      watchdog[Symbol.dispose]()
+    }
   }
 }
 

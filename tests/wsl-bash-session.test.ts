@@ -45,7 +45,8 @@ interface Answer {
 
 /** The command text a frame line carries (its payload is base64 inside the `eval`). */
 function commandOf(frame: string): string {
-  return Buffer.from(/printf %s '([A-Za-z0-9+/=]+)' \| base64 -d/.exec(frame)?.[1] ?? '', 'base64').toString('utf8')
+  // Anchor on the eval payload: a stdin-bearing frame also has an earlier base64 `printf` for stdin.
+  return Buffer.from(/eval "\$\(printf %s '([A-Za-z0-9+/=]+)' \| base64 -d\)"/.exec(frame)?.[1] ?? '', 'base64').toString('utf8')
 }
 
 /** The nonce a frame line will answer with (printed beside `$__dsh_status`). */
@@ -305,4 +306,73 @@ test('a disposed session refuses further work and takes its shell down', async (
   assert.equal(shells[0]!.terminated, true, 'dispose terminates the child rather than leaking it')
   await assert.rejects(session.run('echo hi', 1_000), /the session is closed/,
     'a disposed session must fail loudly, not queue work onto a shell nobody owns')
+})
+
+/** Spawn wrapper that answers `reaper` helper scripts locally and records `rm -f` stdin cleanups. */
+function trackingReaperHost(script: (command: string) => Answer): {
+  host: WslBashSpawnHost
+  shells: FakeShell[]
+  stdinCleanups: string[]
+  events: string[]
+} {
+  const base = fakeHost(script)
+  const stdinCleanups: string[] = []
+  const events: string[] = []
+  const innerSpawn = base.host.subprocess.spawn
+  base.host.subprocess.spawn = request => {
+    const { argv, env } = request as { argv: readonly string[]; env: Record<string, string> }
+    if (argv[0] === 'reaper') {
+      const body = argv.at(-1) ?? ''
+      if (body.startsWith('rm -f --')) {
+        stdinCleanups.push(body)
+        events.push('stdin-cleanup')
+        assert.equal(env.DSH_WSL_SESSION, undefined, 'stdin cleanup helper must not inherit the session token')
+        return { done: Promise.resolve({ exitCode: 0 }) } as unknown as SubprocessHandle
+      }
+      events.push(body.includes('/proc/4242/environ') && body.includes('kill -KILL') ? 'linux-shell' : 'reap')
+      return { done: Promise.resolve({ exitCode: 0 }), stdout: undefined } as unknown as SubprocessHandle
+    }
+    events.push('spawn-launcher')
+    const handle = innerSpawn(request)
+    const shell = base.shells.at(-1)!
+    const terminate = shell.terminate.bind(shell)
+    shell.terminate = () => { events.push('terminate-launcher'); terminate() }
+    return handle
+  }
+  return { host: base.host, shells: base.shells, stdinCleanups, events }
+}
+
+test('a stdin frame that settles normally cleans its own file and never needs session cleanup', async () => {
+  const { host, stdinCleanups } = trackingReaperHost(command => (command === BOOTSTRAP_COMMAND ? BOOT : { status: 0 }))
+  const session = new WslBashSession(host, { ...spec(), reaperArgv: ['reaper'] })
+  await session.start()
+  const run = await session.run('cat', 5_000, undefined, false, 'payload-line\n')
+  assert.equal(run.exitCode, 0)
+  assert.equal(stdinCleanups.length, 0, 'the shell already ran rm -f on settled frames; session must not re-remove')
+  await session.dispose()
+  assert.equal(stdinCleanups.length, 0)
+})
+
+test('[invariant] a killed stdin frame is cleaned after shell death and before rebuild, at most once', async () => {
+  const { host, shells, stdinCleanups, events } = trackingReaperHost(command =>
+    command === BOOTSTRAP_COMMAND ? BOOT : command === 'sleep 99' ? { silent: true } : { status: 0 })
+  const session = new WslBashSession(host, { ...spec(), reaperArgv: ['reaper'] })
+  await session.start()
+  const controller = new AbortController()
+  setTimeout(() => controller.abort(), 60)
+  const run = await session.run('sleep 99', 10_000, controller.signal, false, 'secret staged input')
+  assert.equal(run.aborted, true)
+  assert.equal(stdinCleanups.length, 1, 'exactly one cleanup pass for the unsettled staged file')
+  const stagedMatch = /\/tmp\/dsh-stdin-[0-9a-f-]+/.exec(shells[0]!.frames.find(f => f.includes('/tmp/dsh-stdin-')) ?? '')
+  assert.ok(stagedMatch !== null, 'the first shell received a frame with a staged path')
+  assert.ok(stdinCleanups[0]!.includes(`'${stagedMatch[0]}'`), 'cleanup names the exact staged path of the killed frame')
+
+  const cleanupIndex = events.indexOf('stdin-cleanup')
+  const termIndex = events.indexOf('terminate-launcher')
+  const secondLauncherIndex = events.indexOf('spawn-launcher', termIndex + 1)
+  assert.ok(termIndex !== -1 && cleanupIndex > termIndex, 'stdin files are removed only after the shell is terminated')
+  assert.ok(secondLauncherIndex !== -1 && cleanupIndex < secondLauncherIndex, 'cleanup finishes before the replacement shell is spawned')
+
+  await session.dispose()
+  assert.equal(stdinCleanups.length, 1, 'a later dispose with nothing pending spawns no further rm -f')
 })

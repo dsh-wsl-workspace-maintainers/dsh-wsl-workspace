@@ -1036,6 +1036,54 @@ CATALOG_UNITS.push(
   },
 )
 
+// Absorbed from test/boundary-surface: stdin files staged for persistent-shell frames must not leak
+// when a frame never reaches its own cleanup. Three distinct layers each carry their own plant.
+CATALOG_UNITS.push({
+  id: 'stdin-staging-cancellation-leak',
+  issue: null,
+  code: 'stdin-staging-leak',
+  origin: 'exploration-absorb',
+  escape: 'A',
+  klass: 'independent-oracle',
+  symptom: 'a persistent-shell call with stdin leaves its temporary file behind in /tmp when cancelled or killed',
+  trigger: 'frame cleanup removed, staged path dropped from session tracking, or kill-time cleanup skipped',
+  variants: [
+    {
+      id: 'frame-inline-stdin-cleanup-removed',
+      note: 'the frame no longer removes its staged stdin file after reading exit status; caught by offline protocol tests',
+      replay: {
+        file: 'src/host/wsl-bash-protocol.ts',
+        find: "    + (stdinPayload === undefined ? '' : `rm -f -- '${path}'; `)",
+        replace: "    + ''",
+        gates: ['unit'],
+        note: 'frame omits trailing rm -f of its staged stdin file; caught by wsl-bash-protocol tests',
+      },
+    },
+    {
+      id: 'session-staged-path-tracking-dropped',
+      note: 'session stops recording staged stdin paths so kill-time cleanup never learns their names',
+      replay: {
+        file: 'src/host/wsl-bash-session.ts',
+        find: '    if (frame.stdinPath !== undefined) this.pendingStdinPaths.add(frame.stdinPath)',
+        replace: '    void frame.stdinPath',
+        gates: ['node'],
+        note: 'session does not track pending staged stdin paths; caught by offline wsl-bash-session invariant',
+      },
+    },
+    {
+      id: 'session-kill-stdin-cleanup-removed',
+      note: 'kill() never runs removeStagedStdin so files of killed frames survive shell teardown',
+      replay: {
+        file: 'src/host/wsl-bash-session.ts',
+        find: '    await this.removeStagedStdin()',
+        replace: '    void 0',
+        gates: ['node'],
+        note: 'kill() skips removeStagedStdin; caught by offline wsl-bash-session invariant and real WSL probe',
+      },
+    },
+  ],
+})
+
 /** The single defect catalog; release denominators are derived from it, never hardcoded. */
 export const CATALOG = CATALOG_UNITS
 

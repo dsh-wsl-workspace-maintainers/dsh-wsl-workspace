@@ -10,6 +10,9 @@
 //     red for an environment reason answers "caught" for every mutation,
 //   · a plant whose find-string does not match exactly once is INVALID, not a measurement,
 //   · `lib/` is rebuilt lazily and only for gates that read it, and is always reverted with the file.
+//   · gates and build steps run under a process-tree timeout wrapper: a plant that hangs the gate
+//     is stopped (`taskkill /T /F` on Windows, process group on POSIX) and reported as `timedOut`,
+//     never left to stall the benchmark or read as an ordinary red gate.
 //
 // @module scripts/mutation-engine
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -103,15 +106,138 @@ export function assertCleanTree(label) {
 }
 
 /**
- * Run a gate on the unmutated tree.
- * @param id - gate id.
- * @returns `{ ok, status, output }` with the gate's own stdout+stderr.
+ * Per-gate process-tree ceilings (milliseconds). Normal CI runs finish these in seconds to ~90 s;
+ * a plant that turns a gate into a deadlock or infinite loop would otherwise stall the whole ruler.
+ * `DSH_GATE_TIMEOUT_MS` overrides every gate when set to a positive number.
  */
-export function runGate(id) {
-  const gate = gateById(id)
-  const run = spawnSync(process.execPath, [npmCli(), 'run', gate.script], { cwd: repoRoot, encoding: 'utf8' })
+const GATE_TIMEOUT_MS = {
+  unit: 180_000,
+  world: 180_000,
+  install: 180_000,
+  client: 180_000,
+  libsync: 180_000,
+  contract: 180_000,
+  node: 300_000,
+  win32: 300_000,
+  seams: 600_000,
+  session: 1_800_000,
+  wsl: 1_800_000,
+}
+const BUILD_TIMEOUT_MS = 300_000
+
+/** @returns the effective timeout for a gate id, honouring explicit override and env override. */
+export function gateTimeoutMs(id, overrideMs) {
+  const fromEnv = Number(process.env.DSH_GATE_TIMEOUT_MS)
+  const candidate = overrideMs ?? (Number.isFinite(fromEnv) && fromEnv > 0 ? fromEnv : undefined) ?? GATE_TIMEOUT_MS[id] ?? 300_000
+  if (!(Number.isFinite(candidate) && candidate > 0)) throw new Error(`invalid gate timeout for ${id}: ${String(candidate)}`)
+  return candidate
+}
+
+/**
+ * True when gate output already contains a real test-failure marker (as opposed to a silent hang or
+ * a bare process crash before any assertion failed).
+ */
+export function observedFailure(output) {
+  return /(?:^|\n)\s*(?:✖|not ok\b|FAIL\b|failing tests:)|AssertionError|ERR_ASSERTION/m.test(output)
+}
+
+/**
+ * Inner wrapper executed by `node -e` (CommonJS). Spawns the real command asynchronously so its timer
+ * can fire while the child is hung, kills the whole process tree on timeout (`taskkill /PID /T /F` on
+ * Windows, negative process-group pid on POSIX), and exits with 124 only for timeouts. Buffers raw
+ * `Buffer` chunks and decodes once at the end so multi-byte characters split across pipe chunks are
+ * not mangled.
+ */
+const TREE_TIMEOUT_WRAPPER = `
+const { spawn } = require('node:child_process')
+const [command, ...args] = process.argv.slice(1)
+const timeoutMs = Number(process.env.DSH_GATE_TIMEOUT_MS)
+const child = spawn(command, args, {
+  stdio: ['ignore', 'pipe', 'pipe'],
+  windowsHide: true,
+  detached: process.platform !== 'win32',
+})
+const outChunks = []
+const errChunks = []
+child.stdout.on('data', chunk => outChunks.push(chunk))
+child.stderr.on('data', chunk => errChunks.push(chunk))
+let finishing = false
+let timedOut = false
+function finish(code, note) {
+  if (finishing) return
+  finishing = true
+  clearTimeout(timer)
+  if (note) errChunks.push(Buffer.from('\\n' + note + '\\n'))
+  let pending = 2
+  const done = () => { pending -= 1; if (pending === 0) process.exit(code) }
+  process.stdout.write(Buffer.concat(outChunks), done)
+  process.stderr.write(Buffer.concat(errChunks), done)
+}
+const timer = setTimeout(() => {
+  timedOut = true
+  if (process.platform === 'win32') {
+    const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+    killer.on('error', () => finish(124, 'ETIMEDOUT: taskkill failed to start'))
+    killer.on('exit', () => finish(124, 'ETIMEDOUT'))
+  } else {
+    try { process.kill(-child.pid, 'SIGKILL') } catch { try { child.kill('SIGKILL') } catch { /* already gone */ } }
+    finish(124, 'ETIMEDOUT')
+  }
+}, timeoutMs)
+child.on('error', error => finish(1, error.message))
+child.on('exit', (code, signal) => {
+  // On Windows taskkill reaps the child before the killer reports exit; never settle a timed-out
+  // run as an ordinary signal exit just because the child exited first.
+  if (timedOut) finish(124, 'ETIMEDOUT')
+  else finish(code === null ? 1 : code, signal ? signal : undefined)
+})
+`
+
+/**
+ * Run one command with a process-tree timeout and report timeouts explicitly.
+ * @param file - executable to spawn (e.g. `process.execPath`).
+ * @param args - argv without shell interpolation.
+ * @param options - `{ timeoutMs, cwd? }`.
+ * @returns `{ ok, status, output, timedOut, timedOutAfterFailure, error? }` — `ok` is never true on timeout.
+ */
+export function runTimedCommand(file, args, { timeoutMs, cwd = repoRoot }) {
+  if (!(Number.isFinite(timeoutMs) && timeoutMs > 0)) throw new Error(`invalid timeoutMs: ${String(timeoutMs)}`)
+  const run = spawnSync(process.execPath, ['-e', TREE_TIMEOUT_WRAPPER, file, ...args], {
+    cwd,
+    encoding: 'utf8',
+    windowsHide: true,
+    maxBuffer: 64 * 1024 * 1024,
+    env: { ...process.env, DSH_GATE_TIMEOUT_MS: String(timeoutMs) },
+    // Outer safety net if the wrapper itself cannot run taskkill or hangs after timeout.
+    timeout: timeoutMs + 30_000,
+    killSignal: 'SIGKILL',
+  })
   const output = `${run.stdout ?? ''}${run.stderr ?? ''}`
-  return { ok: run.status === 0, status: run.status, output }
+  const outerTimeout = run.error !== undefined && run.error.code === 'ETIMEDOUT'
+  const timedOut = run.status === 124 || outerTimeout
+  if (outerTimeout && process.platform === 'win32' && run.pid !== undefined) {
+    spawnSync('taskkill', ['/PID', String(run.pid), '/T', '/F'], { windowsHide: true, stdio: 'pipe' })
+  }
+  return {
+    ok: run.status === 0 && !timedOut && run.error === undefined,
+    status: run.status,
+    output,
+    timedOut,
+    timedOutAfterFailure: timedOut && observedFailure(output),
+    ...(run.error !== undefined && !timedOut ? { error: run.error.message } : {}),
+  }
+}
+
+/**
+ * Run a gate on the planted (or baseline) tree under a process-tree timeout.
+ * @param id - gate id.
+ * @param options - `{ timeoutMs }` or a numeric millisecond override.
+ * @returns `{ ok, status, output, timedOut, timedOutAfterFailure }`.
+ */
+export function runGate(id, options) {
+  const gate = gateById(id)
+  const overrideMs = typeof options === 'number' ? options : options?.timeoutMs
+  return runTimedCommand(process.execPath, [npmCli(), 'run', gate.script], { timeoutMs: gateTimeoutMs(id, overrideMs) })
 }
 
 /**
@@ -165,11 +291,18 @@ export function buildLib() {
     [process.execPath, ['node_modules/tsdown/dist/run.mjs']],
     [process.execPath, ['scripts/verify-lib.mjs']],
   ]
+  const timeoutMs = gateTimeoutMs('build', Number(process.env.DSH_BUILD_TIMEOUT_MS) || BUILD_TIMEOUT_MS)
   for (const [file, args] of steps) {
-    const run = spawnSync(file, args, { cwd: repoRoot, encoding: 'utf8' })
-    if (run.status !== 0) {
-      const log = `${run.stdout ?? ''}\n${run.stderr ?? ''}`.trim()
-      return { ok: false, detail: `${file} ${args.join(' ')} exited ${run.status} (signal ${run.signal ?? 'none'}): ${log.slice(-1500)}` }
+    const run = runTimedCommand(file, args, { timeoutMs })
+    if (!run.ok) {
+      const log = run.output.trim()
+      return {
+        ok: false,
+        timedOut: run.timedOut,
+        detail: run.timedOut
+          ? `lib build step ${args.join(' ')} timed out after ${timeoutMs} ms (unmeasured, not a catch): ${log.slice(-1500)}`
+          : `${file} ${args.join(' ')} exited ${run.status}: ${log.slice(-1500)}`,
+      }
     }
   }
   return { ok: true, detail: '' }
@@ -183,18 +316,18 @@ export function buildLib() {
  * already catches — measured the hard way, twice.
  * @param ids - gate ids, in run order.
  * @param needsBuild - whether the plant lives in a module the bundle is built from.
- * @returns `{ gate: null }` when everything stayed green, else `{ gate, output }` for the first red —
- *   with `gate: 'build'` when the mutated tree cannot be bundled at all.
+ * @returns `{ gate: null }` when everything stayed green, else `{ gate, output, timedOut?, timedOutAfterFailure? }`
+ *   for the first red — with `gate: 'build'` when the mutated tree cannot be bundled at all.
  */
 export function firstRed(ids, needsBuild) {
   let built = null
   for (const id of runnableIds(ids)) {
     if (needsBuild && LIB_READING.has(id) && built === null) {
       built = buildLib()
-      if (!built.ok) return { gate: 'build', output: built.detail }
+      if (!built.ok) return { gate: 'build', output: built.detail, timedOut: built.timedOut === true }
     }
     const result = runGate(id)
-    if (!result.ok) return { gate: id, output: result.output }
+    if (!result.ok) return { gate: id, output: result.output, timedOut: result.timedOut, timedOutAfterFailure: result.timedOutAfterFailure }
   }
   return { gate: null, output: '' }
 }

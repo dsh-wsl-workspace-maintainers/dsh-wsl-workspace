@@ -131,10 +131,15 @@ function worstGate(ids, needsBuild) {
       if (!built.ok) return { gate: ['build'], output: built.detail }
     }
     const result = runGate(id)
-    if (!result.ok) reds.push({ id, output: result.output })
+    if (!result.ok) reds.push({ id, ...result })
   }
   if (reds.length === 0) return { gate: null, output: '' }
-  return { gate: reds.map(entry => entry.id), output: reds.map(entry => entry.output).join('\n') }
+  return {
+    gate: reds.map(entry => entry.id),
+    output: reds.map(entry => entry.output).join('\n'),
+    timedOut: reds.some(entry => entry.timedOut && !entry.timedOutAfterFailure),
+    timedOutAfterFailure: false,
+  }
 }
 
 const opts = options(process.argv.slice(2))
@@ -207,7 +212,7 @@ for (const unit of units) {
       // has to force the rebuild itself — the first plane run silently measured a stale `lib/`.
       const needsBuild = plantSpec.build === true || consulted.some(id => LIB_READING.has(id))
       gateRuns += runnableIds(consulted).length
-      const { gate, output } = opts.allReds
+      const { gate, output, timedOut, timedOutAfterFailure } = opts.allReds
         ? worstGate(consulted, needsBuild)
         : firstRed(consulted, needsBuild)
       if (gate === null) {
@@ -222,11 +227,17 @@ for (const unit of units) {
         results.push({ verdict: 'INVALID', detail: `lib build failed before any gate ran (not a catch): ${output.slice(-400)}` })
         continue
       }
+      // A process-tree timeout without any observed assertion failure is a hung instrument, not a
+      // catch: never credit a hang to the test suite. `revert` still runs in `finally` below.
+      if (timedOut && !timedOutAfterFailure) {
+        results.push({ verdict: 'INVALID', detail: `gate ${String(gate)} timed out without an assertion failure (not a catch): ${plantSpec.note}` })
+        continue
+      }
       const names = summarise(output)
       const gates = Array.isArray(gate) ? gate : [gate]
       results.push({
         verdict: 'caught',
-        detail: `${gates.join('+')}: ${plantSpec.note}`,
+        detail: `${gates.join('+')}${timedOut ? ' (timeout after assertion failure)' : ''}: ${plantSpec.note}`,
         gates,
         source: gates.includes('build') ? 'build' : catchSource(unit.issue, names),
         caughtAs: names.slice(0, 2).join(' / ').slice(0, 200),

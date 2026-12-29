@@ -127,3 +127,50 @@ test('terminal allocation is delegated to the host runtime, and refuses when the
     /delegated to the host runtime/,
   )
 })
+
+test('[invariant] cancelled stdin frames leave no staged file in the distribution /tmp (real WSL)', { skip: wslAvailable() ? false : 'no wsl.exe on this machine' }, async () => {
+  type SpawnHost = import('../src/host/wsl-bash-session.ts').WslBashSpawnHost
+  const { default: LocalSubprocessRuntime } = await import('@deepseek-ai/dsh-subprocess-local')
+  const { WslBashSession } = await import('../src/host/wsl-bash-session.ts')
+  const { buildSessionSpec, PROBE_CONFIG } = await import('../src/host/wsl-bash-tool.ts')
+  const distro = process.env.DSH_DRILL_DISTRO || firstDistro()
+  const ctx = new Context()
+  const fiber = await ctx.plugin(LocalSubprocessRuntime)
+  const subprocess = ctx.get('subprocess')
+  assert.ok(subprocess !== undefined, 'LocalSubprocessRuntime provides a subprocess service')
+  const host = { subprocess } as unknown as SpawnHost
+
+  const lsStaged = (): string[] => execFileSync(
+    'wsl.exe', ['-d', distro, '-e', 'bash', '-c', 'ls -1 /tmp/dsh-stdin-* 2>/dev/null || true'],
+    { encoding: 'utf8', timeout: 20_000 },
+  ).split('\n').map(line => line.trim()).filter(line => line.startsWith('/tmp/dsh-stdin-'))
+
+  const before = new Set(lsStaged())
+  const spec = buildSessionSpec({ ...PROBE_CONFIG, distro }, `\\\\wsl.localhost\\${distro}\\tmp`)
+  assert.ok(spec !== undefined, 'buildSessionSpec resolves a distribution for the UNC cwd')
+  const session = new WslBashSession(host, spec)
+  try {
+    await session.start()
+    const okRun = await session.run('cat', 15_000, undefined, false, 'stdin-roundtrip-body')
+    assert.match(okRun.stdout, /stdin-roundtrip-body/, 'stdin reaches the command on the real shell')
+    assert.deepEqual(lsStaged().filter(path => !before.has(path)), [], 'a completed frame removed its own staged file')
+
+    const controller = new AbortController()
+    const pending = session.run('sleep 60', 30_000, controller.signal, false, 'staged-before-cancel-secret')
+    let stagedDuringRun: string[] = []
+    for (let i = 0; i < 60; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 100))
+      stagedDuringRun = lsStaged().filter(path => !before.has(path))
+      if (stagedDuringRun.length > 0) break
+    }
+    assert.ok(stagedDuringRun.length >= 1, 'positive control: stdin file really existed on /tmp before cancelling')
+    controller.abort()
+    const cancelled = await pending
+    assert.equal(cancelled.aborted, true)
+    assert.deepEqual(lsStaged().filter(path => !before.has(path)), [],
+      `every staged file created by this session must be removed after cancel (staged were ${stagedDuringRun.join(', ')})`)
+  } finally {
+    await session.dispose().catch(() => undefined)
+    await fiber?.dispose()
+  }
+})
