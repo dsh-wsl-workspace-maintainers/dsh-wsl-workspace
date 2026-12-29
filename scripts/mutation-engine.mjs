@@ -176,7 +176,7 @@ function finish(code, note) {
 const timer = setTimeout(() => {
   timedOut = true
   if (process.platform === 'win32') {
-    const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+    const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
     killer.on('error', () => finish(124, 'ETIMEDOUT: taskkill failed to start'))
     killer.on('exit', () => finish(124, 'ETIMEDOUT'))
   } else {

@@ -50,7 +50,7 @@ test('a hung process tree (parent plus grandchild) is killed on timeout and neve
     const script = [
       "const { spawn } = require('node:child_process')",
       "const fs = require('node:fs')",
-      "const grand = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })",
+      "const grand = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: ['ignore', 'pipe', 'pipe'] })",
       'fs.writeFileSync(process.argv[1], JSON.stringify({ parent: process.pid, grand: grand.pid }))',
       'setInterval(() => {}, 1000)',
     ].join('\n')
