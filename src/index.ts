@@ -1403,7 +1403,12 @@ export function apply(ctx: Context, config: Config): void {
     // `skills` service exists with a different shape from breaking plugin
     // load; the provider is an enhancement, never a load-time requirement.
     ctx.effect(() => skills.registerProvider(
-      control => new WslSkillsProvider(control),
+      // Spread `control` rather than picking fields: `invalidate`/`signal` (and any future host
+      // fields) pass through untouched, while `warn` routes budget-truncation notes to the host log.
+      control => new WslSkillsProvider({
+        ...control,
+        warn: message => console.warn(message),
+      }),
     ), 'dsh-wsl-workspace: WSL workspace skills provider')
   }
 

@@ -185,6 +185,11 @@ export interface WslSkillLookupOptions {
 export interface WslSkillProviderControl {
   readonly signal: AbortSignal
   readonly invalidate: () => void
+  /**
+   * Optional diagnostics sink. A skill catalog is a bare array, so it has no field to carry
+   * "only part of the tree fit in the scan budget"; this is where that omission is named.
+   */
+  readonly warn?: (message: string) => void
 }
 
 /** The `ctx.skills` registry face this provider registers on (optional service). */
@@ -328,17 +333,30 @@ async function probeDirectory(distro: string, dir: string, depth: number, io: Ws
     // and the walk as a whole by MAX_VISITED_DIRECTORIES.
     try {
       const target = await io.stat(readablePath(distro, childPath))
-      // A substrate that resolves Linux links itself answers here; a link
-      // to a file is not a project directory either way.
-      if (target.isDirectory()) children.push([childPath, depth + 1])
-      continue
+      // A substrate that resolves Linux links itself answers directory here and is taken at once.
+      // A non-directory answer on the 9P share is NOT proof of a file target: measured on 9P, `stat`
+      // on a directory symlink answers `isDirectory() === false` without throwing (while `lstat`
+      // says EISDIR). Fall through to the distribution's `readlink` for every non-directory answer;
+      // a link that truly points to a file resolves, stats as non-directory below, and is dropped.
+      if (target.isDirectory()) {
+        children.push([childPath, depth + 1])
+        continue
+      }
     } catch {
-      // The `\\wsl.localhost` 9P share reports the link entry but cannot
-      // resolve its Linux target; the distribution below can.
+      // The `\\wsl.localhost` 9P share often reports the link entry but throws on `stat`; the distribution can read it.
     }
     links.push([childPath, depth + 1])
   }
   return { roots, children, links }
+}
+
+/** A budget that cut a discovery walk short (not `depth`, which is an intentional scope boundary). */
+type SkillTruncationKind = 'visited' | 'roots' | 'links'
+
+/** What one bounded discovery walk produced and which budgets left parts of the tree out. */
+interface SkillDiscovery {
+  readonly roots: SkillRoot[]
+  readonly truncated: readonly SkillTruncationKind[]
 }
 
 /**
@@ -347,28 +365,35 @@ async function probeDirectory(distro: string, dir: string, depth: number, io: Ws
  * A layer is probed concurrently but published in frontier order, so the
  * catalog never depends on which probe happened to finish first, and the budget
  * is claimed before any probe starts: concurrency must not change what is
- * visited, only how long it takes.
+ * visited, only how long it takes. A budget reports `truncated` only when it
+ * actually left work unvisited — hitting a budget exactly on the last leaf of
+ * the tree is a complete walk, not a truncated one.
  * @param distro - the WSL distribution name.
  * @param linuxRoot - the workspace's absolute Linux path.
  * @param io - filesystem face.
- * @returns discovered skill directories, bounded by depth and budget.
+ * @returns discovered skill directories plus the budgets that pruned any of the walk.
  */
-async function discoverSkillRoots(distro: string, linuxRoot: string, io: WslSkillIo): Promise<SkillRoot[]> {
+async function discoverSkillRoots(distro: string, linuxRoot: string, io: WslSkillIo): Promise<SkillDiscovery> {
   const roots: SkillRoot[] = []
   const visited = new Set<string>()
+  const truncated = new Set<SkillTruncationKind>()
   let linksResolved = 0
   // BFS layers so the budget prunes the widest, most redundant levels first
   // (shallow skill dirs matter most): [path, depth] pairs.
   let frontier: [string, number][] = [[linuxRoot, 0]]
   while (frontier.length > 0 && roots.length < MAX_SKILL_ROOTS) {
     const layer: [string, number][] = []
+    let cutByVisitBudget = false
     for (const item of frontier) {
-      if (visited.size >= MAX_VISITED_DIRECTORIES) break
       if (visited.has(item[0])) continue
+      if (visited.size >= MAX_VISITED_DIRECTORIES) {
+        cutByVisitBudget = true
+        continue
+      }
       visited.add(item[0])
       layer.push(item)
     }
-    if (layer.length === 0) return roots
+    if (layer.length === 0) break
     const probes = new Array<DirectoryProbe | undefined>(layer.length)
     let next = 0
     await Promise.all(Array.from({ length: Math.min(WALK_CONCURRENCY, layer.length) }, async () => {
@@ -384,18 +409,17 @@ async function discoverSkillRoots(distro: string, linuxRoot: string, io: WslSkil
     const links: [string, number][] = []
     for (const probe of probes) {
       if (probe === undefined) continue
-      if (roots.length < MAX_SKILL_ROOTS) {
-        roots.push(...probe.roots.slice(0, MAX_SKILL_ROOTS - roots.length))
-      }
+      const room = MAX_SKILL_ROOTS - roots.length
+      if (probe.roots.length > room) truncated.add('roots')
+      roots.push(...probe.roots.slice(0, room))
       nextLayer.push(...probe.children)
       links.push(...probe.links)
     }
-    // The budget ran out inside this layer: stop where the walk stops, without
-    // paying for this layer's link resolution either.
-    if (visited.size >= MAX_VISITED_DIRECTORIES) return roots
-    if (links.length > 0 && io.resolveLinks !== undefined && linksResolved < MAX_LINK_RESOLUTIONS) {
-      const batch = links.slice(0, MAX_LINK_RESOLUTIONS - linksResolved)
+    if (links.length > 0 && io.resolveLinks !== undefined) {
+      const roomForLinks = MAX_LINK_RESOLUTIONS - linksResolved
+      const batch = links.slice(0, Math.max(0, roomForLinks))
       linksResolved += batch.length
+      if (links.length > batch.length) truncated.add('links')
       const resolved = await io.resolveLinks(batch.map(([path]) => joinUnc(distro, path)))
       for (let index = 0; index < batch.length; index += 1) {
         const real = resolved[index]
@@ -410,9 +434,18 @@ async function discoverSkillRoots(distro: string, linuxRoot: string, io: WslSkil
         }
       }
     }
+    const unvisitedRemain = nextLayer.some(([path]) => !visited.has(path))
+    if (visited.size >= MAX_VISITED_DIRECTORIES && (cutByVisitBudget || unvisitedRemain)) {
+      truncated.add('visited')
+      break
+    }
+    if (roots.length >= MAX_SKILL_ROOTS && (cutByVisitBudget || unvisitedRemain)) {
+      truncated.add('roots')
+      break
+    }
     frontier = nextLayer
   }
-  return roots
+  return { roots, truncated: [...truncated].sort() }
 }
 
 /** The two project skill markers, with the source and rank each publishes. */
@@ -676,6 +709,8 @@ export class WslSkillsProvider {
   private readonly walkEveryPolls: number
   /** The published catalog per scan root, served until its detector drops it. */
   private readonly cache = new Map<string, WslSkillCandidate[]>()
+  /** A deterministic budget cut would otherwise repeat on every lookup and every background walk. */
+  private truncationWarned = false
   /** One change detector per served scan root, keyed like {@link cache}. */
   private readonly detectors = new Map<string, {
     timer: ReturnType<typeof setInterval>
@@ -698,6 +733,26 @@ export class WslSkillsProvider {
     // Counted in polls rather than read off the clock: a poll is what the
     // cadence is measured in, and an injected clock (tests) may stand still.
     this.walkEveryPolls = Math.max(1, Math.round(discoveryMs / refreshMs))
+  }
+
+  /**
+   * Name a budget-truncated catalog once per provider lifetime. A deterministic cap produces
+   * the same partial list on every turn and background walk, so repeating it would turn a real
+   * omission into log noise; one sentence names which budget cut the walk short.
+   * @param truncated - budgets that left part of the tree unvisited in this walk.
+   */
+  private warnIfTruncated(truncated: readonly SkillTruncationKind[]): void {
+    if (this.truncationWarned || truncated.length === 0 || this.control.warn === undefined) return
+    this.truncationWarned = true
+    const labels: Record<SkillTruncationKind, string> = {
+      visited: `directory visit budget (${MAX_VISITED_DIRECTORIES})`,
+      roots: `skill root budget (${MAX_SKILL_ROOTS})`,
+      links: `symlink resolution budget (${MAX_LINK_RESOLUTIONS})`,
+    }
+    this.control.warn(
+      `dsh-wsl-workspace: WSL skill catalog is partial — hit ${truncated.map(kind => labels[kind]).join(' and ')}; `
+      + 'this is a bounded view, not the whole tree. Narrow the workspace or raise the scan budget.',
+    )
   }
 
   /**
@@ -729,7 +784,9 @@ export class WslSkillsProvider {
       this.cache.set(cacheKey, cached)
       return [...cached]
     }
-    const roots = await discoverSkillRoots(unc.distro, scanRoot, this.io)
+    const discovery = await discoverSkillRoots(unc.distro, scanRoot, this.io)
+    this.warnIfTruncated(discovery.truncated)
+    const roots = discovery.roots
     const candidates: WslSkillCandidate[] = []
     const seenSkills = new Set<string>()
     // The catalog's shape (roots, entry names, kinds and one modification stamp
@@ -846,7 +903,9 @@ export class WslSkillsProvider {
       const walk = detector.polls % this.walkEveryPolls === 0
       let signature: string
       try {
-        signature = await this.shape(walk ? await discoverSkillRoots(distro, scanRoot, this.io) : detector.roots)
+        const discovered = walk ? await discoverSkillRoots(distro, scanRoot, this.io) : undefined
+        this.warnIfTruncated(discovered?.truncated ?? [])
+        signature = await this.shape(discovered?.roots ?? detector.roots)
       } catch {
         // A transient read failure keeps the last known shape and retries.
         return

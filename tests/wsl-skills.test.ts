@@ -89,7 +89,7 @@ function unc(linux: string): string {
  */
 function createIo(
   root: FakeNode,
-  options: { resolveSymlinks?: boolean; distributionFallback?: boolean } = {},
+  options: { resolveSymlinks?: boolean; distributionFallback?: boolean; nonDirLinkStat?: boolean } = {},
 ): WslSkillIo {
   const resolveSymlinks = options.resolveSymlinks ?? false
   /** The Linux path a UNC or Windows spelling names. */
@@ -168,7 +168,12 @@ function createIo(
       if (node.symlink === true) {
         // Model the `\\wsl.localhost` 9P share by default: Linux symlinks are
         // reported by readdir but their targets cannot be resolved Windows-side.
-        if (!resolveSymlinks) throw new Error(`ENOENT (9P cannot follow): ${path}`)
+        if (!resolveSymlinks) {
+          // Measured 9P quirk on some shares: `stat` on a directory symlink answers with
+          // `isDirectory() === false` WITHOUT throwing, instead of failing outright.
+          if (options.nonDirLinkStat === true) return { isDirectory: () => false, ...stampOf(node) }
+          throw new Error(`ENOENT (9P cannot follow): ${path}`)
+        }
         node = realNode(node)
         if (node === undefined) throw new Error(`ENOENT: ${path}`)
       }
@@ -866,4 +871,121 @@ test('parses block scalars in frontmatter', async () => {
   assert.equal(folded?.description, 'A folded description on two source lines.')
   const mixed = skills.find(skill => skill.name === 'mixed')
   assert.equal(mixed?.whenToUse, 'Multi-line\nwhen to use')
+})
+
+test('follows a linked-in project when 9P stat answers isDirectory() === false without throwing', async () => {
+  // Measured on a real 9P share: `readdir` lists the link, `stat` answers non-directory WITHOUT
+  // throwing (while `lstat` reports EISDIR). Taking that answer as "not a directory" skipped the link.
+  const root = tree()
+  dir(root, ['home', 'mille', 'repro-ws-root'])
+  dir(root, ['srv', 'projects', 'linked-project', '.dsh', 'skills'])
+  file(root, ['srv', 'projects', 'linked-project', '.dsh', 'skills', 'linked-skill', 'SKILL.md'],
+    SKILL_MD('linked-skill', 'Reached despite a non-directory stat answer'))
+  linkDir(root, ['home', 'mille', 'repro-ws-root', 'linked-project'], ['srv', 'projects', 'linked-project'])
+  // A link to a regular file still must not become a project just because `stat` says non-directory.
+  file(root, ['home', 'mille', 'repro-ws-root', 'notes.md'], '# notes\n')
+  linkAt(root, ['home', 'mille', 'repro-ws-root', 'notes-link'], ['home', 'mille', 'repro-ws-root', 'notes.md'])
+
+  const base = createIo(root, { distributionFallback: true, nonDirLinkStat: true })
+  let resolvedPaths = 0
+  const io: WslSkillIo = {
+    ...base,
+    resolveLinks: async (paths) => {
+      resolvedPaths += paths.length
+      return base.resolveLinks!(paths)
+    },
+  }
+  const provider = new WslSkillsProvider(control(), io)
+  const skills = await provider.list({ cwd: CWD_WORKSPACE_ROOT })
+  assert.deepEqual(skills.map(skill => skill.name), ['linked-skill'])
+  assert.ok(resolvedPaths >= 1, 'the non-directory symlink must be handed to the distribution resolver')
+})
+
+/** Build a workspace with `count` project skill roots directly under the session scan root. */
+function rootWithProjectRoots(count: number): FakeNode {
+  const root = tree()
+  const ws = ['home', 'mille', 'repro-ws-root']
+  dir(root, ws)
+  for (let index = 0; index < count; index += 1) {
+    file(root, [...ws, `p${index}`, '.dsh', 'skills', 's.md'], SKILL_MD(`skill-${index}`, `Root ${index}`))
+  }
+  return root
+}
+
+/** Build a workspace with `count` plain empty directories under the session scan root. */
+function rootWithPlainDirectories(count: number): FakeNode {
+  const root = tree()
+  const ws = ['home', 'mille', 'repro-ws-root']
+  for (let index = 0; index < count; index += 1) dir(root, [...ws, `d${index}`])
+  return root
+}
+
+function warningCollector(): { control: { signal: AbortSignal; invalidate: () => void; warn: (message: string) => void }; warnings: string[] } {
+  const warnings: string[] = []
+  return {
+    warnings,
+    control: { signal: new AbortController().signal, invalidate: () => {}, warn: message => warnings.push(message) },
+  }
+}
+
+test('skill root budget warns only past 64 roots, once per provider across repeated truncating walks', async () => {
+  const exact = warningCollector()
+  const exactSkills = await new WslSkillsProvider(exact.control, createIo(rootWithProjectRoots(64))).list({ cwd: CWD_WORKSPACE_ROOT })
+  assert.equal(exactSkills.length, 64)
+  assert.deepEqual(exact.warnings, [], 'hitting the 64-root budget exactly on a complete tree is not truncation')
+
+  const cut = warningCollector()
+  const sharedRoot = rootWithProjectRoots(65)
+  const otherWs = ['home', 'mille', 'second-workspace']
+  for (let index = 0; index < 65; index += 1) {
+    file(sharedRoot, [...otherWs, `q${index}`, '.dsh', 'skills', 's.md'], SKILL_MD(`other-${index}`, `Other ${index}`))
+  }
+  const provider = new WslSkillsProvider(cut.control, createIo(sharedRoot))
+  const cutSkills = await provider.list({ cwd: CWD_WORKSPACE_ROOT })
+  assert.ok(cutSkills.length <= 64, `catalog must respect the 64-root budget, got ${cutSkills.length}`)
+  assert.equal(cut.warnings.length, 1, 'one omission sentence for a truncated catalog')
+  assert.match(cut.warnings[0] ?? '', /partial.*64|64.*partial/)
+
+  // A second, uncached scan root on the SAME provider that also truncates must not warn a second time.
+  await provider.list({ cwd: '\\\\wsl.localhost\\Ubuntu\\home\\mille\\second-workspace' })
+  assert.equal(cut.warnings.length, 1, 'provider deduplicates deterministic budget warnings across walks')
+})
+
+test('directory visit budget warns at 4097 directories but not on an exact 4096-directory fit', async () => {
+  const exact = warningCollector()
+  await new WslSkillsProvider(exact.control, createIo(rootWithPlainDirectories(4095))).list({ cwd: CWD_WORKSPACE_ROOT })
+  assert.deepEqual(exact.warnings, [], '4095 children plus the scan root is exactly 4096 visits with nothing left out')
+
+  const cut = warningCollector()
+  await new WslSkillsProvider(cut.control, createIo(rootWithPlainDirectories(4096 + 1))).list({ cwd: CWD_WORKSPACE_ROOT })
+  assert.equal(cut.warnings.length, 1)
+  assert.match(cut.warnings[0] ?? '', /4096/)
+})
+
+test('symlink resolution budget warns at 33 links and not at 32, and depth cap never warns', async () => {
+  const buildLinks = (count: number): FakeNode => {
+    const root = tree()
+    for (let index = 0; index < count; index += 1) {
+      dir(root, ['srv', 'targets', `t${index}`])
+      linkAt(root, ['home', 'mille', 'repro-ws-root', `link${index}`], ['srv', 'targets', `t${index}`])
+    }
+    return root
+  }
+  const exact = warningCollector()
+  await new WslSkillsProvider(exact.control, createIo(buildLinks(32), { distributionFallback: true })).list({ cwd: CWD_WORKSPACE_ROOT })
+  assert.deepEqual(exact.warnings, [], '32 links fit the resolution budget exactly')
+
+  const cut = warningCollector()
+  await new WslSkillsProvider(cut.control, createIo(buildLinks(33), { distributionFallback: true })).list({ cwd: CWD_WORKSPACE_ROOT })
+  assert.equal(cut.warnings.length, 1)
+  assert.match(cut.warnings[0] ?? '', /32/)
+
+  // Reaching the intentional depth-4 scope boundary is not a budget truncation.
+  const deep = warningCollector()
+  const deepRoot = tree()
+  dir(deepRoot, ['home', 'mille', 'repro-ws-root', 'p1', 'p2', 'p3', 'p4', 'beyond', '.dsh', 'skills'])
+  file(deepRoot, ['home', 'mille', 'repro-ws-root', 'p1', 'p2', 'p3', 'p4', 'beyond', '.dsh', 'skills', 'deep.md'],
+    SKILL_MD('beyond-depth', 'Below the depth boundary'))
+  await new WslSkillsProvider(deep.control, createIo(deepRoot)).list({ cwd: CWD_WORKSPACE_ROOT })
+  assert.deepEqual(deep.warnings, [], 'pruning by the depth scope boundary must never raise a budget warning')
 })

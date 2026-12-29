@@ -199,3 +199,52 @@ test('[invariant] the file change feed observes by default and only refuses when
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('[invariant] file translation refuses unspellable Linux names while Windows drive paths keep their separators', () => {
+  const base = sessionCwd('Ubuntu')
+  const fs = new WslFileSystem(new Context(), { cwd: base, distro: 'Ubuntu', diffBasisMaxBytes: 1024 * 1024 })
+  const translate = (path: string, cwd?: string) =>
+    (fs as unknown as { translate(path: string, cwd?: string): { input: string } }).translate(path, cwd)
+
+  for (const bad of [
+    '/home/user/back\\slash.txt',
+    '/mnt/d/back\\slash.txt',
+    'sub\\relative.txt',
+    '\\\\wsl.localhost\\Ubuntu\\home\\user\\a?b.txt',
+    '/home/user/a*b.txt',
+    '/home/user/a"b.txt',
+    '/home/user/dir /file.txt',
+    '/home/user/file.txt ',
+  ]) {
+    assert.throws(() => translate(bad), /bash|different file/, `expected a named refusal for ${JSON.stringify(bad)}`)
+  }
+
+  // Windows drive paths are Win32 inputs, not Linux names: backslashes in them remain separators.
+  assert.equal(translate('D:\\work\\sub\\file.txt').input, 'D:\\work\\sub\\file.txt')
+  // A spellable `/mnt` path still dual-accesses the Windows drive, and interior spaces stay legal.
+  assert.equal(translate('/mnt/d/work/my file.txt').input.toLowerCase(), 'd:\\work\\my file.txt')
+})
+
+test('WslFileSystem.processPathFromHostPath maps host attachment paths into the WSL world, never by identity', () => {
+  const fs = new WslFileSystem(new Context(), { cwd: sessionCwd('Ubuntu'), distro: 'Ubuntu', diffBasisMaxBytes: 1024 * 1024 })
+  assert.equal(fs.processPathFromHostPath('C:\\Temp\\dsh-attachments\\a1\\copy.png'), '/mnt/c/Temp/dsh-attachments/a1/copy.png')
+  assert.equal(fs.processPathFromHostPath('D:/work/图片.png'), '/mnt/d/work/图片.png')
+  assert.equal(fs.processPathFromHostPath('\\\\wsl.localhost\\Ubuntu\\home\\ruler\\x.png'), '/home/ruler/x.png')
+  assert.equal(fs.processPathFromHostPath('\\\\wsl$\\Ubuntu\\home\\ruler\\x.png'), '/home/ruler/x.png')
+  assert.equal(fs.processPathFromHostPath('\\\\server\\share\\x.png'), undefined)
+  assert.equal(fs.processPathFromHostPath('relative/x.png'), undefined)
+})
+
+test('[invariant] host attachment mapping round-trips back to the same file through the world resolver', () => {
+  const fs = new WslFileSystem(new Context(), { cwd: sessionCwd('Ubuntu'), distro: 'Ubuntu', diffBasisMaxBytes: 1024 * 1024 })
+  const translate = (path: string) =>
+    (fs as unknown as { translate(path: string): { input: string } }).translate(path)
+  for (const hostPath of ['C:\\Temp\\attachments\\a.png', 'D:/photos/2026/cat.png']) {
+    const linux = fs.processPathFromHostPath(hostPath)
+    assert.ok(linux !== undefined && linux.startsWith('/mnt/'))
+    // Feeding the world path back through the file provider must reach the same Windows file
+    // (compare in one separator spelling; drive letter case is normalised by Windows).
+    const normalize = (value: string) => value.replace(/\//g, '\\').toLowerCase()
+    assert.equal(normalize(translate(linux).input), normalize(hostPath))
+  }
+})

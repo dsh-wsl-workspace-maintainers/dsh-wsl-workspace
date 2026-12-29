@@ -6,6 +6,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  assertShareSpellable,
   canonicalWindowsPath,
   isAbsoluteLinuxPath,
   isValidWslUsername,
@@ -160,5 +161,39 @@ test('isValidWslUsername accepts Linux-shaped usernames', () => {
 test('isValidWslUsername rejects option-like or malformed usernames', () => {
   for (const bad of ['', '-x', '1abc', 'a b', 'a/b', 'a\nb', 'x'.repeat(65), '..', '.', 'a\\b']) {
     assert.equal(isValidWslUsername(bad), false, `expected reject for ${JSON.stringify(bad)}`)
+  }
+})
+
+test('joinUnc refuses backslashes and assertShareSpellable refuses the full Win32-illegal grammar', () => {
+  assert.throws(() => joinUnc('Ubuntu', '/home/me/back\\slash.txt'), /backslash.*different file/)
+  assert.throws(() => joinUnc('Ubuntu', '/mnt/d/back\\slash'), /backslash/)
+  // joinUnc is also used by reference-address strings (dsh-resource://), where `? # %` are ordinary
+  // characters that must round-trip verbatim — the full Win32 grammar belongs to file-access paths.
+  assert.equal(uncToLinux(joinUnc('Ubuntu', '/root/目录/a b#%?.md')), '/root/目录/a b#%?.md')
+  for (const char of ['"', '*', '?', '<', '>', '|']) {
+    assert.throws(() => assertShareSpellable(`/home/me/a${char}b`), /bash/)
+  }
+  for (const trailing of ['/home/me/file.txt ', '/home/me/dir /file.txt', '/home/me/dir ']) {
+    assert.throws(() => assertShareSpellable(trailing), /space.*bash/)
+  }
+  // Spellable neighbours — interior spaces, punctuation Win32 allows, non-ASCII — pass untouched.
+  for (const good of ['/home/me/my dir/file.txt', '/home/me/a+b,c;d\'e.txt', '/home/me/中文/🚀.md']) {
+    assertShareSpellable(good)
+  }
+})
+
+test('[invariant] every Linux path joinUnc accepts round-trips to the exact same segment sequence', () => {
+  const samples = [
+    '/home/me/project',
+    '/a/b/c.md',
+    '/home/me/中文/🚀 emoji.txt',
+    '/home/me/one+two & three',
+    '/root/目录/a b#%?.md',
+    `/home/me/${'x'.repeat(255)}`,
+  ]
+  for (const linuxPath of samples) {
+    const unc = joinUnc('Ubuntu', linuxPath)
+    assert.equal(uncToLinux(unc), linuxPath, `joinUnc -> uncToLinux changed path for ${linuxPath}`)
+    assert.equal(parseWslUnc(unc)?.distro, 'Ubuntu')
   }
 })
