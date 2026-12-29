@@ -128,9 +128,9 @@
       }
     },
     "0.7.15": {
-      "takenAt": "2026-12-29 0533",
-      "head": "2a6ea8d",
-      "tableSha": "cf8437c3c99a",
+      "takenAt": "2026-12-29 0554",
+      "head": "78af098",
+      "tableSha": "e9ae2b93bc51",
       "replay": {
         "caught": 34,
         "total": 34,
@@ -157,7 +157,7 @@
         "caught": 8,
         "total": 8,
         "allCaught": true,
-        "file": "drills-2026-12-29T05-25-20-871Z.json"
+        "file": "drills-2026-12-29T05-46-48-777Z.json"
       }
     }
   }
