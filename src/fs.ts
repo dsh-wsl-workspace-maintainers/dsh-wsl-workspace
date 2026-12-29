@@ -42,6 +42,7 @@ import type { SandboxMode } from '@deepseek-ai/dsh-sandbox'
 import type { ToolDispatchExecution, ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import { resolveLinuxSymlink } from './shared/links.ts'
 import {
+  assertShareSpellable,
   isAbsoluteLinuxPath,
   joinUnc,
   mntToWindowsPath,
@@ -206,8 +207,18 @@ export class WslFileSystem extends LocalFileSystem {
   private translatePath(path: string, cwd?: string): Translated {
     const unc = parseWslUnc(path)
     if (unc !== null) {
+      assertShareSpellable(unc.linuxPath)
       return { input: joinUnc(unc.distro, unc.linuxPath), cwd: this.cwdOr(cwd) }
     }
+    if (windowsToMntPath(path) !== null) {
+      // Windows drive paths open directly and legitimately contain backslashes as separators;
+      // the Linux world reaches them via /mnt. Checked before assertShareSpellable for this reason.
+      return { input: path, cwd: this.cwdOr(cwd) }
+    }
+    // Everything below is Linux-shaped (absolute `/…`, `/mnt/…` or relative). A backslash or
+    // Win32-illegal character in it cannot round-trip through the 9P share without re-addressing
+    // the file or misreporting a present file as absent — refuse before any UNC or `/mnt` mapping.
+    assertShareSpellable(path)
     if (isAbsoluteLinuxPath(path)) {
       // /mnt/<drive>/… names the Windows filesystem inside the Linux world
       // (the dual-access path for migration): open the drive path directly so
@@ -215,10 +226,6 @@ export class WslFileSystem extends LocalFileSystem {
       const win = mntToWindowsPath(path)
       if (win !== null) return { input: win, cwd: this.cwdOr(cwd) }
       return { input: joinUnc(this.distroFor(cwd), path), cwd: this.cwdOr(cwd) }
-    }
-    if (windowsToMntPath(path) !== null) {
-      // Windows drive paths open directly; the Linux world reaches them via /mnt.
-      return { input: path, cwd: this.cwdOr(cwd) }
     }
     // Relative: resolve against the caller cwd (or the configured base).
     const base = this.uncCwd(cwd)
@@ -484,6 +491,25 @@ export class WslFileSystem extends LocalFileSystem {
       return last
     }
     return pollWatch({ intervalMs, signature, changed })
+  }
+
+  /**
+   * Map a host-side path (e.g. a normalized attachment copy from `attachments.imageHostPath`)
+   * onto the Linux path this execution world can read.
+   *
+   * Host bridges call `ctx.get('fs')?.processPathFromHostPath(hostPath)` (llm `fileReadPath`,
+   * image access resolution, spill pricing, ptc path mapping). `LocalFileSystem`'s identity
+   * answer returns `C:\…` untouched — a Windows path no process inside the distribution can
+   * open. The two directions mirror each other: {@link processPath} maps a world target to
+   * Linux; this maps a host path to Linux, or `undefined` when the host path names no location
+   * in this execution world.
+   * @param hostPath - path on the host's own filesystem.
+   * @returns the Linux path inside this world, or `undefined` when outside it.
+   */
+  override processPathFromHostPath(hostPath: string): string | undefined {
+    const unc = parseWslUnc(hostPath)
+    if (unc !== null) return unc.linuxPath
+    return windowsToMntPath(hostPath) ?? undefined
   }
 
   override processPath(target: FsTarget): string {

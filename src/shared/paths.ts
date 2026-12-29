@@ -96,6 +96,53 @@ export function isAbsoluteLinuxPath(path: string): boolean {
 }
 
 /**
+ * Refuse a Linux backslash in a path being converted into backslash-separated UNC segments:
+ * `\` is an ordinary filename character in Linux but a segment separator in UNC, so mapping
+ * `/a/back\slash.txt` names a *different* file (`/a/back/slash.txt`) and breaks round-trip
+ * (`uncToLinux(joinUnc(p)) === p`). Extended-length paths do not escape this.
+ */
+function assertNoBackslash(linuxPath: string): void {
+  if (!linuxPath.includes('\\')) return
+  throw new Error(
+    `wsl-workspace: a Linux path may not contain a backslash — the Windows share reads it as a directory separator, `
+    + `so this path would name a different file; use '/' in Linux paths: ${JSON.stringify(linuxPath)}`,
+  )
+}
+
+/**
+ * Refuse a Linux path that a file-access call through the Windows 9P share cannot open under the
+ * same name, instead of silently re-addressing or misreporting it as absent.
+ *
+ * Used at the file-open translation boundary (`WslFileSystem`), not by `joinUnc` itself:
+ * `joinUnc` also builds opaque reference-address strings (`dsh-resource://`) where characters
+ * like `?` and `#` are URL-encoded payload, not Win32 filename syntax, and must round-trip verbatim.
+ *
+ * - `\` would change segment boundaries (`assertNoBackslash`).
+ * - `" * ? < > |` and a trailing space in a segment are legal in Linux names, yet Win32 rejects or
+ *   trims them so the share answers "not found" for a file that exists.
+ *
+ * Where the name cannot be expressed, a named refusal that points to `bash` is the contract:
+ * the file must never be silently re-pointed, and "exists" must never be reported as "absent".
+ * @param linuxPath - the Linux path about to be opened through the Windows share.
+ */
+export function assertShareSpellable(linuxPath: string): void {
+  assertNoBackslash(linuxPath)
+  const illegal = /["*?<>|]/.exec(linuxPath)
+  if (illegal !== null) {
+    throw new Error(
+      `wsl-workspace: this Linux name contains ${JSON.stringify(illegal[0])}, which a Windows path cannot spell, `
+      + `so the share would answer "not found" for a file that exists; rename it or read it through bash: ${JSON.stringify(linuxPath)}`,
+    )
+  }
+  if (linuxPath.split('/').some(segment => segment.endsWith(' '))) {
+    throw new Error(
+      `wsl-workspace: this Linux name ends a segment with a space, which a Windows path drops, `
+      + `so the share would answer "not found" for a file that exists; rename it or read it through bash: ${JSON.stringify(linuxPath)}`,
+    )
+  }
+}
+
+/**
  * Join a distro and a Linux absolute path into the WSL2 UNC form used as the
  * workspace identity (`\\wsl.localhost\<distro>\<linux>`, backslash segments).
  * @param distro - distro name.
@@ -106,6 +153,7 @@ export function joinUnc(distro: string, linuxPath: string): string {
   if (!isAbsoluteLinuxPath(linuxPath)) {
     throw new Error(`wsl-workspace: cannot map a non-absolute Linux path "${linuxPath}" to UNC`)
   }
+  assertNoBackslash(linuxPath)
   // Defense in depth: a distribution name with separators or dot-dirs would
   // escape the `\\wsl.localhost\` share structure (the host route validates
   // wire-supplied names too; every other caller passes through here).

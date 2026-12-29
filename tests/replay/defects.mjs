@@ -928,6 +928,114 @@ CATALOG_UNITS.push(
   },
 )
 
+// Exploration-branch absorptions: path/share re-addressing and skill discovery omissions. Each unit
+// is anchored to a gate that reddens on the planted removal of its guard (no frozen denominator here).
+CATALOG_UNITS.push(
+  {
+    id: 'share-linux-name-readdressed',
+    issue: null,
+    code: 'share-spellable',
+    origin: 'exploration-absorb',
+    escape: 'A',
+    klass: 'world-boundary',
+    symptom: 'a Linux name the 9P share cannot spell is re-addressed to another file or reported absent',
+    trigger: 'the share spellability check is removed from joinUnc or from WslFileSystem path translation',
+    variants: [
+      {
+        id: 'joinunc-spellability-guard-removed',
+        note: 'joinUnc accepts backslash-bearing Linux names again and maps them onto a different segment path',
+        replay: {
+          file: 'src/shared/paths.ts',
+          find: "  if (!isAbsoluteLinuxPath(linuxPath)) {\n    throw new Error(`wsl-workspace: cannot map a non-absolute Linux path \"${linuxPath}\" to UNC`)\n  }\n  assertNoBackslash(linuxPath)",
+          replace: "  if (!isAbsoluteLinuxPath(linuxPath)) {\n    throw new Error(`wsl-workspace: cannot map a non-absolute Linux path \"${linuxPath}\" to UNC`)\n  }",
+          gates: ['unit'],
+          note: 'joinUnc drops its backslash refusal and re-addresses Linux backslash names; caught by the paths unit tests',
+        },
+      },
+      {
+        id: 'fs-translate-spellability-guard-removed',
+        note: 'fs.translatePath skips its spellability guard, so relative backslashes and /mnt backslashes are silently re-addressed',
+        replay: {
+          file: 'src/fs.ts',
+          find: '    assertShareSpellable(path)\n    if (isAbsoluteLinuxPath(path)) {',
+          replace: '    if (isAbsoluteLinuxPath(path)) {',
+          gates: ['node'],
+          note: 'translatePath skips assertShareSpellable before /mnt and relative handling; caught by fs-execution-context tests',
+        },
+      },
+    ],
+  },
+  {
+    id: 'attachment-host-path-identity',
+    issue: null,
+    code: 'host-attachment-path',
+    origin: 'exploration-absorb',
+    escape: 'A',
+    klass: 'world-boundary',
+    symptom: 'host attachment paths (images, file refs) reach WSL tools as unopenable Windows paths instead of /mnt paths',
+    trigger: 'processPathFromHostPath stops translating WSL UNC / drive paths and leaves host UNC spellings unmapped',
+    variants: [
+      {
+        id: 'host-path-unc-branch-dropped',
+        note: 'processPathFromHostPath no longer translates WSL UNC host paths into Linux paths',
+        replay: {
+          file: 'src/fs.ts',
+          find: "  override processPathFromHostPath(hostPath: string): string | undefined {\n    const unc = parseWslUnc(hostPath)\n    if (unc !== null) return unc.linuxPath\n    return windowsToMntPath(hostPath) ?? undefined\n  }",
+          replace: "  override processPathFromHostPath(hostPath: string): string | undefined {\n    return windowsToMntPath(hostPath) ?? undefined\n  }",
+          gates: ['node'],
+          note: 'processPathFromHostPath drops the UNC translation branch; caught by fs-execution-context tests',
+        },
+      },
+    ],
+  },
+  {
+    id: 'skills-linked-project-skipped',
+    issue: null,
+    code: 'skills-linked-project',
+    origin: 'exploration-absorb',
+    escape: 'A',
+    klass: 'world-boundary',
+    symptom: 'a project linked into a workspace by symlink is absent from the skill catalog on 9P',
+    trigger: 'probeDirectory treats a non-directory stat answer on a symlink as final and never asks readlink',
+    variants: [
+      {
+        id: 'probe-directory-non-dir-continue-restored',
+        note: 'non-directory stat on a symlink skips link resolution, dropping projects on 9P where stat does not throw',
+        replay: {
+          file: 'src/host/wsl-skills.ts',
+          find: '      if (target.isDirectory()) {\n        children.push([childPath, depth + 1])\n        continue\n      }',
+          replace: '      if (target.isDirectory()) children.push([childPath, depth + 1])\n      continue',
+          gates: ['win32'],
+          note: 'probeDirectory skips link resolution on non-directory stat; caught by wsl-skills 9P-link tests',
+        },
+      },
+    ],
+  },
+  {
+    id: 'skills-budget-silent-truncation',
+    issue: null,
+    code: 'skills-truncation',
+    origin: 'exploration-absorb',
+    escape: 'A',
+    klass: 'independent-oracle',
+    symptom: 'when a skill walk hits its budget, a partial catalog is returned indistinguishably from a complete one',
+    trigger: 'warnIfTruncated is silenced so no budget omission ever reaches control.warn',
+    variants: [
+      {
+        id: 'skill-truncation-warning-silenced',
+        note: 'warnIfTruncated returns early for every budget kind; caught by the wsl-skills truncation boundary tests',
+        replay: {
+          file: 'src/host/wsl-skills.ts',
+          find: '    if (this.truncationWarned || truncated.length === 0 || this.control.warn === undefined) return',
+          replace: '    return',
+          gates: ['win32'],
+          note: 'warnIfTruncated silenced; caught by wsl-skills budget truncation tests',
+        },
+      },
+    ],
+  },
+)
+
 /** The single defect catalog; release denominators are derived from it, never hardcoded. */
 export const CATALOG = CATALOG_UNITS
 

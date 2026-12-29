@@ -38,3 +38,34 @@ test('[invariant] apply mounts a guard that refuses run_code writes on 9P roots 
     assert.ok(refused ? refusals > 0 : refusals === 0, `apply() guard behaviour mismatch for ${root} (refusals=${refusals})`)
   }
 })
+
+test('[invariant] apply wires skill budget warnings to console.warn without dropping control fields', () => {
+  interface SkillControl { signal: AbortSignal; invalidate: () => void; warn?: (message: string) => void }
+  const ctx = new Context()
+  const creators: Array<(control: SkillControl) => unknown> = []
+  ctx.provide('skills', {
+    registerProvider: (create: (control: SkillControl) => unknown) => {
+      creators.push(create)
+      return () => {}
+    },
+  })
+  apply(ctx, {})
+  assert.equal(creators.length, 1, 'apply must register exactly one skills provider when skills exists')
+  const signal = new AbortController().signal
+  const invalidate = (): void => {}
+  const provider = creators[0]!({ signal, invalidate })
+  const providerControl = (provider as { control: SkillControl }).control
+  assert.equal(providerControl.signal, signal, 'host signal passed through')
+  assert.equal(providerControl.invalidate, invalidate, 'host invalidate passed through')
+  assert.equal(typeof providerControl.warn, 'function', 'host warning sink wired')
+
+  const logged: string[] = []
+  const originalWarn = console.warn
+  console.warn = (...args: unknown[]) => { logged.push(args.map(String).join(' ')) }
+  try {
+    providerControl.warn!('partial catalog')
+  } finally {
+    console.warn = originalWarn
+  }
+  assert.deepEqual(logged, ['partial catalog'])
+})
