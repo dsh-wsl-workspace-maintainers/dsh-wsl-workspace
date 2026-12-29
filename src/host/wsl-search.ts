@@ -131,6 +131,8 @@ const GREP_SCRIPT = [
   'if [ -n "$include" ]; then',
   '  while IFS= read -r one; do [ -n "$one" ] && opts+=(--include="$one"); done <<<"$include"',
   'fi',
+  // pwd -P supplies the physical search root even for a directory symlink.
+  'if [ "$5" = paths ]; then printf "R%s\\0" "$target"; fi',
   'grep "${opts[@]}" --regexp="$pattern" -- "$target" | head -c "$cap"',
   'exit "${PIPESTATUS[0]}"',
 ].join('\n')
@@ -1061,25 +1063,37 @@ function registerGrep(ctx: Context, tools: ToolsRegistryFace, config: ResolvedCo
       // no in-distro filter is passed at all — repeated includes are OR-ed, so
       // mixing the two would silently drop the path-shaped half.
       const globs = expandBraces(input.include ?? '')
-      const pathShaped = globs.filter(glob => glob.includes('/'))
+      const needsRoot = globs.some(glob => glob.includes('/'))
+      const filters = needsRoot ? globs.map(glob => ({
+        pattern: globToRegExp(glob), byPath: glob.includes('/'),
+      })) : []
       const argv = buildWslArgv(
         target,
         GREP_SCRIPT,
         [
           input.pattern,
-          pathShaped.length > 0 ? '' : globs.join('\n'),
+          needsRoot ? '' : globs.join('\n'),
           linuxTarget(input.path),
           String(config.rawOutputMaxBytes + 1),
+          needsRoot ? 'paths' : 'names',
         ],
       )
       const run = await runInDistro(argv, config.wslPath, config.timeoutMs, config.rawOutputMaxBytes, exec.signal)
+      let root = posix.resolve(target.linuxCwd, linuxTarget(input.path))
+      if (needsRoot && (run.code === 0 || run.code === 1) && run.stdout[0] === 'R'.charCodeAt(0)) {
+        const end = run.stdout.indexOf(0)
+        if (end > 1) {
+          root = run.stdout.toString('utf8', 1, end)
+          run.stdout = run.stdout.subarray(end + 1)
+        }
+      }
       const stdout = acceptRun(run, 'grep', config.rawOutputMaxBytes)
       const matches: GrepMatch[] = parseGrepRecords(stdout)
         .filter((record) => {
-          if (pathShaped.length === 0) return true
-          const relative = posix.relative(target.linuxCwd, record.path)
-          const candidate = relative.startsWith('..') ? record.path : relative
-          return pathShaped.some(glob => matchGlob(glob, candidate))
+          if (!needsRoot) return true
+          const name = posix.basename(record.path)
+          const relative = posix.relative(root, record.path) || name
+          return filters.some(({ pattern, byPath }) => pattern.test(byPath ? relative : name))
         })
         .map(record => ({
           path: displayPath(record.path, target.linuxCwd),

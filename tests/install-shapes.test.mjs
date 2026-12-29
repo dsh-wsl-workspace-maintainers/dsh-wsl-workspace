@@ -76,7 +76,7 @@ test('publishing checks the committed bundle before packing and again after the 
   const steps = manifest.scripts.prepublishOnly.split(/\s*&&\s*/)
   const pack = steps.indexOf('node scripts/verify-install.mjs')
   const checks = steps.map(step => /^node scripts\/verify-lib-sync\.mjs(?: --check-only)?$/.test(step))
-  assert.ok(pack > 0 && checks.slice(0, pack).includes(true), 'packing can delete uncommitted lib files')
+  assert.ok(pack > 0 && checks[0], 'packing can delete uncommitted lib files')
   assert.ok(checks.slice(pack + 1).includes(true), 'the rebuilt files must still match HEAD')
 })
 

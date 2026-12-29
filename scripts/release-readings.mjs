@@ -73,13 +73,13 @@ function contractReading() {
 
 /** Run the ruler and read back the JSON it writes (only a full-table run may record release readings). */
 function replayReading() {
-  const run = spawnSync(process.execPath, ['tests/replay/run.mjs', '--json'], { cwd: repoRoot, encoding: 'utf8' })
+  const run = spawnSync(process.execPath, ['tests/replay/run.mjs', '--strict', '--json'], { cwd: repoRoot, encoding: 'utf8' })
   const output = `${run.stdout ?? ''}${run.stderr ?? ''}`
   if (run.status !== 0) {
     throw new Error(`release-readings: the replay did not complete (exit ${run.status}):\n${output.split('\n').slice(-8).join('\n')}`)
   }
   const reading = JSON.parse(readFileSync(replayJson, 'utf8'))
-  if (reading.fullRun !== true) {
+  if (reading.fullRun !== true || reading.skippedGates?.length || reading.platform !== 'win32' || reading.variantsCaught !== reading.variantsTotal) {
     throw new Error('release-readings: tests/replay/last-run.json is not from a full catalog run — refusing to record partial readings')
   }
   const misses = reading.rows
@@ -95,7 +95,7 @@ function replayReading() {
     variantsTotal: reading.variantsTotal,
     catalogUnits: reading.catalogUnits,
     catalogVariants: reading.catalogVariants,
-    head: reading.head,
+    head: reading.head, platform: reading.platform, gateRuns: reading.gateRuns,
     misses,
     probeOnlyUnits,
   }
@@ -124,23 +124,33 @@ function recorded() {
   return JSON.parse(readFileSync(readingsPath, 'utf8')).versions ?? {}
 }
 
-if (want('--record')) {
+// Re-measure the offline ruler independently of an expensive browser/WSL calibration.
+// Keep the existing version's drill provenance explicit. Never create a drill reading here.
+if (want('--record') || want('--record-replay')) {
   console.log('release-readings: running the replay (this takes minutes by design)…')
   const replay = replayReading()
   const contract = contractReading()
   const rows = recorded()
+  const previous = rows[version]
+  if (want('--record-replay') && (previous?.drills?.total !== catalogStats(CATALOG).acceptanceDrills ||
+      previous?.drills?.caught !== previous?.drills?.total)) throw new Error('Archived drill count mismatch')
+  if (want('--record-replay') && !previous?.drills?.allCaught) throw new Error('No valid archived drills for this version')
+  if (!contract.green) throw new Error('Host contract failed')
   rows[version] = {
     takenAt: new Date().toISOString().replace(/T(\d{2}):(\d{2}).*/, ' $1$2').slice(0, 16),
     head: execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: repoRoot, encoding: 'utf8' }).trim(),
     tableSha: tableSha(),
     replay: {
+      platform: replay.platform, gateRuns: replay.gateRuns,
       caught: replay.caught, total: replay.total, strict: replay.strict, invariantStrict: replay.invariantStrict,
       variantsCaught: replay.variantsCaught, variantsTotal: replay.variantsTotal,
       catalogUnits: replay.catalogUnits, catalogVariants: replay.catalogVariants,
       misses: replay.misses, probeOnlyUnits: replay.probeOnlyUnits,
     },
     contract: { services: contract.services, worlds: contract.worlds, collisions: contract.collisions },
-    drills: drillsReading(),
+    drills: want('--record-replay')
+      ? { head: previous.head, takenAt: previous.takenAt, ...previous.drills }
+      : drillsReading(),
   }
   writeFileSync(readingsPath, `${JSON.stringify({
     note: 'the two readings a release carries, written by `npm run release:readings`; `npm run test:readings` (and the publish job) refuse a version without them. Do not hand-edit.',
@@ -175,6 +185,9 @@ if (row === undefined) {
   }
   if (row.replay.catalogUnits !== liveStats.catalogUnits || row.replay.catalogVariants !== liveStats.catalogVariants) {
     problems.push(`recorded catalog size (${row.replay.catalogUnits}/${row.replay.catalogVariants}) differs from live catalog (${liveStats.catalogUnits}/${liveStats.catalogVariants})`)
+  }
+  if (row.replay.platform !== 'win32' || row.replay.caught !== row.replay.total || row.replay.variantsCaught !== row.replay.variantsTotal) {
+    problems.push('the release requires a complete Windows replay without misses')
   }
   const expectedMisses = row.replay.total - row.replay.caught
   if (row.replay.caught < 0 || row.replay.caught > row.replay.total) problems.push(`replay caught ${row.replay.caught} outside 0..${row.replay.total}`)

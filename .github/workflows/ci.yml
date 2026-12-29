@@ -53,8 +53,7 @@ jobs:
             git diff --stat -- lib
             exit 1
           fi
-      - name: artifact identity (three packs agree; TESTING.md contract)
-        run: node scripts/verify-artifact-identity.mjs
+      # acceptance-l0 runs the three-pack check in an isolated copy.
       # The size red line: apparatus (tests/ + scripts/) may not outgrow the product it defends.
       - name: apparatus stays within its size ceiling
         run: npm run test:apparatus-size
@@ -113,22 +112,14 @@ jobs:
       # held are carried by install-shapes plus the host-interface contract.
       - name: install shapes (manifest surface + a profile-shaped load)
         run: npm run test:install
-      - name: full typecheck is clean (zero TS errors)
-        run: npm run typecheck
-      - name: typecheck does not grow past its recorded baseline
-        run: node scripts/typecheck-gate.mjs
+      - name: typecheck once against zero errors and the recorded baseline
+        run: node scripts/typecheck-gate.mjs --strict
       - name: clean npm install of the packed tarball
         run: npm run verify:install
       # Host-boot seam probes (#47 profile isolation, #54 realm, #78 confine, #92 rc2 consumers)
       # and the 35-minute WSL1/WSL2 compat matrix live in acceptance-nightly.yml. PR keeps the
       # fast offline gates, L0 artifact identity and the L2/L3 core against real WSL2.
-      # LAST, on purpose. A failing step skips everything after it, so a step that can be red must
-      # not sit in the middle — frame 36797162445 proves the cost of getting this wrong: with the
-      # seam step in the middle, `typecheck does not grow past its recorded baseline` and `clean
-      # npm install of the packed tarball` both came back `skipped`. It aggregates the seam suites
-      # through `scripts/run-seams.mjs` (one step naming every failing assertion), so no later
-      # step depends on it. The deliberate-red ledger was retired after all debts were paid; the
-      # gate now requires zero reds and zero skips.
+      # Only documented, platform-specific skips are permitted.
       - name: seam suites (zero reds — runs last)
         run: npm run test:seams
 
@@ -193,8 +184,31 @@ jobs:
           distribution: Ubuntu-24.04
           set-as-default: 'true'
           use-cache: 'false'
-      - name: pin WSL2 generation, default distro and 9P keep-warm
-        run: ./acceptance/provision-wsl.ps1 -Distro Ubuntu-24.04 -WslVersion 2
+      - name: prepare the isolated host while pinning WSL2 and warming 9P
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:DSH_HOST_CACHE_ROOT = Join-Path $HOME '.dsh-acceptance-host-cache'
+          "DSH_HOST_CACHE_ROOT=$env:DSH_HOST_CACHE_ROOT" >> $env:GITHUB_ENV
+          $prepare = Start-Job -ArgumentList "$PWD" -ScriptBlock {
+            param($root)
+            $ErrorActionPreference = 'Stop'
+            Set-Location -LiteralPath $root
+            . ./acceptance/lib/host-env.ps1
+            . ./acceptance/lib/npm-host.ps1
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            $hostInfo = Get-AcceptanceNpmHost $root
+            "Isolated host $($hostInfo.Version) ready in $($timer.ElapsedMilliseconds) ms"
+          }
+          try {
+            ./acceptance/provision-wsl.ps1 -Distro Ubuntu-24.04 -WslVersion 2
+            if ($LASTEXITCODE) { throw "WSL provisioning failed ($LASTEXITCODE)" }
+            Receive-Job -Job $prepare -Wait -ErrorAction Stop
+            if ($prepare.State -ne 'Completed') { throw 'Isolated host setup failed' }
+          } finally {
+            Remove-Job -Job $prepare -Force
+          }
+      - name: Windows-only route coverage for the Ubuntu seam exclusions
+        run: node tests/route-envelope.mjs
       - name: L2 real WSL boundary probes (including real ConPTY relay)
         run: node acceptance/run-l2.mjs
       - name: L3 real host integration probes (npm-installed pinned host)

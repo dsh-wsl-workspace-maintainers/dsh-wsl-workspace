@@ -6,11 +6,12 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   canonicalWslUnc,
+  getWindowsWorkspace,
   listWorkspaceKeys,
   registerWindowsWorkspace,
   setWorkspaceUsername,
@@ -36,7 +37,7 @@ test('[invariant] every registered key shape round-trips through removal by any 
   withIsolatedStore(() => {
     // Drive workspaces accept several spellings of the same directory; removal may be called with a
     // spelling that differs from the one registration normalised into the store key.
-    const driveAliases = ['D:\\Projects\\Demo', 'd:/projects/demo', 'D:\\PROJECTS\\DEMO\\'] as const
+    const driveAliases = ['D:\\Projects\\Demo', 'd:/projects/demo', 'D://Projects/Demo', 'D:/\\/Projects/Demo', 'D:\\PROJECTS\\DEMO\\'] as const
     for (const writeSpelling of driveAliases) {
       for (const removeSpelling of driveAliases) {
         registerWindowsWorkspace(writeSpelling, 'Ubuntu', undefined)
@@ -53,6 +54,27 @@ test('[invariant] every registered key shape round-trips through removal by any 
     assert.deepEqual(listWorkspaceKeys(), [canonicalWslUnc(unc)])
     assert.equal(unregisterWorkspace(canonicalWslUnc(unc)!), canonicalWslUnc(unc))
     assert.deepEqual(listWorkspaceKeys(), [])
+  })
+})
+
+test('legacy drive keys remain usable without discarding conflicting registrations', () => {
+  withIsolatedStore(() => {
+    const file = join(process.env.DSH_HOME!, 'wsl-workspaces.json')
+    const old = 'd:\\\\projects\\demo'
+    const key = 'd:\\projects\\demo'
+    const entry = { distro: 'Ubuntu', username: 'dev' }
+    writeFileSync(file, JSON.stringify({ [old]: entry }))
+    assert.deepEqual(listWorkspaceKeys(), [key])
+    assert.deepEqual(getWindowsWorkspace('D://Projects/Demo'), entry)
+    assert.equal(unregisterWorkspace(old), key)
+    assert.deepEqual(listWorkspaceKeys(), [])
+    writeFileSync(file, JSON.stringify({ [old]: entry, [key]: { distro: 'Debian' } }))
+    assert.throws(() => registerWindowsWorkspace(key, 'Ubuntu', undefined), /duplicate drive alias/)
+    assert.throws(() => unregisterWorkspace(key), /duplicate drive alias/)
+    assert.equal(listWorkspaceKeys().length, 2)
+    assert.equal(unregisterWorkspace(old), old)
+    assert.deepEqual(getWindowsWorkspace(key), { distro: 'Debian' })
+    assert.deepEqual(listWorkspaceKeys(), [key])
   })
 })
 

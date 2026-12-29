@@ -130,6 +130,10 @@ if (record) {
   process.exit(0)
 }
 
+if (process.argv.includes('--strict') && (tsc.status !== 0 || errors.length !== 0)) {
+  console.error('typecheck-gate: strict check failed, compiler exit ' + tsc.status)
+  process.exit(1)
+}
 if (errors.length > baseline.errors) {
   console.error(`typecheck-gate: RED — ${errors.length} errors vs baseline ${baseline.errors} (+${errors.length - baseline.errors})`)
   for (const [file, count] of [...byFile].sort((a, b) => b[1] - a[1])) console.error(`  ${count}  ${file}`)

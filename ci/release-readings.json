@@ -128,10 +128,12 @@
       }
     },
     "0.7.15": {
-      "takenAt": "2026-12-29 0554",
-      "head": "78af098",
-      "tableSha": "e9ae2b93bc51",
+      "takenAt": "2026-12-29 1037",
+      "head": "3d85da7",
+      "tableSha": "776668eda300",
       "replay": {
+        "platform": "win32",
+        "gateRuns": 139,
         "caught": 34,
         "total": 34,
         "strict": 32,
@@ -154,6 +156,8 @@
         "collisions": 0
       },
       "drills": {
+        "head": "78af098",
+        "takenAt": "2026-12-29 0554",
         "caught": 8,
         "total": 8,
         "allCaught": true,

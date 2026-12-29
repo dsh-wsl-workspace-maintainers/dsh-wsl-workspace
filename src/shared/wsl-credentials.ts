@@ -49,7 +49,19 @@ function readStore(): WorkspaceStore {
   try {
     const parsed: unknown = JSON.parse(readFileSync(storePath(), 'utf8'))
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
-    return parsed as WorkspaceStore
+    // Older builds could leave a repeated drive separator in a persisted key.
+    // Fold only that old spelling, in memory. Keep both records on a collision
+    // so removing an old alias never deletes a different binding.
+    const store = parsed as WorkspaceStore
+    for (const path of Object.keys(store)) {
+      if (!/^[a-z]:[\\/]{2,}/i.test(path)) continue
+      const key = canonicalWindowsPath(path)
+      const entry = store[path]
+      if (key === null || entry === undefined || Object.hasOwn(store, key)) continue
+      store[key] = entry
+      delete store[path]
+    }
+    return store
   } catch {
     return {}
   }
@@ -80,6 +92,10 @@ function directoryBorn(path: string): number | undefined {
  * Persist the store. One writer, so every exit path leaves the same shape.
  * @param store - the records to write.
  */
+function hasConflictingAlias(store: WorkspaceStore, key: string): boolean {
+  return Object.keys(store).some(path => path !== key && /^[a-z]:[\\/]{2,}/i.test(path) && canonicalWindowsPath(path) === key)
+}
+
 function writeStore(store: WorkspaceStore): void {
   const file = storePath()
   mkdirSync(dirname(file), { recursive: true })
@@ -187,6 +203,7 @@ export function registerWindowsWorkspace(winPath: string, distro: string, userna
     entry.username = trimmed
   }
   const store = readStore()
+  if (hasConflictingAlias(store, key)) throw new Error('wsl-workspace: remove the duplicate drive alias before registering')
   store[key] = entry
   // Stamp the directory this registration was made for, so a same-name
   // replacement is recognised as a different folder (see {@link WorkspaceEntry.born}).
@@ -225,6 +242,12 @@ export function unregisterWorkspace(path: string): string | null {
   const key = canonicalWslUnc(path) ?? canonicalWindowsPath(path)
   if (key === null) return null
   const store = readStore()
+  if (hasConflictingAlias(store, key)) {
+    if (path === key || !Object.hasOwn(store, path)) throw new Error('wsl-workspace: remove the duplicate drive alias first')
+    delete store[path]
+    writeStore(store)
+    return path
+  }
   if (!(key in store)) return null
   delete store[key]
   writeStore(store)

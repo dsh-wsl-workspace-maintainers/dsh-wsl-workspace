@@ -319,14 +319,14 @@ export function buildLib() {
  * @returns `{ gate: null }` when everything stayed green, else `{ gate, output, timedOut?, timedOutAfterFailure? }`
  *   for the first red — with `gate: 'build'` when the mutated tree cannot be bundled at all.
  */
-export function firstRed(ids, needsBuild) {
+export function firstRed(ids, needsBuild, check = runGate) {
   let built = null
   for (const id of runnableIds(ids)) {
     if (needsBuild && LIB_READING.has(id) && built === null) {
       built = buildLib()
       if (!built.ok) return { gate: 'build', output: built.detail, timedOut: built.timedOut === true }
     }
-    const result = runGate(id)
+    const result = check(id)
     if (!result.ok) return { gate: id, output: result.output, timedOut: result.timedOut, timedOutAfterFailure: result.timedOutAfterFailure }
   }
   return { gate: null, output: '' }

@@ -133,6 +133,13 @@ try {
     'project/src/spaced name.txt',
     'project/src/unicode.txt',
   ], 'a braced include expands to one --include per alternative');
+  for (const [path, include, count] of [
+    ['project', 'src/alpha.*', 1], ['project', 'project/src/alpha.*', 0],
+    ['project', '{src/alpha.*,notes.md}', 2], ['project/linked-src', '**/linked.txt', 1],
+  ]) {
+    const result = await tools.call(grep, {pattern: 'needle', path, include});
+    assert.equal(result.matches.length, count, path + ' ' + include);
+  }
   const pathFiltered = await tools.call(grep, {pattern: 'needle', include: 'project/src/alpha.*'});
   assert.deepEqual(pathFiltered.matches.map(match => match.path), ['project/src/alpha.txt'],
     'a path-shaped include is matched against the path relative to the search root');

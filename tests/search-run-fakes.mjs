@@ -127,7 +127,7 @@ report.armedBefore = fakeArmed()
 let outcome = null
 try {
   outcome = { kind: 'result', value: await tool.execute(
-    toolName === 'grep' ? { pattern: 'TODO' } : { pattern: '**/*.ts' },
+    toolName === 'grep' ? { pattern: 'TODO', ...JSON.parse(process.env.DSH_PROBE_INPUT ?? '{}') } : { pattern: '**/*.ts' },
     exec,
   ) }
 } catch (error) {
@@ -175,6 +175,7 @@ writeFileSync(probePath, PROBE, 'utf8')
  * @param extraEnv - probe switches (signal, pre-abort, tool, config).
  * @returns the probe's report, or undefined when the probe could not answer.
  */
+const scenarios = []
 function runScenario(label, script, extraEnv = {}) {
   const scriptPath = join(work, `${label}.json`)
   writeFileSync(scriptPath, JSON.stringify(script, null, 2), 'utf8')
@@ -185,6 +186,7 @@ function runScenario(label, script, extraEnv = {}) {
       ...process.env,
       DSH_FAKE_CHILD_PROCESS: scriptPath,
       DSH_PROBE_TOOL: undefined,
+      DSH_PROBE_INPUT: undefined,
       DSH_PROBE_SIGNAL: undefined,
       DSH_PROBE_PREABORT: undefined,
       DSH_PROBE_CONFIG: undefined,
@@ -199,7 +201,9 @@ function runScenario(label, script, extraEnv = {}) {
       + `${String(result.stderr ?? '').slice(-500)}`)
     return undefined
   }
-  return JSON.parse(line.slice('BPROBE:'.length))
+  const report = JSON.parse(line.slice('BPROBE:'.length))
+  scenarios.push([label, report])
+  return report
 }
 
 /** A scripted completed run: exit code, streams, optional kill marks. */
@@ -304,52 +308,16 @@ try {
     `the stderr fixture is a real multi-line ~900-byte blob (${Buffer.byteLength(noisyStderr)} bytes, 3 lines)`)
   const expectedDetail = firstLine.slice(0, 300)
 
-  const exit3 = runScenario('exit3', run({ code: 3, stdout: '', stderr: noisyStderr }))
-  if (exit3 !== undefined) {
-    const message = String(exit3.outcome?.message)
-    const prefix = 'grep needs a GNU grep inside the distribution'
-    const detail = message.startsWith(`${prefix} (`) && message.endsWith(')')
-      ? message.slice(prefix.length + 2, -1)
-      : message
-    assert(exit3.outcome?.kind === 'thrown' && exit3.outcome?.code === 'SEARCH_FAILED',
-      `exit 3 surfaces SEARCH_FAILED (got ${JSON.stringify(exit3.outcome?.code)})`)
-    assert(detail === expectedDetail,
-      `exit 3's detail is exactly the FIRST stderr line, cut at 300 chars (length ${detail.length})`)
-    assert(!message.includes(secondLine) && !message.includes(thirdLine),
-      'no later stderr line leaks into the detail')
-    assert(detail.length === 300 && message.length <= prefix.length + 300 + 4,
-      `the detail really is capped, not incidentally short (message ${message.length} chars)`)
+  for (const [code, prefix] of [
+    [3, 'grep needs a GNU grep inside the distribution'],
+    [127, 'grep could not start its search command inside the distribution'],
+  ]) {
+    const failed = runScenario('exit' + code, run({ code, stdout: '', stderr: noisyStderr }))?.outcome
+    const expected = code === 3 ? prefix + ' (' + expectedDetail + ')' : prefix + ': ' + expectedDetail
+    assert(failed?.kind === 'thrown' && failed.code === 'SEARCH_FAILED', 'exit ' + code + ' fails')
+    assert(failed?.message === expected, 'exit ' + code + ' retains exactly 300 characters from line one')
   }
 
-  const exit127 = runScenario('exit127', run({ code: 127, stdout: '', stderr: noisyStderr }))
-  if (exit127 !== undefined) {
-    const message = String(exit127.outcome?.message)
-    const prefix = 'grep could not start its search command inside the distribution'
-    const detail = message.startsWith(`${prefix}: `) ? message.slice(prefix.length + 2) : message
-    assert(exit127.outcome?.kind === 'thrown' && exit127.outcome?.code === 'SEARCH_FAILED',
-      `exit 127 surfaces SEARCH_FAILED (got ${JSON.stringify(exit127.outcome?.code)})`)
-    assert(detail === expectedDetail,
-      `exit 127's detail is exactly the FIRST stderr line, cut at 300 chars (length ${detail.length})`)
-    assert(!message.includes(secondLine), 'no later stderr line leaks into the 127 detail')
-  }
-
-  // ── 6b. UTF-16LE from wsl.exe: the transport #44 §6 is about ─────────────
-  // Section 6 is the contract for a UTF-8 transport and stays green when the decoder is
-  // fixed, which is why it is not the §6 test. `src/host/wsl-search.ts:841` decodes every
-  // stderr with `toString('utf8')`, so anything that arrives as UTF-16LE is read
-  // NUL-interleaved. Two harms, two assertions: the 300-character detail budget spends half
-  // of it on NULs, and `INVALID_PATTERN` (`:886`) can never match text with a NUL between
-  // every letter. One combined "normalise then compare" assertion was written first and
-  // rejected — it is green whether or not the decoder is fixed.
-  //
-  // Which stream carries UTF-16LE is a property of the WSL build, measured on this machine
-  // (Win10 19045 + WSL 2.1.5, this round, commands in docs/CHECK-CATALOG.md §"wsl.exe stream
-  // shapes"): wsl.exe's own human-readable diagnostics come out on **stdout** in UTF-16LE
-  // (`-l -q` is 48 B of `U\0b\0u\0…`; `-d <missing>` puts a 128 B UTF-16LE message on stdout
-  // with an empty stderr and exit 127), while its `<3>WSL (n) ERROR: CreateProcess…` lines are
-  // UTF-8 on **stderr**, and a Linux command's own output (`-- readlink -f /home`) is UTF-8.
-  // So a UTF-16LE *stderr* is the older/inbox-build shape rather than this build's; the WSL1
-  // runner is unverified. Scenario 6c below is the shape this machine really produces.
   const wideFirstLine = `grep: ${'A'.repeat(639)}`
   const wideStderr = `${wideFirstLine}\n${secondLine}\n${thirdLine}`
   const wideBytes = Buffer.from(wideStderr, 'utf16le')
@@ -385,60 +353,38 @@ try {
   // The classifier half, with its own UTF-8 control: same text, same exit code, only the
   // transport differs. If the control below ever goes red too, the fixture is broken and the
   // red above is not a product finding — that is the distinction this pair buys.
-  const exit2Utf8 = runScenario('exit2-utf8-control', run({ code: 2, stdout: '', stderr: invalidStderr }))
-  if (exit2Utf8 !== undefined) {
-    assert(exit2Utf8.outcome?.code === 'SEARCH_INVALID_PATTERN',
-      `utf8 exit 2 classifies an invalid pattern (got ${JSON.stringify(exit2Utf8.outcome?.code)})`)
-  }
-  const exit2Utf16 = runScenario('exit2-utf16', run({ code: 2, stdout: '', stderr: { utf16le: invalidStderr } }))
-  if (exit2Utf16 !== undefined) {
-    assert(exit2Utf16.outcome?.code === 'SEARCH_INVALID_PATTERN',
-      `utf16le exit 2 classifies the SAME invalid pattern (got ${JSON.stringify(exit2Utf16.outcome?.code)}; `
-        + `INVALID_PATTERN.test can never fire on NUL-interleaved text)`)
+  for (const [encoding, stderr] of [['utf8', invalidStderr], ['utf16', { utf16le: invalidStderr }]]) {
+    const outcome = runScenario('exit2-' + encoding, run({ code: 2, stdout: '', stderr }))?.outcome
+    assert(outcome?.code === 'SEARCH_INVALID_PATTERN', encoding + ' invalid pattern classification')
   }
 
-  // ── 6c. The shape this machine really produces: reason on stdout, exit 127 ─
-  // Measured, not hypothetical: `wsl.exe -d <missing> -- echo hi` exits 127 with a 128-byte
-  // UTF-16LE message on **stdout** and an **empty stderr**. `acceptRun` (`:885`) builds the
-  // detail from stderr only, so the whole explanation is discarded and the user is told
-  // "grep could not start its search command inside the distribution" with no cause. The
-  // assertion is about the observable (the message names a reason), not about which stream the
-  // fix reads — that choice belongs to the product round.
-  // A localized launch failure with no BOM and too little ASCII for a NUL-density guess.
   const missingDistro = '找不到指定的发行版。'
-  const lost127 = runScenario('exit127-stdout-reason', run({
-    code: 127, stdout: { utf16le: `${missingDistro}\r\n` }, stderr: '',
-  }))
-  if (lost127 !== undefined) {
-    assert(lost127.outcome?.kind === 'thrown' && lost127.outcome?.code === 'SEARCH_FAILED',
-      `a launch failure still surfaces SEARCH_FAILED (got ${JSON.stringify(lost127.outcome?.code)})`)
-    assert(String(lost127.outcome?.message).includes(missingDistro),
-      `the reason wsl.exe gave must reach the user, not be dropped with the stream it came on `
-        + `(message was: "${String(lost127.outcome?.message)}")`)
+  for (const stream of ['stdout', 'stderr']) {
+    const reason = runScenario('exit127-' + stream + '-reason', run({
+      code: 127, stdout: 'fallback', [stream]: { utf16le: missingDistro + '\r\n' },
+    }))
+    assert(reason?.outcome?.code === 'SEARCH_FAILED' && reason.outcome.message.endsWith(missingDistro),
+      'localized error survives on ' + stream)
+  }
+  const bytes = 'R/work/real\0/work/real/src/a.ts\0' + '2:needle 中文\n/work/real/other/b.js\0' + '3:needle\n'
+  for (const [i, include, count] of [[1, 'src/*.ts', 1], [2, 'real/src/*.ts', 0], [3, '{other/*.js,*.ts}', 2]]) {
+    const reply = runScenario('include-' + i, run({ code: 0, stdout: bytes }), {
+      DSH_PROBE_CWD: '/work', DSH_PROBE_INPUT: JSON.stringify({ path: 'link', include }),
+    })
+    const matches = reply?.outcome?.value?.matches
+    assert(matches?.length === count && (!count || (matches[0].path === 'real/src/a.ts' && matches[0].line === 'needle 中文')),
+      'physical search root and all include branches: ' + include)
   }
 
   // ── 7. raw-output overflow ──────────────────────────────────────────────
-  const overflowStdout = 'x'.repeat(RAW_MAX + 1)
-  const overflow = runScenario('overflow', run({ code: 0, stdout: overflowStdout, stderr: '' }))
-  if (overflow !== undefined) {
-    assert(overflow.outcome?.kind === 'thrown' && overflow.outcome?.code === 'SEARCH_RAW_OUTPUT_OVERFLOW',
-      `one byte past the raw-output budget is SEARCH_RAW_OUTPUT_OVERFLOW `
-        + `(got ${JSON.stringify(overflow.outcome?.code)})`)
-    assert(String(overflow.outcome?.message).includes(String(RAW_MAX)),
-      `the overflow message names the budget it blew ("${String(overflow.outcome?.message)}")`)
-  }
-  const atBudget = runScenario('at-budget', run({ code: 0, stdout: 'x'.repeat(RAW_MAX), stderr: '' }))
-  if (atBudget !== undefined) {
-    assert(atBudget.outcome?.kind === 'result',
-      `exactly the budget is NOT an overflow (got ${JSON.stringify(atBudget.outcome?.code ?? 'result')})`)
+  for (const n of [RAW_MAX, RAW_MAX + 1]) {
+    const outcome = runScenario('size-' + n, run({ code: 0, stdout: 'x'.repeat(n) }))?.outcome
+    if (n === RAW_MAX) assert(outcome?.kind === 'result', 'exact budget is accepted')
+    else assert(outcome?.kind === 'thrown' && outcome.code === 'SEARCH_RAW_OUTPUT_OVERFLOW'
+      && outcome.message.includes(String(RAW_MAX)), 'one byte over budget identifies the limit')
   }
 
   // ── 8. the positive control: the fake answered, nothing real spawned ────
-  const scenarios = [['contract', plain], ['contract-signal', withSignal],
-    ['killed', killed], ['preabort', aborted], ['enoent', missing], ['exit1', noMatch],
-    ['glob-exit1', globOne], ['exit3', exit3], ['exit127', exit127], ['overflow', overflow],
-    ['at-budget', atBudget], ['exit3-utf16', exit3Utf16], ['exit2-utf8-control', exit2Utf8],
-    ['exit2-utf16', exit2Utf16], ['exit127-stdout-reason', lost127]]
   for (const [label, report] of scenarios) {
     if (report === undefined) continue
     assert(report.armedAfter === true, `${label}: fakeArmed() was true once the probe ran (positive control)`)
