@@ -11,7 +11,7 @@ export async function parallelWorktrees(ctx, fixture, call, signal, windowsRoot,
   const targets = [
     ['Ubuntu-24.04', 'nobody'],
     ['Ubuntu-24.04', 'daemon'],
-    ['Ubuntu-22.04', 'nobody'],
+    ['Ubuntu', 'nobody'], // Ubuntu 22.04 Store registration, verified in CI
   ]
   const checkouts = []
   const release = []
@@ -87,7 +87,12 @@ export async function parallelWorktrees(ctx, fixture, call, signal, windowsRoot,
       assert.equal(git('-C', relative, 'branch', '--show-current'), 'parallel')
       assert.doesNotMatch(git('worktree', 'list', '--porcelain'), /prunable/)
     }))
-    for (const result of results) if (result.status === 'rejected') throw result.reason
+    for (const [index, result] of results.entries()) {
+      if (result.status === 'rejected') {
+        console.error('Failed concurrent checkout', targets[index]?.join('/') ?? 'Windows')
+        throw result.reason
+      }
+    }
     console.log('Two WSL2 distributions, two non-root users and Windows in one host: tools, Forge, archive and restore OK')
   } finally {
     for (const cleanup of release.reverse()) cleanup()
