@@ -128,12 +128,12 @@
       }
     },
     "0.7.15": {
-      "takenAt": "2026-12-29 1221",
-      "head": "f87488b",
-      "tableSha": "ab02b4090804",
+      "takenAt": "2026-12-29 1244",
+      "head": "da02433",
+      "tableSha": "8c8a3c0ee0f7",
       "replay": {
         "platform": "win32",
-        "gateRuns": 71,
+        "gateRuns": 51,
         "caught": 34,
         "total": 34,
         "strict": 32,
