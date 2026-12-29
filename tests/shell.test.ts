@@ -50,7 +50,7 @@ for (const login of [true, false]) {
     for (const [workdir, linux, quoted] of [
       ["/tmp/a'b", "/tmp/a'b", "'/tmp/a'\\''b'"],
       ['R:\\Release Notes\\子目录', '/mnt/r/Release Notes/子目录', "'/mnt/r/Release Notes/子目录'"],
-    ]) {
+    ] as const) {
       let request: Spawn | undefined
       startedProcess({ stdout: '', stderr: '' }, workdir, login, spec => { request = spec })
       assert.ok(request)
