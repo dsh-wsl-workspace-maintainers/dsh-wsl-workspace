@@ -17,6 +17,8 @@ test('replay needs a failed check about the measured behavior', () => {
   for (const output of ['process crashed', 'ok 1 - workdir\nnot ok 2 - unrelated',
     'SyntaxError: bad import\n' + failed, 'ERR_MODULE_NOT_FOUND\n' + failed]) assert.deepEqual(check(output), [])
   assert.deepEqual(check(failed, { status: 7 }), [])
+  assert.deepEqual(check('not ok 3 - tests/workdir.test.mjs'), [])
+  assert.deepEqual(failureEvidence('libsync', { status: 1, output: 'verify-lib-sync: RED' }, /workdir/), [])
   assert.deepEqual(check(failed, { timedOut: true }), [])
   assert.deepEqual(check(failed), ['workdir round trip'])
   assert.deepEqual(check('✖ workdir round trip (2.1ms)'), ['workdir round trip'])

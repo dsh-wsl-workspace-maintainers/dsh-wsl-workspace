@@ -312,16 +312,17 @@ export function buildLib() {
 // passing tests and npm's command echo also mention the interface under test.
 export function failureEvidence(id, { status, output, timedOut, error }, topic) {
   if (status !== 1 || timedOut || error || !topic) return []
-  if (/\b(?:ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|ERR_MODULE_LINK_FAILURE|SyntaxError|ERR_UNKNOWN_FILE_EXTENSION|ERR_TEST_FAILURE_ENVIRONMENT)\b/.test(output)) return []
+  if (/\b(?:ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|ERR_MODULE_LINK_FAILURE|SyntaxError|ERR_UNKNOWN_FILE_EXTENSION|ERR_PACKAGE_PATH_NOT_EXPORTED|ENOMEM|ENOSPC|ETIMEDOUT)\b/.test(output)) return []
+  if (id === 'contract') {
+    if (!topic.test('tool-name collision') || !/^host-contract: \d+ unregistered tool-name collision/m.test(output)) return []
+    return output.split(/\r?\n/).filter(line => / registers ".+" from rows |^\s+#\d+ duplicate registration/.test(line))
+  }
+  if (id === 'libsync') return topic.test('lib/') && /^verify-lib-sync: RED/m.test(output) ? ['committed lib/ differs from HEAD'] : []
   const names = []
   for (const line of output.split(/\r?\n/)) {
     const name = line.match(/^\s*(?:✖|not ok \d+ -)\s+(.+?)(?:\s+\(\d+[^)]*ms\))?\s*$/)?.[1]
       ?? line.match(/^\s*(?:AssertionError(?: \[ERR_ASSERTION\])?|Error: preset materialization): (.+)/)?.[1]
-    if (name && topic.test(name) && !names.includes(name)) names.push(name)
+    if (name && name !== 'failing tests:' && !/\.(?:mjs|[jt]s)(?::\d+)*$/.test(name) && topic.test(name) && !names.includes(name)) names.push(name)
   }
-  if (id === 'contract' && /^host-contract: \d+ unregistered tool-name collision/m.test(output)) {
-    return output.split(/\r?\n/).filter(line => / registers ".+" from rows /.test(line) || /replay unit/.test(line))
-  }
-  if (id === 'libsync' && /^verify-lib-sync: RED/m.test(output)) return ['committed lib/ differs from HEAD']
   return names
 }

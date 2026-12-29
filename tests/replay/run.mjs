@@ -16,8 +16,8 @@
 // frozen 20 denominator. `source` reads the failing check's own name (`issue-named`, `invariant`,
 // `generic`), and `invariantStrict` counts units whose replay variants all hit `[invariant]` checks.
 //
-// Nothing here asserts a target. The table in `defects.mjs` carries no expectation, so a rise in the
-// count can only come from a gate that actually reddens.
+// A failed check outside the expected behavior is inconclusive. Keep its original failure
+// visible for review without counting it towards the release reading.
 
 import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -62,7 +62,7 @@ function checkPlants(units) {
       const hits = spec.patch !== undefined
         ? (spec.patch(source) === source ? 0 : 1)
         : source.split(spec.find).length - 1
-      const label = hits === 1 ? 'ok  ' : hits === 0 ? 'STALE' : 'AMBIG'
+      const label = !topics[unit.id] ? 'NO EVIDENCE' : hits === 1 ? 'ok  ' : hits === 0 ? 'STALE' : 'AMBIG'
       if (hits !== 1 || !topics[unit.id]) bad += 1
       console.log(`${label} ${unit.id.padEnd(28)} ${spec.file} (${hits})`)
     }
@@ -132,9 +132,10 @@ const topics = {
 // Prioritize the closest execution boundary. All other gates remain eligible on a miss.
 function orderedGates(unit, file) {
   const ids = gatesFor(unit)
-  const preferred = file === 'package.json' ? 'install'
+  const preferred = file === 'package.json' || unit.id === 'undeclared-bare-import' ? 'install'
     : file.endsWith('.tsx') ? 'client'
-    : /\/(wsl-skills|relay-node)\.ts$/.test(file) && unit.id !== 'drive-cwd-refused' ? 'win32'
+    : unit.id === 'drive-cwd-refused' && /wsl-(skills|search)\.ts$/.test(file) ? 'world'
+    : /\/(wsl-skills|relay-node)\.ts$/.test(file) ? 'win32'
     : /^(src\/(index|fs|shell)|src\/host\/(wsl-jobs|wsl-bash-session))\.ts$/.test(file) ? 'node'
     : undefined
   return ids.includes(preferred) ? [preferred, ...ids.filter(id => id !== preferred)] : ids
@@ -228,13 +229,13 @@ for (const unit of units) {
     const applied = plant(plantSpec)
     if (applied !== 1) {
       revert(plantSpec.file)
-      results.push({ verdict: 'INVALID', detail: `the find-string matched ${applied} times, not once` })
+      results.push({ variantId: plantSpec.variantId, verdict: 'INVALID', detail: `the find-string matched ${applied} times, not once` })
       continue
     }
     try {
       results.push({ variantId: plantSpec.variantId, ...measure(unit, plantSpec) })
     } catch (error) {
-      results.push({ verdict: 'ERROR', detail: String(error?.message ?? error) })
+      results.push({ variantId: plantSpec.variantId, verdict: 'ERROR', detail: String(error?.message ?? error) })
     } finally {
       revert(plantSpec.file)
     }
