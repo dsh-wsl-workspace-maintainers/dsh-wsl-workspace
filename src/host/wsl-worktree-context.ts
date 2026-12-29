@@ -170,7 +170,8 @@ export function worktreeCommand(cwd: string, argv: readonly string[], env: NodeJ
 // Git 2.34 (Ubuntu 22.04) has only the line-oriented worktree listing.
 // Reject records we cannot represent unambiguously, particularly during
 // archive cleanup. Never translate the NULs in status or file contents.
-function legacyListing(): Transform {
+/** @internal Exposed for the source-level contract test of Git 2.34 listings. */
+export function legacyListing(): Transform {
   let pending = ''
   return new Transform({
     transform(chunk, _encoding, done) {

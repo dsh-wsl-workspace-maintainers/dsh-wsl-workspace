@@ -6,7 +6,11 @@ import { WslFileSystem } from '../src/fs.ts'
 import { syncBuiltinESMExports } from 'node:module'
 import childProcess from 'node:child_process'
 import promises from 'node:fs/promises'
-import { worktreeCommand } from '../src/host/wsl-worktree-context.ts'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { legacyListing, worktreeCommand } from '../src/host/wsl-worktree-context.ts'
+import { setWorkspaceUsername } from '../src/shared/wsl-credentials.ts'
 
 test('concurrent worktree operations keep the distro, policy, cwd and Git operands together', async t => {
   const previous = process.env.DSH_WSL_LANDLOCK
@@ -35,6 +39,60 @@ test('concurrent worktree operations keep the distro, policy, cwd and Git operan
   assert.throws(() => worktreeCommand(roots[0]!, ['git'], {}, policy(roots[1]!)), /different WSL/)
   const readonly = worktreeCommand(roots[0]!, ['git'], {}, { ...policy(roots[0]!), mode: 'read-only' })
   assert.deepEqual(readonly.slice(readonly.indexOf('--ro')), ['--ro', '/', '--rw', '/dev/null', '--', '/usr/bin/git'])
+})
+
+test('worktree children inherit the registered Linux user and reject conflicting user paths', () => {
+  const previousHome = process.env.DSH_HOME
+  const previousUser = process.env.DSH_WSL_USER
+  const home = mkdtempSync(join(tmpdir(), 'dsh-worktree-user-'))
+  const workspace = '\\\\wsl.localhost\\Ubuntu\\home\\alice\\My Project\\repo'
+  const child = workspace + '\\.agents\\worktrees\\topic'
+  const legacyChild = '\\\\wsl$\\Ubuntu\\home\\alice\\My Project\\repo\\.agents\\worktrees\\legacy'
+  const otherUser = '\\\\wsl.localhost\\Ubuntu\\home\\alice\\other'
+  try {
+    process.env.DSH_HOME = home
+    delete process.env.DSH_WSL_USER
+    setWorkspaceUsername(workspace, 'alice')
+    setWorkspaceUsername(otherUser, 'bob')
+    const command = worktreeCommand(child, ['git', '--work-tree', child, 'status'], {})
+    assert.deepEqual(command.slice(0, command.indexOf('--exec')), [
+      '-d', 'Ubuntu', '-u', 'alice', '--cd', '/home/alice/My Project/repo/.agents/worktrees/topic',
+    ])
+    assert.deepEqual(command.slice(command.indexOf('--exec') + 1), [
+      '/usr/bin/env', '/usr/bin/git', '--work-tree', '/home/alice/My Project/repo/.agents/worktrees/topic', 'status',
+    ])
+    const legacy = worktreeCommand(child, ['git', '--work-tree', legacyChild, 'status'], {})
+    assert.equal(legacy[legacy.indexOf('--cd') + 1], '/home/alice/My Project/repo/.agents/worktrees/topic')
+    assert.equal(legacy.at(-2), '/home/alice/My Project/repo/.agents/worktrees/legacy')
+    assert.throws(() => worktreeCommand(child, ['git', otherUser], {}), /different WSL distributions or users/)
+  } finally {
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    if (previousUser === undefined) delete process.env.DSH_WSL_USER
+    else process.env.DSH_WSL_USER = previousUser
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('Git 2.34 line-oriented worktree listings become the NUL records Forge expects', async () => {
+  const listing = legacyListing()
+  const chunks: Buffer[] = []
+  listing.on('data', chunk => chunks.push(Buffer.from(chunk)))
+  listing.write(Buffer.from('worktree /tmp/checkout\nHEAD 0123456789abcdef0123456789abcdef01234567\n', 'latin1'))
+  listing.end(Buffer.from('branch refs/heads/feature\nlocked by test\n\n', 'latin1'))
+  await new Promise<void>((resolve, reject) => {
+    listing.once('end', resolve)
+    listing.once('error', reject)
+  })
+  assert.equal(Buffer.concat(chunks).toString('latin1'),
+    'worktree /tmp/checkout\0HEAD 0123456789abcdef0123456789abcdef01234567\0branch refs/heads/feature\0locked by test\0\0')
+})
+
+test('Git 2.34 listing rejects records whose path, HEAD or annotations are ambiguous', async () => {
+  const listing = legacyListing()
+  const error = new Promise<Error>(resolve => listing.once('error', resolve))
+  listing.end(Buffer.from('worktree /tmp/checkout\nHEAD nope\ndetached\n\n', 'latin1'))
+  assert.match((await error).message, /Ambiguous legacy worktree listing/)
 })
 
 test('#130 suspended first watch and resubscription avoid all stat calls, then refresh once', async t => {
