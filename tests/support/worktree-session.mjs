@@ -3,13 +3,17 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import yaml from 'js-yaml'
 import { runProfile } from '@deepseek-ai/dsh/profile-boot'
 import { createLaunchEnvironmentSnapshot } from '@deepseek-ai/dsh-launch-environment'
-import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
-import { repoRoot, releaseUnderTest } from './host-closure.mjs'
+import { hostModule, repoRoot, releaseUnderTest } from './host-closure.mjs'
+
+// CI links only direct pins into the root. Resolve session and the profile's
+// transitive plugins in the same complete tree as the actual boot loader.
+const hostScope = dirname(dirname(dirname(fileURLToPath(import.meta.resolve('@deepseek-ai/dsh/profile-boot')))))
+const { namespace: { SESSION_FORMAT_VERSION } } = await hostModule('@deepseek-ai/dsh-session')
 
 const distro = process.env.DSH_TEST_WSL_DISTRO
 if (process.platform !== 'win32') throw new Error('This integration check requires Windows')
@@ -189,7 +193,7 @@ if (phase) {
     git('-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid', 'commit', '-q', '-m', 'initial')
     git('branch', 'existing')
     mkdirSync(modules, { recursive: true })
-    for (const [name, target] of [['@deepseek-ai', join(repoRoot, 'node_modules', '@deepseek-ai')], ['dsh-wsl-workspace', repoRoot]]) {
+    for (const [name, target] of [['@deepseek-ai', hostScope], ['dsh-wsl-workspace', repoRoot]]) {
       const path = join(modules, name)
       symlinkSync(target, path, 'junction')
       links.push(path)

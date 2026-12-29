@@ -56,6 +56,7 @@ const { resolveTarget } = await import('../src/host/wsl-search.ts')
 const { buildSessionSpec, PROBE_CONFIG } = await import('../src/host/wsl-bash-tool.ts')
 const { backendCwd } = await import('../src/host/wsl-terminal-tool.ts')
 const { WslSkillsProvider } = await import('../src/host/wsl-skills.ts')
+const { worktreeCommand } = await import('../src/host/wsl-worktree-context.ts')
 const { fileAddressFor, isWslWorkspace, distroOfWorkspace, rewriteReferenceAddress } = await import('../src/client/references.ts')
 const { joinUnc } = await import('../src/shared/paths.ts')
 
@@ -93,6 +94,19 @@ function bashOf(cwd) {
 /** Search's own seam. */
 function searchOf(cwd, configured) {
   return outcome(resolveTarget(cwd, configured))
+}
+
+// The profile routes only WSL shares. Native drive repositories stay on the
+// host even when a shell session has a configured distribution.
+function worktreeOf(cwd) {
+  if (cwd === undefined) return { kind: 'refused' }
+  try {
+    const args = worktreeCommand(cwd, ['git', 'status'], {})
+    return outcome({ distro: args[args.indexOf('-d') + 1], linuxCwd: args[args.indexOf('--cd') + 1] })
+  } catch (error) {
+    assert.match(error.message, /Missing WSL worktree coordinate/)
+    return { kind: 'refused' }
+  }
 }
 
 /**
@@ -177,6 +191,7 @@ async function run(shape, provider) {
     if (provider === 'search') return searchOf(shape.cwd, shape.configured)
     if (provider === 'bash') return bashOf(shape.cwd)
     if (provider === 'terminal') return terminalOf(shape.cwd)
+    if (provider === 'worktree') return worktreeOf(shape.cwd)
     return await skillsOf(shape.cwd)
   } finally {
     for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key]
@@ -329,6 +344,7 @@ const WORLD_REGISTRY = [
   { file: 'src/host/wsl-bash-tool.ts', probed: 'bash' },
   { file: 'src/host/wsl-terminal-tool.ts', probed: 'terminal' },
   { file: 'src/host/wsl-skills.ts', probed: 'skills' },
+  { file: 'src/host/wsl-worktree-context.ts', probed: 'worktree' },
   { file: 'src/client/references.ts', probed: 'client' },
   {
     file: 'src/fs.ts',
