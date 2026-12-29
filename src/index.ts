@@ -41,6 +41,7 @@ import { isElectronHost, persistentShellAllowed, resolveRelayNode } from './shar
 import { probePersistentShellReadiness } from './host/pty-readiness.ts'
 import { checkWslConnection } from './host/wsl-connection.ts'
 import { applyRunCodeGuard } from './host/wsl-run-code-guard.ts'
+import { applyWorktreeGuard } from './host/wsl-worktree-guard.ts'
 import { PROBE_CONFIG, buildSessionSpec } from './host/wsl-bash-tool.ts'
 import { probeWslBashSession, type WslBashSpawnHost } from './host/wsl-bash-session.ts'
 import { defaultResolver, hostFamilyVersion } from './host/host-version.ts'
@@ -1241,6 +1242,12 @@ export function apply(ctx: Context, config: Config): void {
   // Windows sandbox cannot start at all. Refuse that one shape in words instead of letting the worker
   // die with a Win32 code. See `src/host/wsl-run-code-guard.ts` for the measurements behind it.
   applyRunCodeGuard(ctx)
+  // Issue #146/#153: the host worktree runtime runs Windows git from its own scope, so a worktree
+  // created under a WSL workspace records UNC metadata the distribution's git cannot read. Refuse
+  // that shape and point at `git worktree add` inside the distribution. See
+  // `src/host/wsl-worktree-guard.ts`; remove this guard when the host resolves worktrees through the
+  // session's execution world.
+  applyWorktreeGuard(ctx)
 
   const agentPresets = ctx.get('agentPresets') as unknown as AgentPresetsService | undefined
   if (agentPresets !== undefined) {

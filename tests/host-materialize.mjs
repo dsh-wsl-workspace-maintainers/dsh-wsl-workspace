@@ -259,14 +259,20 @@ const assert = (condition, label) => {
 }
 
 assert(registrations.length === 1 && registrations[0].kind === 'exact' && registrations[0].path === '/wsl-workspace/api', 'route registered')
-// Read at boot, before anything else can register a guard: the plugin's answer for `run_code` has to be
-// reachable through the host's guard channel, and it has to say the sentence rather than let the worker
-// start and die.
-assert(guards.length === 1, `the boot installs exactly one tool guard — the run_code refusal must travel with the world the host loads, got ${guards.length}`)
+// Read at boot, before anything else can register a guard: the plugin's answers for `run_code` (#78)
+// and the WSL worktree tools (#146/#153) have to be reachable through the host's guard channel, and
+// they have to say the refusals rather than let a broken worker or UNC worktree be created.
+assert(guards.length === 2, `the boot installs the run_code and worktree guards — both refusals must travel with the world the host loads, got ${guards.length}`)
 {
-  const refusal = guards[0]?.({ name: 'run_code', arguments: {}, agent: { session: {} } })
+  const exec = (name) => ({ name, arguments: {}, agent: { session: {} } })
+  const refusal = guards.map(guard => guard(exec('run_code'))).find(value => typeof value === 'string')
   assert(typeof refusal === 'string' && /GetNamedSecurityInfoW/.test(refusal),
     `the mounted guard refuses run_code on a 9P root under workspace-write, got: ${JSON.stringify(refusal)}`)
+  for (const name of ['create_worktree', 'enter_worktree']) {
+    const worktreeRefusal = guards.map(guard => guard(exec(name))).find(value => typeof value === 'string')
+    assert(typeof worktreeRefusal === 'string' && /not a git repository/.test(worktreeRefusal) && /git worktree add/.test(worktreeRefusal),
+      `the mounted guard refuses ${name} on a 9P root with the in-distro alternative, got: ${JSON.stringify(worktreeRefusal)}`)
+  }
 }
 
 // ── variants: generated asynchronously by the apply effect ─────────────────
