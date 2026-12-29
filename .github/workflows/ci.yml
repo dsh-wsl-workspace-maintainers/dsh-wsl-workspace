@@ -167,11 +167,9 @@ jobs:
         run: |
           npm i -g pnpm@11
           Push-Location $env:RUNNER_TEMP; pnpm --version; Pop-Location
-      - uses: actions/cache@v4
-        with:
-          path: ~/.dsh-acceptance-host-cache/pnpm-store
-          key: acceptance-pnpm-store-${{ runner.os }}-${{ hashFiles('ci/pinned-deps.json') }}
-          restore-keys: acceptance-pnpm-store-${{ runner.os }}-
+      # In the PR job, restoring the pnpm store took 39s and host preparation still
+      # took 106s (98s with an empty store, run 52539188026). Keep the host within
+      # this job for L3 and leave the nightly and release cache policies independent.
       - name: provision WSL2 Ubuntu-24.04
         uses: Vampire/setup-wsl@v3
         with:
