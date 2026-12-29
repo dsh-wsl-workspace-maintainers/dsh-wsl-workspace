@@ -57,29 +57,63 @@ async function main() {
     hasPath = await evaluate(`Boolean(document.querySelector('#dww-path'))`)
   }
   expect(hasPath, { hasPath }, 'Add-WSL-workspace dialog did not open')
-  // The error strip lives inside the dialog; a healthy install renders zero rows.
-  const healthyErrors = await evaluate(`document.querySelectorAll('.dww-error').length`)
-
   const markerDir = `d8-fresh-${nonce()}`
   await reference(`mkdir -p '/tmp/${markerDir}'`)
+
+  // Both the input and the check button carry `disabled={opening || busy}` during the dialog's
+  // initial open pass (preset health, distro list, default `/` browse). A synthetic `.click()` on a
+  // disabled button is silently ignored by the browser, and setting input value while disabled can
+  // be overwritten by the next controlled render — which previously left both arms on the initial
+  // `/` listing. Wait for controls to settle before driving them.
+  let enabled = false
+  for (let i = 0; i < 60 && !enabled; i += 1) {
+    await sleep(200)
+    enabled = await evaluate(`(() => {
+      const input = document.querySelector('#dww-path')
+      const btn = document.querySelector('.dww-check-btn')
+      return Boolean(input && btn && !input.disabled && !btn.disabled)
+    })()`)
+  }
+  expect(enabled, { enabled }, 'dialog browse controls never left their disabled initial-open state')
+
   await evaluate(`(() => {
     const input = document.querySelector('#dww-path');
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
     setter.call(input, '/tmp');
     input.dispatchEvent(new Event('input', { bubbles: true }));
-    const btn = document.querySelector('.dww-check-btn');
-    btn.click();
     return true;
   })()`)
+  // React commits controlled input state on its own render pass: only click once the committed DOM
+  // value is `/tmp` and the button is still enabled (and never interrupt an in-flight browse).
+  for (let i = 0; i < 20; i += 1) {
+    await sleep(100)
+    const committed = await evaluate(`(() => {
+      const input = document.querySelector('#dww-path');
+      const btn = document.querySelector('.dww-check-btn');
+      if (input?.value === '/tmp' && btn && !btn.disabled) { btn.click(); return true; }
+      return false;
+    })()`)
+    if (committed) break
+  }
 
   // A fast runner can already have rows from the dialog's initial root listing. Only
-  // this round's random directory name proves the /tmp response actually arrived.
+  // this round's random directory name proves the /tmp response actually arrived. If a re-render
+  // still swallowed the first click, re-issue it only while the button is enabled (never mid-browse).
   let rows = []
   for (let i = 0; i < 60; i += 1) {
     await sleep(200)
+    if (i === 15 || i === 30) {
+      await evaluate(`(() => {
+        const btn = document.querySelector('.dww-check-btn');
+        if (btn && !btn.disabled) btn.click();
+        return true;
+      })()`)
+    }
     rows = await evaluate(`[...document.querySelectorAll('.dww-dir-row')].map(e => e.textContent.trim()).filter(Boolean)`)
     if (rows.some(row => row.includes(markerDir))) break
   }
+  // Sample the error strip AFTER the browse pass settled, not during initial-open state.
+  const healthyErrors = await evaluate(`document.querySelectorAll('.dww-error').length`)
   const oracle = await reference('ls -1 /tmp')
   const oracleNames = oracle.text.trim().split('\n').map(s => s.trim()).filter(Boolean)
   await reference(`rm -rf '/tmp/${markerDir}'`)
