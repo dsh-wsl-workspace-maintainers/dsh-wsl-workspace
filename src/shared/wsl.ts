@@ -193,6 +193,76 @@ export async function listDistros(wslPath = 'wsl.exe'): Promise<string[]> {
 }
 
 /**
+ * Whether one distribution is currently Running.
+ *
+ * `wsl.exe -l --running -q` asks the WSL service for its running set; unlike any access to
+ * `\\wsl.localhost\…` it does **not** start a stopped distribution (measured 2026-12-28: a
+ * Stopped distro stayed Stopped and no `msrdc.exe` appeared). Issue #130's periodic polls use
+ * this gate so a stopped distribution is left asleep instead of being woken every few seconds.
+ * Older builds without `--running` fall back to parsing the state column of `wsl.exe -l -v`,
+ * which is equally non-waking.
+ * @param distro - the distribution name as WSL knows it.
+ * @param wslPath - the `wsl.exe` executable (absolute or PATH name).
+ * @returns `true` only when the service reports that distribution as Running.
+ */
+export async function isDistroRunning(distro: string, wslPath = 'wsl.exe'): Promise<boolean> {
+  const candidates = wslExecutableCandidates(wslPath)
+  let stdout: Buffer | string | undefined
+  for (const candidate of candidates) {
+    try {
+      const result = await execFileResult(candidate, ['-l', '--running', '-q'], {
+        encoding: 'buffer',
+        timeout: DISCOVERY_TIMEOUT_MS,
+      })
+      stdout = result.stdout
+      break
+    } catch {
+      // Try the absolute fallback, then the `-l -v` spelling below.
+    }
+  }
+  if (stdout !== undefined) {
+    const names = decodeWslOutput(stdout)
+      .split(/\r?\n/)
+      .map(line => line.trim())
+      .filter(line => line.length > 0)
+    return names.includes(distro.trim())
+  }
+  const result = await execFileResult(candidates[candidates.length - 1] ?? 'wsl.exe', ['-l', '-v'], {
+    encoding: 'buffer',
+    timeout: DISCOVERY_TIMEOUT_MS,
+  })
+  for (const line of decodeWslOutput(result.stdout).split(/\r?\n/)) {
+    const match = /^\s*\*?\s*(.+?)\s{2,}(Running|Stopped|Installing|Uninstalling)\s+\d+\s*$/i.exec(line)
+    if (match !== null && match[1]?.trim() === distro.trim()) return /^Running$/i.test(match[2] ?? '')
+  }
+  return false
+}
+
+/** Cache lifetime for a Running answer: the distro may idle-stop within a minute. */
+const RUNNING_TTL_MS = 1_500
+/** Cache lifetime for a Stopped answer: it stays stopped until someone uses it. */
+const STOPPED_TTL_MS = 10_000
+const runningCache = new Map<string, { at: number; running: boolean }>()
+
+/**
+ * Cached {@link isDistroRunning} for periodic pollers. Polling intervals are 3–5 s; a process spawn
+ * per tick would be wasteful, so a Running answer is reused for 1.5 s and a Stopped answer for
+ * 10 s. A distribution that is started externally is picked up within the Stopped TTL; any real
+ * use of the session also wakes it immediately through the ordinary filesystem path.
+ * @param distro - the distribution name.
+ * @param wslPath - the `wsl.exe` executable (absolute or PATH name).
+ * @returns whether the distribution is currently Running.
+ */
+export async function distroRunningCached(distro: string, wslPath = 'wsl.exe'): Promise<boolean> {
+  const hit = runningCache.get(distro)
+  const ttl = hit === undefined ? 0 : hit.running ? RUNNING_TTL_MS : STOPPED_TTL_MS
+  if (hit !== undefined && Date.now() - hit.at < ttl) return hit.running
+  const running = await isDistroRunning(distro, wslPath)
+  runningCache.set(distro, { at: Date.now(), running })
+  return running
+}
+
+/**
  * Read the user's default distribution from the Lxss registry. Non-fatal:
  * returns `undefined` when the value is absent or unreadable (the caller
  * falls back to list order).

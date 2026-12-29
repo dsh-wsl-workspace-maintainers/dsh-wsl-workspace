@@ -49,7 +49,7 @@ import {
   windowsToMntPath,
 } from './shared/paths.ts'
 import { pollWatch, directorySignature, fileSignature } from './shared/poll-watch.ts'
-import { defaultDistroSync } from './shared/wsl.ts'
+import { defaultDistroSync, distroRunningCached } from './shared/wsl.ts'
 import { inReferenceExecution, observeReferenceDistro, ownsReferenceWorld } from './shared/reference-world.ts'
 
 /** Plugin config. `cwd`/`distro` are optional because UNC workdirs carry both. */
@@ -466,7 +466,23 @@ export class WslFileSystem extends LocalFileSystem {
     const info = await this.stat(target, signal).catch(() => undefined)
     if (aborted()) throw new FsError('watch aborted', 'FS_ABORTED')
     const path = String(target.targetKey)
-    const signature = info?.type === 'directory' ? directorySignature(path) : fileSignature(path)
+    const raw = info?.type === 'directory' ? directorySignature(path) : fileSignature(path)
+    const distro = parseWslUnc(path)?.distro
+    if (distro === undefined) return pollWatch({ intervalMs, signature: raw, changed })
+    // Issue #130: a poll over `\\wsl.localhost\…` wakes an idle-stopped distribution, and WSLg's
+    // `msrdc.exe` window then steals the foreground. Keep the watch alive but stop reading 9P
+    // while the distribution is asleep; the last signature stands until it runs again (the next
+    // real use wakes it, and the first poll after that compares against the old signature).
+    let last: string | undefined
+    const signature = async (): Promise<string> => {
+      if (last !== undefined) {
+        let running = false
+        try { running = await distroRunningCached(distro) } catch { running = false }
+        if (!running) return last
+      }
+      last = await raw()
+      return last
+    }
     return pollWatch({ intervalMs, signature, changed })
   }
 

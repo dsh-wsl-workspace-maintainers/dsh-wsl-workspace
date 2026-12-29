@@ -716,6 +716,40 @@ test('stops watching when the registration is disposed', async () => {
   assert.equal(invalidations, 0)
 })
 
+test('does not poll a stopped distribution, and resumes when it runs again (issue #130)', async () => {
+  const root = tree()
+  dir(root, ['home', 'mille', 'repro-ws-root', 'proj', '.dsh', 'skills'])
+  file(root, ['home', 'mille', 'repro-ws-root', 'proj', '.dsh', 'skills', 'first.md'], SKILL_MD('first', 'First skill'))
+  const base = createIo(root)
+  let reads = 0
+  let running = false
+  const io: WslSkillIo = {
+    ...base,
+    readdir: async (path, options) => { reads += 1; return base.readdir(path, options) },
+    stat: async path => { reads += 1; return base.stat(path) },
+    readFile: async (path, options) => { reads += 1; return base.readFile(path, options) },
+    distroRunning: async () => running,
+  }
+  const control = countingControl()
+  const provider = new WslSkillsProvider(control, io, 10)
+  assert.deepEqual((await provider.list({ cwd: CWD_WORKSPACE_ROOT })).map(skill => skill.name), ['first'])
+  const afterInitial = reads
+
+  // While the distribution is stopped, background polls must not touch the share at all:
+  // a 9P read here is what wakes it and brings WSLg's focus-stealing window up (issue #130).
+  file(root, ['home', 'mille', 'repro-ws-root', 'proj', '.dsh', 'skills', 'second.md'],
+    SKILL_MD('second', 'Added while the distribution sleeps'))
+  await delay(70)
+  assert.equal(reads, afterInitial, 'no 9P read while stopped')
+  assert.equal(control.invalidations(), 0)
+
+  running = true
+  await delay(80)
+  assert.equal(control.invalidations(), 1, 'the first poll after it runs sees the change')
+  assert.equal(reads > afterInitial, true)
+  control.dispose()
+})
+
 test('publishes a project skill added mid-session as a new scan root too', async () => {
   const root = tree()
   dir(root, ['home', 'mille', 'repro-ws-root'])
