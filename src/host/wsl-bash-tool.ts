@@ -462,7 +462,8 @@ export function apply(ctx: Context, config?: Config): void {
     return { subprocess }
   }
 
-  const sessions = new Map<string, { shell: WslBashSession; cwd: string | undefined; distro: string }>()
+  type SessionEntry = { shell: WslBashSession; cwd: string | undefined; distro: string }
+  const sessions = new Map<string, SessionEntry>()
   const cleanup = () => {
     for (const { shell } of sessions.values()) void shell.dispose()
     sessions.clear()
@@ -532,6 +533,7 @@ export function apply(ctx: Context, config?: Config): void {
     },
     presentCall: (args: BashArgs) => ({ card: 'terminal', title: args.command }),
     async execute(args: BashArgs, exec: ToolExecution) {
+      if (exec.signal?.aborted) throw toolAborted()
       const headerCwd = exec.agent?.session?.header?.cwd
       const ownerKey = exec.agent?.id ?? exec.agent?.session?.id ?? 'default'
       const overCap = stdinRefusal(args.stdin)
@@ -592,28 +594,30 @@ export function apply(ctx: Context, config?: Config): void {
         checkWorkdir(distro)
         observeReferenceDistro(distro, exec.agent?.session?.id)
         session = new WslBashSession(spawnHost(), spec)
-        sessions.set(ownerKey, { shell: session, cwd, distro })
+        const created = session
+        sessions.set(ownerKey, { shell: created, cwd, distro })
         // The shell belongs to the agent that made it, not to the plugin. Without a registration on
         // the agent's own scope, every agent that ever called `bash` leaves a shell — two `wsl.exe` and
         // about 9 MB of Windows working set — alive until the whole world is disposed, which a user
         // with several sessions can see as memory that never comes back. `effect` is cordis's scope
         // hook: the disposer it returns runs when that agent's scope ends.
-        const created = session
         const scope = (exec.agent as {
           ctx?: { effect?: (setup: () => (() => void) | void) => unknown }
         } | undefined)?.ctx
-        const register = scope?.effect
-        if (typeof register === 'function') {
-          register(() => () => {
+        if (typeof scope?.effect === 'function') {
+          scope.effect(() => () => {
             if (sessions.get(ownerKey)?.shell !== created) return
             sessions.delete(ownerKey)
             void created.dispose()
           })
         }
-        await session.start().catch((error: unknown) => {
-          if (sessions.get(ownerKey)?.shell === created) sessions.delete(ownerKey)
-          throw error instanceof Error ? error : new Error(String(error))
-        })
+      }
+      try {
+        await session.start()
+      } catch (error) {
+        if (sessions.get(ownerKey)?.shell === session) sessions.delete(ownerKey)
+        await session.dispose().catch(() => undefined)
+        throw error instanceof Error ? error : new Error(String(error))
       }
       const signature = args.command.replace(/\s+/g, ' ').trim()
       let tally = attempts.get(session)

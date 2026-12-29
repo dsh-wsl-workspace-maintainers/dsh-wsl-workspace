@@ -363,8 +363,43 @@ assert(!existsSync(join(home, '.agent-presets', 'wsl')), 'the legacy standalone 
 // route), so the assertion is about the outcome: disposing the plugin retires
 // every declaration it published instead of leaving orphans in the roster.
 assert(disposers.length >= 1, 'apply installs effect disposers')
-for (const dispose of disposers) dispose()
+for (const dispose of disposers.splice(0)) dispose()
 assert(disposed.sort().join(',') === 'wsl-data,wsl-minimal,wsl-ptc,wsl-standard', 'disposing the plugin retires every declaration')
+
+// An in-flight registration can finish after unload. Retire that one result, then stop:
+// no further registrations, no sweep of a later boot's files.
+const entered = Promise.withResolvers()
+const release = Promise.withResolvers()
+const retired = Promise.withResolvers()
+const calls = []
+const roster = fakeCtx.get('agentPresets')
+const marker = join(home, '.agent-presets', 'wsl-newer')
+mkdirSync(marker, { recursive: true })
+const pendingRoster = {
+  ...roster,
+  async register(definition) {
+    calls.push(definition.id)
+    entered.resolve()
+    await release.promise
+    return () => retired.resolve()
+  },
+}
+apply({
+  ...fakeCtx,
+  get(key) {
+    if (key === 'agentPresets') return pendingRoster
+    // This boot only exercises unload. Avoid the optional Windows service discovery timeout.
+    if (key === 'subprocess') return { spawnTerminal() { throw new Error('terminal inspection is unsupported on platform') } }
+    return fakeCtx.get(key)
+  },
+}, { route: '/wsl-workspace/api' })
+await entered.promise
+for (const dispose of disposers) dispose()
+release.resolve()
+await retired.promise
+await new Promise(resolve => setImmediate(resolve))
+assert(calls.length === 1, 'an unloaded publisher stops after retiring the pending declaration')
+assert(existsSync(marker), 'a retired boot cannot sweep a newer directory')
 
 rmSync(home, { recursive: true, force: true })
 console.log('HOST DECLARE PASSED')

@@ -971,6 +971,18 @@ async function waitForSubprocess(ctx: Context): Promise<SubprocessProbeFace | un
 
 type VariantPaths = { shell: string; fs: string; relay: string; node: string; sandbox: string; search: string; jobs: string; bashTool: string; terminalTool: string; terminalService: string; image: string; subprocess: string; shellMode: 'session' | 'pty' }
 
+type PreparedVariant = {
+  id: string
+  source: AgentPresetRosterEntry
+  content: string
+  name: string
+}
+
+interface VariantPublisher {
+  readonly dropDelegationInText: boolean
+  publish(variant: PreparedVariant): Promise<void>
+}
+
 /**
  * Materialize one WSL variant per healthy source preset.
  *
@@ -993,7 +1005,9 @@ async function materializeVariants(
   track: (dispose: unknown) => void,
   generation: number,
 ): Promise<void> {
+  const current = () => generation === variantGeneration
   const presets = await agentPresets.list().catch((error: unknown) => {
+    if (!current()) throw error
     // An unreadable roster is a boot-level failure: no source was counted, so no
     // count is reported. The cause rides along in `error` for the dialog's boot
     // line, and the throw is rethrown unchanged — the caller's own handling stays
@@ -1008,6 +1022,7 @@ async function materializeVariants(
     variantOutcome = { ...variantOutcome, error: messageOf(error) }
     throw error
   })
+  if (!current()) return
   const userRoot = join(dshHome, '.agent-presets')
   const generated = new Set<string>()
   // A broken roster entry is not this generator's to interpret, and a `wsl-*` entry
@@ -1038,17 +1053,23 @@ async function materializeVariants(
   } else {
     console.log(`dsh-wsl-workspace: host ${familyVersion}; WSL variants keep their copied delegation row (upstream gate present, see #144)`)
   }
+  const publisher = createVariantPublisher(agentPresets, userRoot, track, generated, dropSubagentDelegation, current)
   for (const preset of sources) {
-    const variantId = variantIdFor(preset.id)
     try {
-      await materializeOne(agentPresets, preset, userRoot, paths, persistentShell, track, generated, dropSubagentDelegation)
+      const composition = await readPresetComposition(agentPresets, preset)
+      if (!current()) return
+      const variant = prepareVariant(preset, composition, paths, persistentShell, publisher.dropDelegationInText)
+      await publisher.publish(variant)
+      if (!current()) return
       produced += 1
     } catch (error) {
+      if (!current()) return
       // Until #47 a single failing source aborted this loop: on a real profile that
       // could not parse one composition, the roster ended with no variant at all AND
       // with the sweep below unrun, so the leftovers the report read as the symptom
       // outlived the generation. A failure is one variant's now, reported with its
       // own cause.
+      const variantId = variantIdFor(preset.id)
       retained.set(variantId, { id: variantId, source: preset.id, reason: messageOf(error) })
       console.error(`dsh-wsl-workspace: WSL variant ${variantId} was not published — ${messageOf(error)}`)
     }
@@ -1086,31 +1107,94 @@ async function materializeVariants(
 }
 
 /**
- * Turn one healthy roster entry into its WSL variant, on whichever channel this
- * release publishes.
- * @param agentPresets - the roster face.
- * @param preset - the source entry to copy and amend.
- * @param userRoot - `<dshHome>/.agent-presets`, the retired directory root the
- *                   directory channel still publishes into.
- * @param paths - this installation's built provider files.
- * @param persistentShell - whether the world may mount the host PTY stack.
- * @param track - hand a registration's disposer to the effect that owns it.
- * @param generated - collects the directories this boot wrote, so the sweep can
- *                   tell them from leftovers.
+ * Select the host publication channel once per boot.
+ *
+ * Declarations own registry lifetimes. Only the final sweep touches a retired user root. The
+ * legacy channel owns the staging/rename protocol and never knows about a registry disposer. Keeping
+ * those effects behind one publisher prevents the transformation path from accidentally performing
+ * both kinds of publication when a host exposes both faces during a compatibility transition.
  */
-async function materializeOne(
+function createVariantPublisher(
   agentPresets: AgentPresetsService,
-  preset: AgentPresetRosterEntry,
   userRoot: string,
-  paths: VariantPaths,
-  persistentShell: boolean,
   track: (dispose: unknown) => void,
   generated: Set<string>,
   dropSubagentDelegation: boolean,
-): Promise<void> {
-  const variantId = variantIdFor(preset.id)
-  const composition = await readPresetComposition(agentPresets, preset)
-  const usesDeclarations = typeof agentPresets.register === 'function'
+  current: () => boolean,
+): VariantPublisher {
+  if (typeof agentPresets.register === 'function') {
+    const register = agentPresets.register.bind(agentPresets)
+    return {
+      // Declarations filter parsed rows, where YAML aliases have already been resolved.
+      dropDelegationInText: false,
+      async publish(variant) {
+        const plugins = await parseVariantComposition(variant.content, dropSubagentDelegation)
+        if (!current()) return
+        track(await register({
+          id: variant.id,
+          name: variant.name,
+          description: variantDescription(),
+          ...(variant.source.order === undefined ? {} : { order: variant.source.order }),
+          plugins,
+        }))
+      },
+    }
+  }
+  return {
+    dropDelegationInText: dropSubagentDelegation,
+    async publish(variant) {
+      const sourcePath = variant.source.path
+      if (sourcePath === undefined) {
+        throw new Error(`agentPresets: roster entry "${variant.source.id}" carries no path on this release`)
+      }
+      const dir = join(userRoot, variant.id)
+      const staging = `${dir}.staging`
+      rmSync(staging, { recursive: true, force: true })
+      // A preset directory is an opaque, self-contained plugin unit. Mirror it
+      // without interpreting local code or asset names, then overwrite only the
+      // two files owned by this generator.
+      cpSync(dirname(sourcePath), staging, { recursive: true, force: true })
+      writeFileSync(join(staging, 'agent.cordis.yml'), variant.content, 'utf8')
+      const labels = MODE_DISPLAY_LABELS[variant.source.id]
+      let name = variantName(variant.source.id, variant.source.id)
+      let orderLine = ''
+      try {
+        const meta = readFileSync(join(dirname(sourcePath), 'preset.yml'), 'utf8')
+        if (labels === undefined) {
+          // Custom presets keep their own display name; shipped modes use the
+          // bilingual labels above so both locales can identify the variant.
+          const match = /^name:\s*(.+)$/m.exec(meta)
+          if (match?.[1] !== undefined && match[1].trim() !== '') {
+            name = variantName(variant.source.id, unquoteScalar(match[1].trim()))
+          }
+        }
+        const orderMatch = /^order:\s*(\d+)\s*$/m.exec(meta)
+        if (orderMatch?.[1] !== undefined) orderLine = `order: ${orderMatch[1]}\n`
+      } catch {
+        // The source roster already proved the directory exists. Metadata is optional on the legacy
+        // face, so keep the generated default if a nonessential read fails.
+      }
+      writeFileSync(
+        join(staging, 'preset.yml'),
+        `name: ${yamlScalar(name)}\n`
+        + orderLine
+        + `description: ${yamlScalar(variantDescription())}\n`,
+        'utf8',
+      )
+      publishVariant(staging, dir)
+      generated.add(variant.id)
+    },
+  }
+}
+
+/** Transform one source without registering services or touching the legacy directory. */
+function prepareVariant(
+  preset: AgentPresetRosterEntry,
+  composition: { content: string; name?: string },
+  paths: VariantPaths,
+  persistentShell: boolean,
+  dropDelegationInText: boolean,
+): PreparedVariant {
   const transformed = transformPresetForWsl(composition.content, paths.shell, paths.fs, persistentShell ? {
     relayPath: paths.relay,
     nodePath: paths.node,
@@ -1119,94 +1203,20 @@ async function materializeOne(
     terminalTool: paths.terminalTool,
     terminalService: paths.terminalService,
     mode: paths.shellMode,
-  } : undefined, paths.search, paths.jobs, paths.image, { dropSubagentDelegation: dropSubagentDelegation && !usesDeclarations, subprocessPath: process.env.DSH_WSL_SUBPROCESS === '1' ? paths.subprocess : undefined })
-  // 0.1.7-alpha.1+ publishes a variant as a declaration row (the composition is
-  // already the exact entry-list dialect the declaration wants, so the only
-  // conversion is YAML back to rows); earlier releases still discover one as
-  // a directory under the roster's scanned user root.
-  if (typeof agentPresets.register === 'function') {
-    const plugins = await parseVariantComposition(transformed, dropSubagentDelegation)
-    // A shipped mode keeps its bilingual label; a custom preset keeps the
-    // display name it published, falling back to its id.
-    const declaration: PresetDeclaration = {
-      id: variantId,
-      name: variantName(preset.id, composition.name ?? preset.name ?? preset.id),
-      description: variantDescription(),
-      ...(preset.order === undefined ? {} : { order: preset.order }),
-      plugins,
-    }
-    track(await agentPresets.register(declaration))
-    return
+  } : undefined, paths.search, paths.jobs, paths.image, {
+    dropSubagentDelegation: dropDelegationInText,
+    subprocessPath: process.env.DSH_WSL_SUBPROCESS === '1' ? paths.subprocess : undefined,
+  })
+  return {
+    id: variantIdFor(preset.id),
+    source: preset,
+    content: transformed,
+    name: variantName(preset.id, composition.name ?? preset.name ?? preset.id),
   }
-  if (preset.path === undefined) {
-    throw new Error(`agentPresets: roster entry "${preset.id}" carries no path on this release`)
-  }
-  const dir = join(userRoot, variantId)
-  const staging = `${dir}.staging`
-  rmSync(staging, { recursive: true, force: true })
-  // A preset directory is an opaque, self-contained plugin unit. Mirror it
-  // without interpreting local code or asset names, then overwrite only the
-  // two files owned by this generator.
-  cpSync(dirname(preset.path), staging, { recursive: true, force: true })
-  writeFileSync(join(staging, 'agent.cordis.yml'), transformed, 'utf8')
-  const labels = MODE_DISPLAY_LABELS[preset.id]
-  let name = variantName(preset.id, preset.id)
-  let orderLine = ''
-  try {
-    const meta = readFileSync(join(dirname(preset.path), 'preset.yml'), 'utf8')
-    if (labels === undefined) {
-      // Custom presets keep their own display name; shipped modes use the
-      // bilingual labels above so both locales can identify the variant.
-      const match = /^name:\s*(.+)$/m.exec(meta)
-      if (match?.[1] !== undefined && match[1].trim() !== '') {
-        // The scalar is copied out of the source's YAML as written, so a
-        // quoted `name: 'Data mode'` would otherwise reach the picker with
-        // its quotes doubled into the variant's own scalar.
-        name = variantName(preset.id, unquoteScalar(match[1].trim()))
-      }
-    }
-    // Inherit the source's declared order so the WSL variants line up with
-    // the local modes in the roster (standard, PTC, minimal, cordis).
-    const orderMatch = /^order:\s*(\d+)\s*$/m.exec(meta)
-    if (orderMatch?.[1] !== undefined) orderLine = `order: ${orderMatch[1]}\n`
-  } catch {
-    // Absent or unreadable display metadata falls back to the id-based name.
-  }
-  writeFileSync(
-    join(staging, 'preset.yml'),
-    `name: ${yamlScalar(name)}\n`
-    + orderLine
-    + `description: ${yamlScalar(variantDescription())}\n`,
-    'utf8',
-  )
-  publishVariant(staging, dir)
-  generated.add(variantId)
 }
 
-/** Function-plugin plugin contract. */
-export const name = 'dsh-wsl-workspace'
-
-/** Required services. */
-export const inject = ['webServer']
-
-/** Validated plugin config (schemastery applied the defaults). */
-export const Config: z<Config> = z.object({
-  route: z.string().default(DEFAULT_ROUTE),
-})
-
-/**
- * Apply the host half: materialize a `wsl-<mode>` variant for every healthy
- * roster preset, register the data route, and
- * contribute the per-session `DSH_WSL_DISTRO` managed-env fact so the WSL
- * shell executor can resolve a plain Linux `workdir` to the calling
- * session's distribution.
- * @param ctx - the host plugin context.
- * @param config - the validated configuration.
- */
-export function apply(ctx: Context, config: Config): void {
-  const resolved = config as ResolvedConfig
-  // `describe` reports the route this process actually serves, not the default one.
-  servedRoute = resolved.route
+/** The preset effect alone owns host probing, publication and registration cleanup. */
+function registerPresetVariants(ctx: Context): void {
   const dshHome = process.env.DSH_HOME ?? join(homedir(), '.dsh')
   const packageRoot = fileURLToPath(new URL('..', import.meta.url))
   const shellPath = join(packageRoot, 'lib', 'shell.js').replace(/\\/g, '/')
@@ -1240,17 +1250,6 @@ export function apply(ctx: Context, config: Config): void {
   // driving our relay on the Windows side, on purpose.
   const subprocessPath = join(packageRoot, 'lib', 'wsl-subprocess.js').replace(/\\/g, '/')
 
-  // Issue #78: `run_code` is the host's, and on a `\\wsl.localhost\…` root with `workspace-write` the
-  // Windows sandbox cannot start at all. Refuse that one shape in words instead of letting the worker
-  // die with a Win32 code. See `src/host/wsl-run-code-guard.ts` for the measurements behind it.
-  applyRunCodeGuard(ctx)
-  // Issue #146/#153: the host worktree runtime runs Windows git from its own scope, so a worktree
-  // created under a WSL workspace records UNC metadata the distribution's git cannot read. Refuse
-  // that shape and point at `git worktree add` inside the distribution. See
-  // `src/host/wsl-worktree-guard.ts`; remove this guard when the host resolves worktrees through the
-  // session's execution world.
-  applyWorktreeGuard(ctx)
-
   const agentPresets = ctx.get('agentPresets') as unknown as AgentPresetsService | undefined
   if (agentPresets !== undefined) {
     ctx.effect(() => {
@@ -1263,10 +1262,11 @@ export function apply(ctx: Context, config: Config): void {
       // Claimed before the first await so the catch below can tell this boot's
       // failure from the previous boot's outcome.
       const myGeneration = ++variantGeneration
+      const current = () => !stopped && myGeneration === variantGeneration
       const track = (dispose: unknown): void => {
         if (typeof dispose !== 'function') return
         const retire = dispose as () => Promise<void>
-        if (stopped) {
+        if (!current()) {
           void Promise.resolve(retire()).catch(() => {})
           return
         }
@@ -1274,6 +1274,7 @@ export function apply(ctx: Context, config: Config): void {
       }
       void (async () => {
         const probe = await supportsPersistentShell(ctx)
+        if (!current()) return
         // The PTY backend starts `shellPath` with `shellArgs`, so the relay's
         // interpreter is this plugin's one choice in that stack. It has to be a
         // real node: on DSH Desktop `process.execPath` is the Electron
@@ -1281,6 +1282,7 @@ export function apply(ctx: Context, config: Config): void {
         // all — which is the "PTY shell exited during startup" failure of
         // issue #40. See `src/shared/relay-node.ts`.
         const relay = probe.ok ? await resolveRelayNode() : undefined
+        if (!current()) return
         let persistentShell = persistentShellAllowed(probe.ok, relay)
         // Which persistent shell the world mounts. The pipe-driven session is the default: the
         // PTY-backed one hangs every call the moment the shell repaints the sentinel line
@@ -1338,6 +1340,7 @@ export function apply(ctx: Context, config: Config): void {
             console.log(`dsh-wsl-workspace: persistent shell: readiness probe passed — ${readiness.detail}`)
           }
         }
+        if (!current()) return
         await materializeVariants(agentPresets, dshHome, {
           shell: shellPath,
           fs: fsPath,
@@ -1354,6 +1357,7 @@ export function apply(ctx: Context, config: Config): void {
           shellMode,
         }, persistentShell, track, myGeneration)
       })().catch((error) => {
+        if (!current()) return
         // Variant generation is best-effort over a live roster: a missing or
         // unreadable source preset must not take the whole plugin down, but
         // the failure is surfaced loudly rather than hidden.
@@ -1378,15 +1382,17 @@ export function apply(ctx: Context, config: Config): void {
         // partial belongs to a generation that is gone, and serving it would let the
         // dialog read the old answer as this boot's. The increment is what makes it
         // detectable as stale.
-        variantGeneration += 1
-        variantOutcome = {
-          state: 'pending',
-          produced: 0,
-          sources: 0,
-          failed: [],
-          truncated: 0,
-          generation: variantGeneration,
-          at: Math.floor(Date.now() / 1000),
+        if (myGeneration === variantGeneration) {
+          variantGeneration += 1
+          variantOutcome = {
+            state: 'pending',
+            produced: 0,
+            sources: 0,
+            failed: [],
+            truncated: 0,
+            generation: variantGeneration,
+            at: Math.floor(Date.now() / 1000),
+          }
         }
         for (const retire of disposers.splice(0, disposers.length)) {
           void Promise.resolve(retire()).catch(() => {})
@@ -1394,6 +1400,44 @@ export function apply(ctx: Context, config: Config): void {
       }
     }, 'dsh-wsl-workspace: WSL preset variants')
   }
+}
+
+/** Function-plugin plugin contract. */
+export const name = 'dsh-wsl-workspace'
+
+/** Required services. */
+export const inject = ['webServer']
+
+/** Validated plugin config (schemastery applied the defaults). */
+export const Config: z<Config> = z.object({
+  route: z.string().default(DEFAULT_ROUTE),
+})
+
+/**
+ * Apply the host half: materialize a `wsl-<mode>` variant for every healthy
+ * roster preset, register the data route, and
+ * contribute the per-session `DSH_WSL_DISTRO` managed-env fact so the WSL
+ * shell executor can resolve a plain Linux `workdir` to the calling
+ * session's distribution.
+ * @param ctx - the host plugin context.
+ * @param config - the validated configuration.
+ */
+export function apply(ctx: Context, config: Config): void {
+  const resolved = config as ResolvedConfig
+  // `describe` reports the route this process actually serves, not the default one.
+  servedRoute = resolved.route
+  // Issue #78: `run_code` is the host's, and on a `\\wsl.localhost\…` root with `workspace-write` the
+  // Windows sandbox cannot start at all. Refuse that one shape in words instead of letting the worker
+  // die with a Win32 code. See `src/host/wsl-run-code-guard.ts` for the measurements behind it.
+  applyRunCodeGuard(ctx)
+  // Issue #146/#153: the host worktree runtime runs Windows git from its own scope, so a worktree
+  // created under a WSL workspace records UNC metadata the distribution's git cannot read. Refuse
+  // that shape and point at `git worktree add` inside the distribution. See
+  // `src/host/wsl-worktree-guard.ts`; remove this guard when the host resolves worktrees through the
+  // session's execution world.
+  applyWorktreeGuard(ctx)
+
+  registerPresetVariants(ctx)
 
   const skills = ctx.get('skills') as unknown as WslSkillsRegistryFace | undefined
   if (skills !== undefined && typeof skills.registerProvider === 'function') {

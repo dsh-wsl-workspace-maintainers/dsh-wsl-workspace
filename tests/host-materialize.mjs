@@ -8,7 +8,7 @@
  */
 
 import { mkdirSync, mkdtempSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:http'
+import { createServer, request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
@@ -33,6 +33,13 @@ const STANDARD_SRC = `# standard
   config:
     text: >-
       You are a coding agent powered by the {{model}} model.
+
+- id: delegation
+  name: cordis:group
+  group: true
+  config:
+    - id: tool-subagent-fork
+      name: '@deepseek-ai/dsh-tool-subagent'
 
 - id: tool-bash
   name: '@deepseek-ai/dsh-tool-bash'
@@ -306,6 +313,8 @@ assert(ptcMeta.includes('order: 2'), 'the ptc variant inherits its source order'
 // preset.yml unparsable, silently dropping name/description/order.
 const yaml = require('js-yaml')
 const stdParsed = yaml.load(stdMeta)
+assert((stdYaml.match(/^- id: delegation$/gm) ?? []).length === 1 && stdYaml.includes('id: tool-subagent-fork'),
+  '#144 the pinned host keeps delegation on the directory channel too')
 assert(stdParsed !== null && typeof stdParsed === 'object', 'variant metadata parses as YAML')
 assert(stdParsed.name === 'WSL · Standard mode（标准模式）', 'variant metadata name survives YAML parsing')
 assert(typeof stdParsed.description === 'string' && stdParsed.description.includes('bash 与文件工具在发行版内运行'), 'variant metadata description survives YAML parsing')
@@ -532,8 +541,6 @@ assert(!existsSync(join(prefabVariant, 'plugin-data', 'trajectory.bin')), 'remov
 sources['third-party-local'].text = `${PREFAB_SRC}\n# incomplete-update-must-not-publish\n`
 sources['third-party-local'].path = join(home, 'missing-source', 'agent.cordis.yml')
 apply(fakeCtx, { route: '/wsl-workspace/api' })
-await new Promise(resolve => setTimeout(resolve, 3_000))
-assert(!readFileSync(join(prefabVariant, 'agent.cordis.yml'), 'utf8').includes('incomplete-update-must-not-publish'), 'failed regeneration preserves the previous complete variant')
 
 // ── #52: the outcome reaches the route, not only stdout ────────────────────
 // The failure above is the fixture this needs: `sources['third-party-local'].path` points at a
@@ -556,19 +563,35 @@ const outcomeServer = createServer((req, res) => {
   }
 })
 await new Promise(resolveListen => outcomeServer.listen(0, '127.0.0.1', resolveListen))
-const askVariantStatus = async () => {
-  const response = await fetch(`http://127.0.0.1:${outcomeServer.address().port}/wsl-workspace/api`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ method: 'variantStatus' }),
+// Node's fetch rejects some OS-assigned local ports before sending a request.
+const askVariantStatus = () => new Promise((resolve, reject) => {
+  const req = request({
+    host: '127.0.0.1', port: outcomeServer.address().port, path: '/wsl-workspace/api',
+    method: 'POST', headers: { 'content-type': 'application/json' },
+  }, res => {
+    let data = ''
+    res.setEncoding('utf8')
+    res.on('data', chunk => { data += chunk })
+    res.on('error', reject)
+    res.on('end', () => {
+      try { resolve(JSON.parse(data).value) } catch (error) { reject(error) }
+    })
   })
-  return (await response.json()).value
-}
+  req.on('error', reject)
+  req.end(JSON.stringify({ method: 'variantStatus' }))
+})
 
 // The premise, asserted before any claim about the payload: the fixture really did fail this boot.
 // Without it, `failed` could be empty because generation silently succeeded and every line below
 // would pass on nothing — the same structure `tests/route-envelope.mjs` uses for its ELOOP fixture.
-const outcome = await askVariantStatus()
+// Wait for this boot, even when the previous one also published an outcome.
+const outcomeDeadline = Date.now() + 15_000
+let outcome = await askVariantStatus()
+while (outcome?.state !== 'partial' && Date.now() < outcomeDeadline) {
+  await new Promise(resolve => setTimeout(resolve, 50))
+  outcome = await askVariantStatus()
+}
+assert(!readFileSync(join(prefabVariant, 'agent.cordis.yml'), 'utf8').includes('incomplete-update-must-not-publish'), 'failed regeneration preserves the previous complete variant')
 assert(outcome !== undefined && outcome.state === 'partial',
   `the last boot's outcome is 'partial', not a bare count (got ${JSON.stringify(outcome)})`)
 assert(outcome.produced === 6 && outcome.sources === 7,

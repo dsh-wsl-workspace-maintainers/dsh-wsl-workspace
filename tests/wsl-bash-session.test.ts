@@ -142,13 +142,18 @@ function spec(): WslBashSessionSpec {
 const BOOT: Answer = {}
 const tick = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
-test('a live shell accepts aliases but never executes in a different workspace', async () => {
-  const { host, shells } = fakeHost(() => BOOT)
+function bashTool(host: WslBashSpawnHost) {
   let execute!: (args: unknown, exec: unknown) => Promise<unknown>
   const tools = { register(tool: { execute: typeof execute }) { execute = tool.execute } }
   let dispose!: () => void
   const ctx = { effect: (fn: () => () => void) => { dispose = fn() } }
   applyBash(fakeContext({ ...host, tools }))
+  return { execute, ctx, close: () => dispose?.() }
+}
+
+test('a live shell accepts aliases but never executes in a different workspace', async () => {
+  const { host, shells } = fakeHost(() => BOOT)
+  const { execute, ctx, close } = bashTool(host)
   const run = (cwd: string, workdir?: string) => execute(
     { command: 'pwd', description: 'check workspace', ...(workdir ? { workdir } : {}) },
     { agent: { ctx, id: 'fixed', session: { header: { cwd } } } },
@@ -160,7 +165,39 @@ test('a live shell accepts aliases but never executes in a different workspace',
     await assert.rejects(run('//wsl$/Debian/Repo'), /workspace changed/)
     assert.equal(shells.length, 1)
     assert.deepEqual(shells[0]!.frames.map(commandOf), [BOOTSTRAP_COMMAND, 'pwd', 'pwd'])
-  } finally { dispose?.() }
+  } finally { close() }
+})
+
+test('concurrent first calls share one bootstrap instead of writing before the shell is ready', async () => {
+  const { host, shells } = fakeHost(command =>
+    command === BOOTSTRAP_COMMAND ? BOOT : command === 'first' ? { stdout: 'A\n' } : { stdout: 'B\n' })
+  const { execute, ctx, close } = bashTool(host)
+  const agent = { agent: { ctx, id: 'fixed', session: { id: 's1', header: { cwd: '//wsl.localhost/Debian/repo' } } } }
+  try {
+    const first = execute({ command: 'first', description: 'first call' }, agent)
+    const second = execute({ command: 'second', description: 'second call' }, agent)
+    const [a, b] = await Promise.all([first, second]) as [{ stdout: { text: string } }, { stdout: { text: string } }]
+    assert.deepEqual([a.stdout.text, b.stdout.text], ['A\n', 'B\n'])
+    assert.equal(shells.length, 1, 'both calls use the one session created for the owner')
+    assert.deepEqual(shells[0]!.frames.map(commandOf), [BOOTSTRAP_COMMAND, 'first', 'second'])
+  } finally { close() }
+})
+
+test('a failed bootstrap rejects all waiters and a later call gets a fresh shell', async () => {
+  let boots = 0
+  const { host, shells } = fakeHost(command =>
+    command === BOOTSTRAP_COMMAND && ++boots === 1 ? { exit: 1 } : BOOT)
+  const { execute, ctx, close } = bashTool(host)
+  const call = () => execute({ command: 'pwd', description: 'after startup' },
+    { agent: { ctx, id: 'fixed', session: { header: { cwd: '//wsl$/Debian/repo' } } } })
+  try {
+    await Promise.all([assert.rejects(call(), /bootstrap/), assert.rejects(call(), /bootstrap/)])
+    assert.deepEqual(shells[0]!.frames.map(commandOf), [BOOTSTRAP_COMMAND])
+    assert.equal(shells[0]!.terminated, true)
+    await call()
+    assert.equal(shells.length, 2)
+    assert.deepEqual(shells[1]!.frames.map(commandOf), [BOOTSTRAP_COMMAND, 'pwd'])
+  } finally { close() }
 })
 
 test('one command round-trips, and the frame echo never reaches the answer', async () => {
@@ -329,6 +366,73 @@ test('a disposed session refuses further work and takes its shell down', async (
   assert.equal(shells[0]!.terminated, true, 'dispose terminates the child rather than leaking it')
   await assert.rejects(session.run('echo hi', 1_000), /the session is closed/,
     'a disposed session must fail loudly, not queue work onto a shell nobody owns')
+})
+
+test('disposing an in-flight call prevents recovery from resurrecting the session', async () => {
+  const sent = Promise.withResolvers<void>()
+  const { host, shells } = fakeHost(command => {
+    if (command === 'sleep 99') sent.resolve()
+    return { silent: command === 'sleep 99' }
+  })
+  const session = new WslBashSession(host, spec())
+  await session.start()
+  const pending = session.run('sleep 99', 5_000)
+  await sent.promise
+  const rejected = assert.rejects(pending, /the session is closed/)
+  await session.dispose()
+  await rejected
+  assert.equal(shells.length, 1, 'dispose leaves no replacement shell behind')
+  assert.equal(shells[0]!.terminated, true)
+})
+
+test('closing during recovery cannot spawn a replacement after the reaper returns', async () => {
+  const { host, shells } = fakeHost(command => command === 'exit' ? { exit: 2 } : BOOT)
+  const spawn = host.subprocess.spawn
+  const entered = Promise.withResolvers<void>()
+  const gate = Promise.withResolvers<void>()
+  host.subprocess.spawn = (request) => {
+    if ((request as { argv: string[] }).argv[0] !== 'reaper') return spawn(request)
+    entered.resolve()
+    return { done: gate.promise } as unknown as SubprocessHandle
+  }
+  const session = new WslBashSession(host, { ...spec(), reaperArgv: ['reaper'] })
+  await session.start()
+  const pending = assert.rejects(session.run('exit', 5_000), /the session is closed/)
+  await entered.promise
+  const closed = session.dispose()
+  gate.resolve()
+  await Promise.all([closed, pending])
+  assert.equal(shells.length, 1, 'a retired owner never gets a second shell')
+  assert.equal(shells[0]!.terminated, true)
+})
+
+test('a queued cancellation skips the frame and leaves its neighbours on the same shell', { timeout: 3_000 }, async () => {
+  const gate = Promise.withResolvers<void>()
+  const sent = Promise.withResolvers<void>()
+  const { host, shells } = fakeHost(command => {
+    if (command !== 'first') return BOOT
+    sent.resolve()
+    return { gate: gate.promise }
+  })
+  const session = new WslBashSession(host, spec())
+  await session.start()
+  const controller = new AbortController()
+  try {
+    const first = session.run('first', 5_000)
+    await sent.promise
+    const skipped = session.run('must-not-run', 5_000, controller.signal)
+    const last = session.run('last', 5_000)
+    controller.abort()
+    const cancelled = await skipped
+    assert.equal(cancelled.aborted, true)
+    assert.equal(cancelled.restarted, false)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(shells[0]!.frames.map(commandOf), [BOOTSTRAP_COMMAND, 'first'])
+    gate.resolve()
+    await Promise.all([first, last])
+    assert.equal(shells.length, 1)
+    assert.deepEqual(shells[0]!.frames.map(commandOf), [BOOTSTRAP_COMMAND, 'first', 'last'])
+  } finally { await session.dispose() }
 })
 
 /** Spawn wrapper that answers `reaper` helper scripts locally and records `rm -f` stdin cleanups. */
