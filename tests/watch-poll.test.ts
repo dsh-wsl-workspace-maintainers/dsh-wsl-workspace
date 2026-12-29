@@ -13,6 +13,9 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import childProcess from 'node:child_process'
+import { syncBuiltinESMExports } from 'node:module'
+import { allowBackgroundRead, distroRunningCached } from '../src/shared/wsl.ts'
 import { mkdtemp, rm, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -20,6 +23,40 @@ import { directorySignature, fileSignature, pollWatch } from '../src/shared/poll
 
 /** Resolve after `ms`, so a poll interval can elapse. */
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+test('#130 never reuse Running after shutdown, even inside one poll interval', async t => {
+  const original = childProcess.execFile
+  let running = true
+  let probes = 0
+  t.mock.timers.enable({ apis: ['Date'], now: 100 })
+  t.after(() => { childProcess.execFile = original; syncBuiltinESMExports() })
+  childProcess.execFile = ((exe: string, args: string[], _opts: unknown, done: Function) => {
+    assert.deepEqual(args, ['-l', '--running', '-q'])
+    probes++
+    queueMicrotask(() => done(null, Buffer.from(running || exe === 'other.exe' ? 'Lab\r\n' : ''), Buffer.alloc(0)))
+  }) as unknown as typeof original
+  syncBuiltinESMExports()
+  const check = () => distroRunningCached('Lab', 'test.exe')
+  assert.equal(await check(), true)
+  running = false
+  t.mock.timers.tick(100)
+  assert.equal(await check(), false)
+  t.mock.timers.tick(1500)
+  assert.equal(await check(), false)
+  assert.equal(probes, 2)
+  assert.equal(await distroRunningCached('Lab', 'other.exe'), true, 'separate WSL executables')
+  running = true
+  t.mock.timers.tick(8500)
+  assert.deepEqual(await Promise.all([check(), check(), check()]), [true, true, true])
+  assert.equal(probes, 4, 'concurrent callers share only an in-flight probe')
+  assert.equal(await check(), true)
+  assert.equal(probes, 5)
+  assert.equal(await allowBackgroundRead('Lab'), true)
+  t.mock.timers.tick(35000)
+  assert.equal(await allowBackgroundRead('Lab'), false, 'readers yield together so WSL can idle-stop')
+  t.mock.timers.tick(25000)
+  assert.equal(await allowBackgroundRead('Lab'), true, 'a running distro resumes')
+})
 
 /** A scratch directory that is removed with the test's process. */
 async function scratch(): Promise<string> {

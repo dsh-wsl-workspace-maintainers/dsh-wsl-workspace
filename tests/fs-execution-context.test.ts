@@ -3,6 +3,92 @@ import assert from 'node:assert/strict'
 import { Context } from '@deepseek-ai/cordis'
 import type { ToolDispatchExecution, ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import { WslFileSystem } from '../src/fs.ts'
+import { syncBuiltinESMExports } from 'node:module'
+import childProcess from 'node:child_process'
+import promises from 'node:fs/promises'
+import { worktreeCommand } from '../src/host/wsl-worktree-context.ts'
+
+test('concurrent worktree operations keep the distro, policy, cwd and Git operands together', async t => {
+  const previous = process.env.DSH_WSL_LANDLOCK
+  t.after(() => {
+    if (previous === undefined) delete process.env.DSH_WSL_LANDLOCK
+    else process.env.DSH_WSL_LANDLOCK = previous
+  })
+  const roots = ['\\\\wsl$\\DemoA\\project', '\\\\wsl.localhost\\DemoB\\project']
+  const policy = (workspaceRoot: string) => ({ mode: 'workspace-write', workspaceRoot })
+  delete process.env.DSH_WSL_LANDLOCK
+  assert.throws(() => worktreeCommand(roots[0]!, ['git'], {}, policy(roots[0]!)), /LANDLOCK/)
+  process.env.DSH_WSL_LANDLOCK = '/opt/landlock-run'
+  const commands = await Promise.all(roots.map(async root => worktreeCommand(root,
+    ['git', '--work-tree', root, 'worktree', 'add', '--', root + '\\checkout'],
+    { GIT_DIR: undefined, GIT_CONFIG_COUNT: '0' }, policy(root))))
+  for (const [i, command] of commands.entries()) {
+    assert.equal(command[1], i === 0 ? 'DemoA' : 'DemoB')
+    assert.equal(command[command.indexOf('--cd') + 1], '/project')
+    assert.deepEqual(command.slice(command.indexOf('--exec') + 1), [
+      '/usr/bin/env', '-u', 'GIT_DIR', 'GIT_CONFIG_COUNT=0', '/opt/landlock-run',
+      '--ro', '/', '--rw', '/dev/null', '--rw', '/project', '--', '/usr/bin/git',
+      '--work-tree', '/project', 'worktree', 'add', '--', '/project/checkout',
+    ])
+  }
+  assert.throws(() => worktreeCommand(roots[0]!, ['git', roots[1]!], {}), /different WSL/)
+  assert.throws(() => worktreeCommand(roots[0]!, ['git'], {}, policy(roots[1]!)), /different WSL/)
+  const readonly = worktreeCommand(roots[0]!, ['git'], {}, { ...policy(roots[0]!), mode: 'read-only' })
+  assert.deepEqual(readonly.slice(readonly.indexOf('--ro')), ['--ro', '/', '--rw', '/dev/null', '--', '/usr/bin/git'])
+})
+
+test('#130 suspended first watch and resubscription avoid all stat calls, then refresh once', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  const savedExec = childProcess.execFile
+  const savedStat = promises.lstat
+  t.after(() => {
+    childProcess.execFile = savedExec
+    promises.lstat = savedStat
+    syncBuiltinESMExports()
+  })
+  let running = false
+  let reads = 0
+  let changes = 0
+  let version = 1
+  childProcess.execFile = ((_file: string, args: string[], _opts: unknown, done: Function) => {
+    assert.deepEqual(args, ['-l', '--running', '-q'])
+    done(null, Buffer.from(running ? 'PreviewLab\n' : ''), Buffer.alloc(0))
+  }) as unknown as typeof savedExec
+  promises.lstat = (async () => { reads++; return { size: version } }) as unknown as typeof savedStat
+  syncBuiltinESMExports()
+  const signal = new AbortController().signal
+  const watch = () => WslFileSystem.prototype.watch.call({
+    watchPollMs: 5000,
+    stat: async () => { reads++; return { type: 'file' } },
+  } as unknown as WslFileSystem, { targetKey: sessionCwd('PreviewLab') } as never, () => { changes++ }, signal)
+  const tick = async () => {
+    t.mock.timers.tick(5000)
+    await new Promise<void>(done => setImmediate(done))
+  }
+  await (await watch())()
+  const close = await watch()
+  for (let i = 0; i < 18; i++) await tick()
+  assert.deepEqual([reads, changes], [0, 0])
+  running = true
+  await tick()
+  await tick()
+  await tick()
+  assert.equal(changes, 1)
+  running = false
+  const previous = reads
+  version++
+  await tick()
+  assert.equal(reads, previous)
+  running = true
+  await tick()
+  await tick()
+  await tick()
+  assert.equal(changes, 2)
+  await close()
+  const stopped = reads
+  await tick()
+  assert.equal(reads, stopped)
+})
 
 const sessionCwd = (distro: string) => `\\\\wsl.localhost\\${distro}\\home\\user\\project`
 

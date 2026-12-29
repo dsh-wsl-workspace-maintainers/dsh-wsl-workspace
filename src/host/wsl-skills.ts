@@ -39,7 +39,7 @@ import { join as joinWindowsPath, posix } from 'node:path'
 import { joinUnc, mntToWindowsPath, parseWslUnc, uncToLinux, windowsToMntPath } from '../shared/paths.ts'
 import { resolveLinuxSymlinks } from '../shared/links.ts'
 import { getWindowsWorkspace } from '../shared/wsl-credentials.ts'
-import { defaultDistroSync, distroRunningCached } from '../shared/wsl.ts'
+import { allowBackgroundRead, defaultDistroSync } from '../shared/wsl.ts'
 
 
 /**
@@ -233,7 +233,38 @@ export const nodeSkillIo: WslSkillIo = {
   readFile: async (path, options) => readFile(path, options),
   stat: async path => stat(path),
   resolveLinks: async uncPaths => resolveLinuxSymlinks(uncPaths),
-  distroRunning: async distro => distroRunningCached(distro),
+  distroRunning: allowBackgroundRead,
+}
+
+/**
+ * A walk can span many seconds. Check at each IO boundary, including the
+ * readlink fallback, and discard the whole sample if part of it was suspended.
+ * The discovery helpers intentionally absorb individual missing-file errors.
+ */
+function backgroundIo(io: WslSkillIo, distro: string, active: () => boolean) {
+  let suspended = false
+  const current = () => !suspended && active()
+  async function read<T>(operation: () => Promise<T>): Promise<T> {
+    if (current() && io.distroRunning !== undefined) {
+      try {
+        if (!await io.distroRunning(distro)) suspended = true
+      } catch {
+        suspended = true
+      }
+    }
+    if (!current()) throw new Error('WSL skill poll suspended')
+    return operation()
+  }
+  const resolveLinks = io.resolveLinks?.bind(io)
+  const guarded: WslSkillIo = {
+    readdir: (path, options) => read(() => io.readdir(path, options)),
+    stat: path => read(() => io.stat(path)),
+    readFile: (path, options) => read(() => io.readFile(path, options)),
+    ...(resolveLinks === undefined ? {} : {
+      resolveLinks: (paths: readonly string[]) => read(() => resolveLinks(paths)),
+    }),
+  }
+  return { guarded, current }
 }
 
 /** One discovered skill directory under a WSL workspace. */
@@ -733,6 +764,11 @@ export class WslSkillsProvider {
     // Counted in polls rather than read off the clock: a poll is what the
     // cadence is measured in, and an injected clock (tests) may stand still.
     this.walkEveryPolls = Math.max(1, Math.round(discoveryMs / refreshMs))
+    control.signal.addEventListener('abort', () => {
+      for (const detector of this.detectors.values()) clearInterval(detector.timer)
+      this.detectors.clear()
+      this.cache.clear()
+    }, { once: true })
   }
 
   /**
@@ -825,11 +861,16 @@ export class WslSkillsProvider {
         })
       }
     }
+    this.control.signal.throwIfAborted()
+    options.signal?.throwIfAborted()
     this.cache.set(cacheKey, candidates)
     while (this.cache.size > CACHE_MAX_ENTRIES) {
       const oldest = this.cache.keys().next().value
       if (oldest === undefined) break
       this.cache.delete(oldest)
+      const old = this.detectors.get(oldest)
+      if (old !== undefined) clearInterval(old.timer)
+      this.detectors.delete(oldest)
     }
     this.watch(cacheKey, unc.distro, scanRoot, signature.join('\u0002'), roots)
     // A copy, so a caller that mutates the list it got cannot poison the cache.
@@ -857,11 +898,7 @@ export class WslSkillsProvider {
    */
   private watch(cacheKey: string, distro: string, scanRoot: string, signature: string, roots: readonly SkillRoot[]): void {
     const existing = this.detectors.get(cacheKey)
-    if (existing !== undefined) {
-      existing.signature = signature
-      existing.roots = roots
-      return
-    }
+    if (existing !== undefined) clearInterval(existing.timer)
     const detector = {
       timer: setInterval(() => void this.detect(cacheKey, distro, scanRoot), this.refreshMs),
       signature,
@@ -872,10 +909,6 @@ export class WslSkillsProvider {
     // A pending poll must never hold the host process open (or outlive it).
     if (typeof detector.timer.unref === 'function') detector.timer.unref()
     this.detectors.set(cacheKey, detector)
-    this.control.signal.addEventListener('abort', () => {
-      clearInterval(detector.timer)
-      this.detectors.delete(cacheKey)
-    }, { once: true })
   }
 
   /** One poll: the cheap pass always, the discovery walk on its own cadence. */
@@ -888,24 +921,18 @@ export class WslSkillsProvider {
     if (detector.busy) return
     detector.busy = true
     try {
-      // Issue #130: a poll touches `\\wsl.localhost\…`, and any 9P access wakes an idle-stopped
-      // distribution, whose WSLg client (`msrdc.exe`) then briefly steals the foreground. Check
-      // the WSL service's running set first (it does not wake anything) and skip the poll while
-      // the distribution is asleep; the cache stays valid and the next lookup after real use
-      // resumes detection. A failed check is treated as asleep: skipping one poll is harmless,
-      // waking the user's machine is not.
-      if (this.io.distroRunning !== undefined) {
-        let running = false
-        try { running = await this.io.distroRunning(distro) } catch { running = false }
-        if (!running) return
-      }
+      const { guarded, current } = backgroundIo(this.io, distro, () =>
+        !this.control.signal.aborted && this.detectors.get(cacheKey) === detector)
       detector.polls += 1
       const walk = detector.polls % this.walkEveryPolls === 0
       let signature: string
       try {
-        const discovered = walk ? await discoverSkillRoots(distro, scanRoot, this.io) : undefined
+        const discovered = walk ? await discoverSkillRoots(distro, scanRoot, guarded) : undefined
+        if (!current()) return
+        signature = await this.shape(discovered?.roots ?? detector.roots, guarded)
+        if (!current()) return
         this.warnIfTruncated(discovered?.truncated ?? [])
-        signature = await this.shape(discovered?.roots ?? detector.roots)
+        if (discovered !== undefined) detector.roots = discovered.roots
       } catch {
         // A transient read failure keeps the last known shape and retries.
         return
@@ -920,10 +947,10 @@ export class WslSkillsProvider {
   }
 
   /** The shape of one root set: paths, entry names, kinds and file stamps. */
-  private async shape(roots: readonly SkillRoot[]): Promise<string> {
+  private async shape(roots: readonly SkillRoot[], io: WslSkillIo): Promise<string> {
     const parts: string[] = []
     for (const root of roots) {
-      parts.push(await shapeOfRoot(root, await listSkillEntries(root, this.io), this.io))
+      parts.push(await shapeOfRoot(root, await listSkillEntries(root, io), io))
     }
     return parts.join('\u0002')
   }

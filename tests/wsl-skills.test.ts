@@ -755,6 +755,50 @@ test('does not poll a stopped distribution, and resumes when it runs again (issu
   control.dispose()
 })
 
+test('#130 a shutdown mid-walk suspends the sample and preserves the catalog for three discovery periods', async t => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'] })
+  const root = tree()
+  const folder = ['home', 'mille', 'repro-ws-root', 'proj', '.dsh', 'skills']
+  dir(root, folder)
+  file(root, [...folder, 'one.md'], SKILL_MD('one', 'First'))
+  const base = createIo(root)
+  const control = countingControl()
+  t.after(() => control.dispose())
+  let running = true
+  let suspendOnListing = false
+  let reads = 0
+  const io: WslSkillIo = {
+    ...base,
+    distroRunning: async () => running,
+    readdir: async (path, options) => {
+      reads++
+      if (suspendOnListing) running = false
+      return base.readdir(path, options)
+    },
+    stat: async path => { reads++; return base.stat(path) },
+    resolveLinks: async () => { reads++; return [] },
+  }
+  const provider = new WslSkillsProvider(control, io)
+  assert.equal((await provider.list({ cwd: CWD_WORKSPACE_ROOT })).length, 1)
+  const tick = async () => {
+    t.mock.timers.tick(3000)
+    await new Promise<void>(done => setImmediate(done))
+  }
+  for (let i = 0; i < 9; i++) await tick()
+  const before = reads
+  suspendOnListing = true
+  await tick()
+  for (let i = 0; i < 30; i++) await tick()
+  assert.equal(reads, before + 1, 'no descent or subsequent reads while stopped')
+  assert.equal(control.invalidations(), 0)
+  suspendOnListing = false
+  running = true
+  file(root, [...folder, 'two.md'], SKILL_MD('two', 'Second'))
+  await tick()
+  assert.equal(control.invalidations(), 1)
+  assert.equal((await provider.list({ cwd: CWD_WORKSPACE_ROOT })).length, 2)
+})
+
 test('publishes a project skill added mid-session as a new scan root too', async () => {
   const root = tree()
   dir(root, ['home', 'mille', 'repro-ws-root'])

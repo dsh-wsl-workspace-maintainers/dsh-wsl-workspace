@@ -50,7 +50,7 @@ import {
   windowsToMntPath,
 } from './shared/paths.ts'
 import { pollWatch, directorySignature, fileSignature } from './shared/poll-watch.ts'
-import { defaultDistroSync, distroRunningCached } from './shared/wsl.ts'
+import { allowBackgroundRead, defaultDistroSync } from './shared/wsl.ts'
 import { inReferenceExecution, observeReferenceDistro, ownsReferenceWorld } from './shared/reference-world.ts'
 
 /** Plugin config. `cwd`/`distro` are optional because UNC workdirs carry both. */
@@ -468,29 +468,40 @@ export class WslFileSystem extends LocalFileSystem {
     // would reject the post-await re-check as unreachable, which is the interleaving it exists for.
     const aborted = () => signal?.aborted === true
     if (aborted()) throw new FsError('watch aborted', 'FS_ABORTED')
-    // A target that does not exist yet is still observable: its signature reads
-    // as absent and its creation becomes the first change.
-    const info = await this.stat(target, signal).catch(() => undefined)
-    if (aborted()) throw new FsError('watch aborted', 'FS_ABORTED')
     const path = String(target.targetKey)
-    const raw = info?.type === 'directory' ? directorySignature(path) : fileSignature(path)
     const distro = parseWslUnc(path)?.distro
-    if (distro === undefined) return pollWatch({ intervalMs, signature: raw, changed })
-    // Issue #130: a poll over `\\wsl.localhost\…` wakes an idle-stopped distribution, and WSLg's
-    // `msrdc.exe` window then steals the foreground. Keep the watch alive but stop reading 9P
-    // while the distribution is asleep; the last signature stands until it runs again (the next
-    // real use wakes it, and the first poll after that compares against the old signature).
-    let last: string | undefined
-    const signature = async (): Promise<string> => {
-      if (last !== undefined) {
-        let running = false
-        try { running = await distroRunningCached(distro) } catch { running = false }
-        if (!running) return last
-      }
-      last = await raw()
-      return last
+    let closed = false
+    let raw: ReturnType<typeof fileSignature> | undefined
+    const canRead = async () => {
+      const running = distro === undefined || await allowBackgroundRead(distro)
+      if (aborted()) throw new FsError('watch aborted', 'FS_ABORTED')
+      return running && !closed
     }
-    return pollWatch({ intervalMs, signature, changed })
+    // Subscription and reconnection are also background operations. Even stat
+    // wakes the share. Without a baseline, refresh once on the first live tick.
+    const signature = async () => {
+      if (!await canRead()) return undefined
+      if (raw === undefined) {
+        const info = await this.stat(target, signal).catch(() => undefined)
+        if (!await canRead()) return undefined
+        raw = info?.type === 'directory' ? directorySignature(path) : fileSignature(path)
+      }
+      const value = await raw()
+      if (aborted()) throw new FsError('watch aborted', 'FS_ABORTED')
+      return value
+    }
+    const stop = await pollWatch({ intervalMs, signature, changed })
+    const close = async () => {
+      closed = true
+      signal.removeEventListener('abort', close)
+      await stop()
+    }
+    if (aborted()) {
+      await close()
+      throw new FsError('watch aborted', 'FS_ABORTED')
+    }
+    signal.addEventListener('abort', close, { once: true })
+    return close
   }
 
   /**

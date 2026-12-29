@@ -49,6 +49,7 @@
     "test:command-census": "node tests/support/command-census.mjs",
     "test:world": "node --experimental-strip-types --test tests/world-consistency.test.mjs",
     "test:client": "node --test tests/client-dom.test.mjs",
+    "test:worktree": "node --experimental-strip-types tests/support/worktree-session.mjs",
     "test:install": "node --experimental-strip-types --test tests/install-shapes.test.mjs",
     "test:session": "node --experimental-strip-types tests/support/g5-session-probe.mjs"
   },
@@ -56,6 +57,8 @@
     ".": "./lib/index.js",
     "./shell": "./lib/shell.js",
     "./fs": "./lib/fs.js",
+    "./worktree": "./lib/wsl-worktree.js",
+    "./forge-panel": "./lib/wsl-forge-panel.js",
     "./client": "./lib/client.js",
     "./package.json": "./package.json"
   },
@@ -124,7 +127,9 @@
     "@deepseek-ai/dsh-timeout": "*",
     "@deepseek-ai/dsh-tool-fs-search": "*",
     "@deepseek-ai/dsh-tools": "*",
-    "@deepseek-ai/schemastery": "*"
+    "@deepseek-ai/schemastery": "*",
+    "@deepseek-ai/dsh-experimental-worktree": "*",
+    "@deepseek-ai/dsh-experimental-client-ui-forge": "*"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/cordis": {
@@ -158,6 +163,12 @@
       "optional": true
     },
     "@deepseek-ai/schemastery": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-experimental-worktree": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-experimental-client-ui-forge": {
       "optional": true
     }
   },

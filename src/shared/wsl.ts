@@ -238,28 +238,63 @@ export async function isDistroRunning(distro: string, wslPath = 'wsl.exe'): Prom
   return false
 }
 
-/** Cache lifetime for a Running answer: the distro may idle-stop within a minute. */
-const RUNNING_TTL_MS = 1_500
 /** Cache lifetime for a Stopped answer: it stays stopped until someone uses it. */
 const STOPPED_TTL_MS = 10_000
-const runningCache = new Map<string, { at: number; running: boolean }>()
+const stoppedAt = new Map<string, number>()
+const statusProbes = new Map<string, Promise<boolean>>()
 
 /**
- * Cached {@link isDistroRunning} for periodic pollers. Polling intervals are 3–5 s; a process spawn
- * per tick would be wasteful, so a Running answer is reused for 1.5 s and a Stopped answer for
- * 10 s. A distribution that is started externally is picked up within the Stopped TTL; any real
- * use of the session also wakes it immediately through the ordinary filesystem path.
+ * Concurrent pollers can share the same query. A completed Running answer must
+ * never authorize another read: the distro may already have stopped (#130).
+ * Only a negative answer can safely delay a poll. Real requests bypass this gate.
  * @param distro - the distribution name.
  * @param wslPath - the `wsl.exe` executable (absolute or PATH name).
  * @returns whether the distribution is currently Running.
  */
 export async function distroRunningCached(distro: string, wslPath = 'wsl.exe'): Promise<boolean> {
-  const hit = runningCache.get(distro)
-  const ttl = hit === undefined ? 0 : hit.running ? RUNNING_TTL_MS : STOPPED_TTL_MS
-  if (hit !== undefined && Date.now() - hit.at < ttl) return hit.running
-  const running = await isDistroRunning(distro, wslPath)
-  runningCache.set(distro, { at: Date.now(), running })
-  return running
+  const key = JSON.stringify([wslPath, distro])
+  const hit = stoppedAt.get(key)
+  if (hit !== undefined) {
+    const elapsed = Date.now() - hit
+    if (elapsed >= 0 && elapsed < STOPPED_TTL_MS) return false
+    stoppedAt.delete(key)
+  }
+  const pending = statusProbes.get(key)
+  if (pending !== undefined) return pending
+  const probe = isDistroRunning(distro, wslPath)
+  statusProbes.set(key, probe)
+  try {
+    const running = await probe
+    if (!running) stoppedAt.set(key, Date.now())
+    return running
+  } finally {
+    statusProbes.delete(key)
+  }
+}
+
+// Even reads made while Running can keep a distro alive indefinitely. On
+// WSL2 a test distro stopped after 17 s without 9P traffic but stayed alive
+// for over 135 s with a 3 s skill poll and a 5 s preview. All background
+// readers of that distro must yield together. Interactive IO never waits.
+const POLL_WINDOW_MS = 35_000
+const QUIET_WINDOW_MS = 25_000
+const pollingSince = new Map<string, number>()
+
+/** Gate each background IO, leaving time for WSL to idle-stop (#130). */
+export async function allowBackgroundRead(distro: string): Promise<boolean> {
+  const key = distro.toLowerCase()
+  const running = await distroRunningCached(distro).catch(() => false)
+  if (!running) {
+    pollingSince.delete(key)
+    return false
+  }
+  const now = Date.now()
+  const start = pollingSince.get(key)
+  if (start === undefined || now < start || now - start >= POLL_WINDOW_MS + QUIET_WINDOW_MS) {
+    pollingSince.set(key, now)
+    return true
+  }
+  return now - start < POLL_WINDOW_MS
 }
 
 /**

@@ -10,13 +10,11 @@
  *     answers `fatal: not a git repository: //wsl.localhost/…`, and the parent repository lists
  *     the worktree as `prunable`.
  *
- * What this module does NOT do: it does not create a WSL worktree. Its only job is to refuse the
+ * Unless the profile mounts our routed worktree service, refuse the
  * host tool in the one shape that writes unusable metadata — a `\\wsl.localhost\…` (or legacy
  * `\\wsl$\…`) workspace root — and point the caller at `git worktree add` inside the distribution,
- * where the distribution's git writes Linux-spelled metadata. The refusal stays until the host
- * resolves the worktree runtime through the session's execution world (upstream discussion
- * deepseek-ai/deepseek-harness#16831, plugin tracking issue #153); at that point this guard should
- * be removed or narrowed together with flipping `DSH_WSL_SUBPROCESS=1` to default.
+ * where the distribution's git writes Linux-spelled metadata. The WSL
+ * subprocess setting alone does not change the host worktree service.
  */
 import { isWsl9pRoot } from './wsl-run-code-guard.ts'
 
@@ -81,9 +79,16 @@ export function applyWorktreeGuard (ctx: GuardContext): void {
   const tools = ctx.get('tools') as unknown as { guard?: (guard: (exec: ExecFace) => string | undefined) => unknown } | undefined
   if (typeof tools?.guard !== 'function') return
   const policy = ctx.get('sandboxPolicy') as unknown as PolicyFace | undefined
-  tools.guard((exec: ExecFace) => denyWorktreeOn9p(exec, policy === undefined ? undefined : policy.resolve({
-    ...exec.agent?.session === undefined ? {} : { session: exec.agent.session },
-  })))
+  tools.guard((exec: ExecFace) => {
+    if (exec.name === undefined || !WORKTREE_TOOL_NAMES.has(exec.name)) return undefined
+    // Check at dispatch, including after hot reload. A local subprocess row
+    // alone cannot authorize the host's worktree tools.
+    const mounted = ctx.get('worktrees') as { wslWorktrees?: boolean } | undefined
+    if (mounted?.wslWorktrees === true) return undefined
+    return denyWorktreeOn9p(exec, policy?.resolve({
+      ...exec.agent?.session === undefined ? {} : { session: exec.agent.session },
+    }))
+  })
 }
 
 export default applyWorktreeGuard

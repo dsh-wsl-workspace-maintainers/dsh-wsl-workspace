@@ -143,6 +143,22 @@ export function getWorkspaceUsername(uncPath: string): string | undefined {
   return username === undefined || username === '' ? undefined : username
 }
 
+/** Worktree directories inherit the most specific registered workspace user. */
+export function worktreeUsername(uncPath: string): string | undefined {
+  const path = canonicalWslUnc(uncPath)
+  if (path === null) return undefined
+  const store = readStore()
+  let key = path
+  while (key.length > 0) {
+    const entry = store[key]
+    if (entry !== undefined) return entry.username || undefined
+    const split = key.lastIndexOf('\\')
+    if (split <= 1) break
+    key = key.slice(0, split)
+  }
+  return undefined
+}
+
 /**
  * Store (or clear) the username of a WSL workspace.
  * @param uncPath - the workspace path (any accepted WSL UNC spelling).
