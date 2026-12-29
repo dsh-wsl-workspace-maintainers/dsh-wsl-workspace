@@ -237,8 +237,7 @@ function deferred(spec: SubprocessSpawnSpec, start: () => Promise<SubprocessHand
 }
 
 /** One private set of providers per native service, no process-wide routing state. */
-export function worktreeContext(ctx: Context): Context {
-  const scope = ctx.isolate('fs').isolate('sandbox').isolate('subprocess')
+export function worktreeContext(ctx: Context, scope = ctx.isolate('fs').isolate('sandbox').isolate('subprocess')): Context {
   const host = ctx.subprocess
   const policies = new WeakMap<readonly string[], SandboxPolicy>()
   const confined = 'dsh-wsl-worktree:confined'

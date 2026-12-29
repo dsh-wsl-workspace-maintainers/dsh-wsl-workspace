@@ -1,109 +1,215 @@
-// Explicit opt-in. All changes are in a new temporary repository.
+// One isolated, real profile per process. Reopen the same JSONL log after shutdown.
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Context } from '@deepseek-ai/cordis'
-import { SessionDataService, ArraySessionData } from '@deepseek-ai/dsh-session-data'
+import { fileURLToPath } from 'node:url'
+import yaml from 'js-yaml'
+import { runProfile } from '@deepseek-ai/dsh/profile-boot'
+import { createLaunchEnvironmentSnapshot } from '@deepseek-ai/dsh-launch-environment'
 import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
-import { Session } from '@deepseek-ai/dsh-session-store'
-import Projections from '@deepseek-ai/dsh-session-projection'
-import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
-import LocalFs from '@deepseek-ai/dsh-fs-local'
-import Subprocess from '@deepseek-ai/dsh-subprocess-local'
-import Policy from '@deepseek-ai/dsh-sandbox-policy'
-import Sandbox from '@deepseek-ai/dsh-sandbox-local'
-import Forge from '@deepseek-ai/dsh-experimental-forge'
-import * as Tools from '@deepseek-ai/dsh-experimental-tool-worktree'
-import Worktrees from '../../lib/wsl-worktree.js'
-import Panel from '../../lib/wsl-forge-panel.js'
+import { repoRoot, releaseUnderTest } from './host-closure.mjs'
 
 const distro = process.env.DSH_TEST_WSL_DISTRO
 if (process.platform !== 'win32') throw new Error('This integration check requires Windows')
 if (distro && !process.env.DSH_WSL_LANDLOCK) throw new Error('Set DSH_WSL_LANDLOCK for the restricted WSL test')
-const hostDir = mkdtempSync(join(tmpdir(), 'test-worktrees-'))
-const wsl = (...args) => execFileSync('wsl.exe', ['-d', distro, '--cd', '/tmp', '--exec', ...args], {
-  encoding: 'utf8', windowsHide: true, timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'],
-}).trim()
-const linux = distro ? wsl('/usr/bin/mktemp', '-d', '/tmp/dsh-worktree-XXXXXXXXXX') : undefined
-if (linux && !/^\/tmp\/dsh-worktree-[A-Za-z0-9]{10}$/.test(linux)) throw Error('Unexpected temporary directory')
-const root = distro ? '\\\\wsl.localhost\\' + distro + linux.replaceAll('/', '\\') : hostDir
-const git = (...args) => distro ? wsl('/usr/bin/git', '-C', linux, ...args)
-  : execFileSync('git', args, {cwd:hostDir, encoding:'utf8', windowsHide:true,stdio:['ignore','pipe','pipe']}).trim()
-const ctx = new Context()
-const tools = new Map(), agents = new Map()
-const signal = AbortSignal.timeout(120000)
-async function mount(plugin, config) {
-  const fiber = ctx.plugin(plugin, config)
-  await fiber
-  if (fiber.state !== 2) throw Error('inactive plugin ' + plugin.name + ' ' + fiber.state)
+const phase = process.argv[2]
+const scratch = phase ? process.env.DSH_HOME : mkdtempSync(join(tmpdir(), 'test-worktrees-'))
+function wsl(...args) {
+  return execFileSync('wsl.exe', ['-d', distro, '--cd', '/tmp', '--exec', ...args], {
+    encoding: 'utf8', windowsHide: true, timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim()
 }
-function fixture(id) {
-  const header = { version: SESSION_FORMAT_VERSION, id, createdAt: Date.now(), isSeeded: false, cwd:root }
-  const data = new ArraySessionData({header,events:[],inheritedEventCount:0},ctx.sessionData)
-  const session = Session.fromData(data, {mode:'create'})
-  const agent = {id, session, ctx, inject(){}, inbox:{nextStep:[],nextTurn:[]}, runMaintenance: w => w(signal)}
-  agents.set(id,agent)
-  return agent
+const linux = !distro ? undefined : phase ? process.env.DSH_FIXTURE_DIR
+  : wsl('/usr/bin/mktemp', '-d', '/tmp/dsh-worktree test-XXXXXXXXXX')
+if (distro && !/^\/tmp\/dsh-worktree test-[A-Za-z0-9]{10}$/.test(linux)) throw Error('Unexpected test directory')
+const root = distro ? '\\\\wsl.localhost\\' + distro + linux.replaceAll('/', '\\') : join(scratch, 'Git fixture')
+const profile = 'worktrees'
+const dir = join(scratch, 'profiles', profile)
+const bundle = '@deepseek-ai/dsh-experimental-forge-bundle'
+const panelPath = join(root, '.agents', 'worktrees', 'panel-first')
+
+function git(...args) {
+  if (distro) return wsl('/usr/bin/git', '-C', linux, ...args)
+  return execFileSync('git', args, {
+    cwd: root, encoding: 'utf8', windowsHide: true, timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim()
 }
-try {
-  git('init','-q','-b','main')
-  writeFileSync(join(root, 'example.txt'),'base\n')
-  git('add','example.txt')
-  git('-c','user.name=fixture','-c','user.email=test@example.invalid','commit','-q','-m','initial')
-  ctx.provide('tools',{register(tool){tools.set(tool.name,tool);return ()=>tools.delete(tool.name)}})
-  ctx.provide('agents',agents)
-  ctx.provide('forgeSession',{})
-  for (const plugin of [SessionDataService,Projections,LocalFs,Subprocess,WorkingDirectory,Sandbox,Forge]) await mount(plugin)
-  await mount(Policy,{mode:distro?'workspace-write':'danger-full-access',workspaceRoot:root})
-  await mount(Worktrees)
-  await mount(Tools)
-  await mount(Panel)
-  const agent=fixture('worktree-test')
-  const call=(name,params)=>tools.get(name).execute(params,{agent,signal})
-  const panel=ctx.forgePanel
-  const created=await call('enter_worktree',{name:'tool-first',from:'HEAD'})
-  assert.equal(created.created,true)
-  assert.equal(created.path,join(root,'.agents','worktrees','tool-first'))
-  assert.equal(ctx.workingDirectory.get(agent.session),created.path)
-  assert.equal(git('-C','.agents/worktrees/tool-first','branch','--show-current'),'tool-first')
-  assert.doesNotMatch(git('worktree','list','--porcelain'),/prunable/)
-  console.log('tool create, Git registration OK')
-  await call('exit_worktree',{})
-  assert.equal(ctx.workingDirectory.get(agent.session),root)
-  assert.equal((await call('enter_worktree',{name:'tool-first'})).created,false)
-  await call('exit_worktree',{})
-  console.log('exit and existing checkout OK')
-  const other=fixture('panel-test')
-  const session=other.session
-  await panel.requestWorktree(session,null,'cancelled',signal)
-  await panel.cancelWorktree(session,signal)
-  assert.doesNotMatch(git('branch','--list'),/cancelled/)
-  await panel.requestWorktree(session,null,'panel-first',signal)
-  await ctx.waterfall('agent/pre-step',{agent:other,step:1,signal},async()=>({kind:'accept',messages:[]}))
-  const path=ctx.workingDirectory.get(session)
-  assert.equal(path,join(root,'.agents','worktrees','panel-first'))
-  assert.equal(git('-C','.agents/worktrees/panel-first','branch','--show-current'),'panel-first')
-  console.log('native panel request, cancellation and checkout OK')
-  writeFileSync(join(path,'example.txt'),'panel change\n')
-  writeFileSync(join(path,'added.txt'),'new\n')
-  const diff=await panel.localDiff(session,{kind:'unstaged'},signal)
-  assert.match(JSON.stringify(diff),/example\.txt/)
-  assert.match(JSON.stringify(diff),/added\.txt/)
-  assert.equal(git('show','HEAD:example.txt'),'base')
-  assert.doesNotMatch(git('worktree','list','--porcelain'),/prunable/)
-  console.log('native panel diff OK')
-  git('-C','.agents/worktrees/panel-first','restore','example.txt')
-  if(distro) wsl('/bin/rm','--',linux+'/.agents/worktrees/panel-first/added.txt')
-  else rmSync(join(path,'added.txt'))
-  git('worktree','remove','--','.agents/worktrees/panel-first')
-  await panel.restoreWorktree(session,signal)
-  assert.equal(git('-C','.agents/worktrees/panel-first','branch','--show-current'),'panel-first')
-  assert.doesNotMatch(git('worktree','list','--porcelain'),/prunable/)
-  console.log('native panel restore OK')
-} finally {
-  if(linux) wsl('/bin/rm','-rf','--',linux)
-  rmSync(hostDir,{recursive:true,force:true})
-  console.log('fixture removed')
+
+function profilePatch(mode) {
+  const config = [
+    ['session-store'], ['session-persistence-jsonl', { root: join(scratch, 'sessions') }],
+    ['session-data-persisted'], ['session-projection'], ['session-query-sqlite', { path: ':memory:', openAt: 'never' }],
+    ['storage'], ['storage-json', { root: join(scratch, 'storage') }], ['storage-domain', { backend: 'json' }],
+    ['workspace'], ['system-prompt'], ['tools'], ['tool-registry-native'], ['agent'], ['client-modules'],
+    ['subprocess-local'], ['fs-local'], ['working-directory'],
+    ['sandbox-policy', { mode, workspaceRoot: root }], ['sandbox-local'],
+  ]
+  const insert = config.map(([id, config]) => ({ id, name: '@deepseek-ai/dsh-' + id, config }))
+  // Exercise the exact instructions we publish, including the package subpath exports.
+  const examples = ['README.md', 'README.zh.md'].map(file => {
+    const doc = readFileSync(join(repoRoot, file), 'utf8').replaceAll('\r\n', '\n')
+    const example = doc.split('\x60\x60\x60yaml\n').find(text => text.startsWith('- id: worktree\n'))
+    return yaml.load(example.split('\x60\x60\x60')[0])
+  })
+  assert.deepEqual(examples[0], examples[1])
+  return yaml.dump([{ insert }, ...examples[0]])
+}
+
+async function run() {
+  const mode = phase === 'denied' ? 'read-only' : distro ? 'workspace-write' : 'danger-full-access'
+  writeFileSync(join(dir, 'cordis.patch.yml'), profilePatch(mode))
+  const environment = createLaunchEnvironmentSnapshot([{ source: 'process', values: { DSH_HOME: scratch } }])
+  const boot = await runProfile({ environment, profile, patchFiles: [], args: [] })
+  const ctx = boot.ctx
+  const signal = AbortSignal.timeout(180_000)
+  const closers = []
+  async function fixture(id, restore = false) {
+    const header = { version: SESSION_FORMAT_VERSION, id, createdAt: Date.now(), isSeeded: false, cwd: root }
+    const data = restore ? await ctx.sessionData.open(id, { mode: 'write', signal }) : await ctx.sessionData.create(header)
+    closers.push(() => data.close())
+    const session = ctx.sessions.prepare(data, { mode: restore ? 'restore' : 'create' })
+    // Match the agent factory. Persist the restore marker before live event delivery starts.
+    await data.flush()
+    closers.push(ctx.sessions.enter(session))
+    ctx.sessions.announce(session)
+    const agent = { id, session, ctx, inject() {}, inbox: { nextStep: [], nextTurn: [] }, runMaintenance: work => work(signal) }
+    closers.push(ctx.agents.enter(agent))
+    // JSONL already observes session/event. Drain its writer without appending the suffix twice.
+    closers.push(() => ctx.sessions.flush(session))
+    return agent
+  }
+  async function archive(id, expected) {
+    await ctx.workspaceRegistry.archiveSession(id)
+    const pending = await ctx.worktrees.cleanupOf(id, null)
+    assert.ok(pending, 'native archive cleanup was not scheduled')
+    const result = await ctx.worktrees.cleanupOf(id, pending.revision)
+    assert.equal(result.status, expected)
+    assert.equal(existsSync(panelPath), expected === 'retained')
+    assert.equal(git('rev-parse', '--verify', 'refs/heads/panel-first'), git('rev-parse', 'HEAD'))
+  }
+  let ok = false
+  try {
+    await ctx.loader.await()
+    assert.deepEqual(ctx.profileContext.startedBundles, [bundle])
+    const rows = [...ctx.loader.entries()]
+    assert.equal(rows.find(r => r.options.id === 'worktree')?.disabled, true)
+    for (const id of ['tool-worktree', 'wsl-worktree', 'wsl-forge-panel', 'forge-panel', 'forge-session', 'workspace', 'session-query-sqlite']) {
+      assert.equal(rows.find(r => r.options.id === id)?.fiber?.state, 2, id + ' failed to activate')
+    }
+    assert.equal(ctx.worktrees.wslWorktrees, true)
+    const nativePanel = rows.find(r => r.options.id === 'forge-panel')
+    assert.equal(nativePanel.options.name, '@deepseek-ai/dsh-experimental-client-ui-forge')
+    assert.notEqual(nativePanel.ctx.get('fs'), ctx.fs)
+    assert.ok(ctx.clientModules.clientPath(nativePanel.options.name), 'native Forge client must remain discoverable')
+    assert.equal(ctx.fs.constructor.name, 'LocalFileSystem')
+    const panel = ctx.forgePanel
+    const call = (agent, name, params) => ctx.tools.get(name).execute(params, { agent, signal })
+    if (phase === 'denied') {
+      const agent = await fixture('denied')
+      assert.equal(ctx.sandboxPolicy.resolve({ session: agent.session }).mode, 'read-only')
+      await assert.rejects(call(agent, 'enter_worktree', { name: 'forbidden', from: 'HEAD' }),
+        error => /EACCES|Permission denied|EPERM/i.test(error.cause?.message ?? error.message)
+          && error.code !== 'FS_PERMISSION_DENIED')
+      assert.equal(ctx.workingDirectory.get(agent.session), root)
+      assert.equal(git('branch', '--list', 'forbidden'), '')
+      assert.equal(existsSync(join(root, '.agents', 'worktrees', 'forbidden')), false)
+      console.log('Read-only creation rejected without changes')
+    } else if (phase === 'create') {
+      const agent = await fixture('tool-test')
+      const enter = params => call(agent, 'enter_worktree', params)
+      const exit = () => call(agent, 'exit_worktree', {})
+      await assert.rejects(enter({ name: 'existing', from: 'HEAD' }), { code: 'WORKTREE_ALREADY_EXISTS' })
+      assert.equal(git('rev-parse', 'existing'), git('rev-parse', 'HEAD'))
+      const created = await enter({ name: 'tool-first', from: 'HEAD' })
+      assert.equal(created.created, true)
+      assert.equal(created.path, join(root, '.agents', 'worktrees', 'tool-first'))
+      assert.equal(ctx.workingDirectory.get(agent.session), created.path)
+      assert.equal(git('-C', '.agents/worktrees/tool-first', 'branch', '--show-current'), 'tool-first')
+      await exit()
+      assert.equal(ctx.workingDirectory.get(agent.session), root)
+      assert.equal((await enter({ name: 'tool-first' })).created, false)
+      await exit()
+      console.log('Native tools, existing branch, checkout and exit OK')
+      const other = await fixture('panel-test')
+      const { session } = other
+      assert.match(JSON.stringify(await panel.diffBases(session, null, 'existing', signal)), /existing/)
+      await panel.requestWorktree(session, null, 'cancelled', signal)
+      await panel.cancelWorktree(session, signal)
+      assert.doesNotMatch(git('branch', '--list'), /cancelled/)
+      await panel.requestWorktree(session, null, 'panel-first', signal)
+      await ctx.waterfall('agent/pre-step', { agent: other, step: 1, signal }, async () => ({ kind: 'accept', messages: [] }))
+      assert.equal(ctx.workingDirectory.get(session), panelPath)
+      assert.equal(git('-C', '.agents/worktrees/panel-first', 'branch', '--show-current'), 'panel-first')
+      writeFileSync(join(panelPath, 'example.txt'), 'panel change\n')
+      writeFileSync(join(panelPath, 'added.txt'), 'new\n')
+      const diff = await panel.localDiff(session, { kind: 'unstaged' }, signal)
+      assert.match(JSON.stringify(diff), /example\.txt/)
+      assert.match(JSON.stringify(diff), /added\.txt/)
+      assert.equal(git('show', 'HEAD:example.txt'), 'base')
+      console.log('Forge request, cancellation, pre-step and tracked/untracked diff OK')
+    } else {
+      assert.equal(phase, 'restart')
+      const { session } = await fixture('panel-test', true)
+      assert.equal(ctx.workingDirectory.get(session), panelPath)
+      assert.match(JSON.stringify(await panel.localDiff(session, { kind: 'unstaged' }, signal)), /added\.txt/)
+      await archive(session.id, 'retained')
+      assert.equal(readFileSync(join(panelPath, 'example.txt'), 'utf8'), 'panel change\n')
+      await ctx.workspaceRegistry.unarchiveSession(session.id)
+      git('-C', '.agents/worktrees/panel-first', 'restore', 'example.txt')
+      await archive(session.id, 'retained')
+      assert.equal(readFileSync(join(panelPath, 'added.txt'), 'utf8'), 'new\n')
+      await ctx.workspaceRegistry.unarchiveSession(session.id)
+      unlinkSync(join(panelPath, 'added.txt'))
+      await archive(session.id, 'removed')
+      await ctx.workspaceRegistry.unarchiveSession(session.id)
+      await panel.restoreWorktree(session, signal)
+      assert.equal(git('-C', '.agents/worktrees/panel-first', 'branch', '--show-current'), 'panel-first')
+      console.log('JSONL restart, dirty retention, clean archive, branch retention and restore OK')
+    }
+    assert.doesNotMatch(git('worktree', 'list', '--porcelain'), /prunable/)
+    ok = true
+  } finally {
+    try { for (const close of closers.reverse()) await close() }
+    finally { await boot.shutdown.shutdown(ok ? 0 : 1) }
+  }
+}
+
+if (phase) {
+  await run()
+} else {
+  const modules = join(dir, 'node_modules')
+  const links = []
+  try {
+    if (!distro) mkdirSync(root)
+    git('init', '-q', '-b', 'main')
+    writeFileSync(join(root, 'example.txt'), 'base\n')
+    git('add', 'example.txt')
+    git('-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid', 'commit', '-q', '-m', 'initial')
+    git('branch', 'existing')
+    mkdirSync(modules, { recursive: true })
+    for (const [name, target] of [['@deepseek-ai', join(repoRoot, 'node_modules', '@deepseek-ai')], ['dsh-wsl-workspace', repoRoot]]) {
+      const path = join(modules, name)
+      symlinkSync(target, path, 'junction')
+      links.push(path)
+    }
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({
+      name: 'dsh-profile-worktrees', private: true, dependencies: { [bundle]: releaseUnderTest(), 'dsh-wsl-workspace': '*' },
+      dsh: { profile: { bundles: [bundle] } },
+    }))
+    for (const step of [...(distro ? ['denied'] : []), 'create', 'restart']) {
+      const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url), step], {
+        cwd: scratch, env: { ...process.env, DSH_HOME: scratch, DSH_FIXTURE_DIR: linux },
+        windowsHide: true, stdio: 'inherit', timeout: 240_000,
+      })
+      if (child.error) throw child.error
+      assert.equal(child.status, 0, step + ' process failed')
+    }
+  } finally {
+    if (linux) wsl('/bin/rm', '-rf', '--', linux)
+    for (const link of links) unlinkSync(link)
+    rmSync(scratch, { recursive: true, force: true, maxRetries: 3 })
+    console.log('Fixture removed')
+  }
 }

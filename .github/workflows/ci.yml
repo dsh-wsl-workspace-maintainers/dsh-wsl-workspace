@@ -178,6 +178,8 @@ jobs:
           key: pinned-deps-${{ runner.os }}-${{ hashFiles('ci/deps/package-lock.json') }}
       - name: install pinned host packages into root links
         run: node ci/install-pinned.mjs
+      - name: Native Windows worktree tools and Forge panel
+        run: npm run test:worktree
       - name: install pnpm for the isolated npm-host plugin manager
         run: |
           npm i -g pnpm@11

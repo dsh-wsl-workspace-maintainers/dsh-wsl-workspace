@@ -22,6 +22,8 @@
     "@deepseek-ai/dsh-subprocess-local": "0.3.0-rc.5",
     "@deepseek-ai/dsh-tools": "0.3.0-rc.5",
     "@deepseek-ai/dsh-scope": "0.3.0-rc.5",
+    "@deepseek-ai/dsh-session-persistence": "0.3.0-rc.5",
+    "@deepseek-ai/dsh-session-query": "0.3.0-rc.5",
     "@deepseek-ai/dsh-tool-fs-search": "0.3.0-rc.5",
     "@deepseek-ai/dsh-output-retention": "0.3.0-rc.5",
     "@deepseek-ai/dsh-spill": "0.3.0-rc.5",

@@ -50,20 +50,33 @@ dsh plugin --profile web add D:\path\to\dsh-wsl-workspace
 
 #### WSL 共享目录上的原生工作树实验功能
 
-在 DSH 0.3.0-rc.5 的 Forge 测试配置里，同时替换已有的 `worktree` 和 `forge-panel` 两行的插件名，保留宿主的 `tool-worktree`。工作树服务和面板各保留一份，目标配置如下。
+在已启用 Forge 且安装了本插件的 DSH 0.3.0-rc.5 测试配置中，将以下补丁加入配置目录的 `cordis.patch.yml`。保留原生 `tool-worktree` 和 `forge-panel`，保证客户端能发现面板。两处 `isolate` 必须一致，仅将面板的文件、沙箱和子进程服务接到适配器。直接改写已有行的 `name` 会导致补丁跳过该行。
 
 ```yaml
 - id: worktree
-  name: dsh-wsl-workspace/worktree
+  disabled: true
 - id: forge-panel
-  name: dsh-wsl-workspace/forge-panel
+  name: '@deepseek-ai/dsh-experimental-client-ui-forge'
+  isolate:
+    fs: wsl-forge
+    sandbox: wsl-forge
+    subprocess: wsl-forge
+- insert:
+    - id: wsl-worktree
+      name: dsh-wsl-workspace/worktree
+    - id: wsl-forge-panel
+      name: dsh-wsl-workspace/forge-panel
+      isolate:
+        fs: wsl-forge
+        sandbox: wsl-forge
+        subprocess: wsl-forge
 ```
 
 会话记录保留带发行版的 UNC 路径，Git 在对应发行版内接收 Linux 路径。普通 Windows 目录继续使用宿主服务。默认配置保留工具守卫，原版 Forge 面板仍可能直接启动 Windows Git，请避免从原版面板在 WSL 共享目录创建工作树。
 
 发行版需有 `/usr/bin/git`、GNU coreutils 和 `/usr/bin/node`。可用 `DSH_WSL_WORKTREE_NODE` 指定其他 Linux Node 绝对路径。受限模式还需要在宿主环境中将 `DSH_WSL_LANDLOCK` 设为可信的 DSH `landlock-run` 可执行文件的 Linux 绝对路径，放在可写工作区之外。已测试 `@deepseek-ai/node-addon-system-linux-x64@0.1.2` 中的文件。必须通过完整强制执行探测，工作区写入仅授予工作区本身，忽略额外可写根。缺少启动器时请勿提升权限。
 
-`npm run test:worktree` 默认在临时 Windows 仓库运行原生工具和面板服务。配置 `DSH_TEST_WSL_DISTRO` 和上述启动器后，改为验证受限 WSL 场景。该测试直接调用服务，Desktop 交互和归档清理仍需单独验收。
+`npm run test:worktree` 在 Windows 启动隔离的 Forge 配置，再用第二个进程重开已保存的会话，验证前端注册、工具与面板调用、脏文件保留、干净归档和恢复。设置 `DSH_TEST_WSL_DISTRO` 和上述启动器后，改为验证 WSL 的只读及工作区写入策略。测试使用模拟的 Agent，不操作 Desktop 按钮。
 
 #### 其他执行细节
 - **shell 的生命周期**：`bash` 现在**有状态**——`cd`、export 的变量、激活的 venv、后台任务都跨调用保留。它是发行版里一只长命的 `bash --norc -i`，由本插件启动（`src/host/wsl-bash-tool.ts` + `src/host/wsl-bash-session.ts` → `lib/wsl-bash-tool.js`）并**经管道**驱动：每条命令以 base64 送出，shell 用一条 NUL 分隔的记录回答，记录里带着这次调用独有的 nonce 和退出码——完成是一个字节通道上的事件，而不是在终端画面上匹配一行字。这是有意替换宿主的 PTY 持久 shell：它的判据是"在终端文本里找到哨号行，并要求退出码后面紧跟换行"，而交互式 Linux shell 会重绘那一行，把擦掉的格子留成哨号之后的空格，于是判定永远不成立——在真实的 DSH Desktop 0.2.x 会话里，连续三次调用各挂 303.8 秒，之后宿主把 shell 重置（issue #51）。登录环境没有丢：会话启动时依次 source `/etc/profile`、`~/.profile`、`/etc/bash.bashrc`、`~/.bashrc`，**把它们自己的输出丢掉**，并关闭 history expansion，于是命令里的 `!` 就是模型写的那个意思。PTY 那一档用 `DSH_WSL_PTY_SHELL=1` 仍可挂载以便对照——那一档挂的是宿主 PTY 后端指向本插件的中继脚本（`src/host/wsl-relay.ts` → `lib/wsl-relay.js`，中继把 PTY 交给 `wsl.exe … bash -i`）；世界同时隔离并提供自己的 no-op `sandbox` 能力（`src/host/wsl-sandbox.ts`）——宿主的 Windows ACL 运行器读不了 `\\wsl.localhost\…` 工作区根的安全描述符。命令都在发行版内运行，不受 DSH 文件策略约束——WSL 自身就是隔离边界。**包装带来的两个后果写在工具描述里**：整轮会话只有这一只 shell，所以某次调用里的 `cd` 决定下一次从哪里开始——请用绝对路径或在命令开头显式 `cd`；命令以 `&` 结尾会在**调用内部**被后台化——调用立刻返回 exit code 0 且没有输出，真正的输出晚到，甚至落进下一次调用的输出里。后台任务请写成单独一行的 `( 长任务 > log 2>&1 ) &`，或使用后台任务工具。终端是**按进程实际在做什么**给的，不再按命令的名字：一旦命令卡在键盘上，工具会在它卡住的过程中把它看出来、停下来，并在**同一次调用里**用属于它自己的伪终端重跑一遍——伪终端由会话内部的 `script -qec` 起，而记录仍由外层帧在 `script` **之外**写出，所以升级碰不到协议（机械部分在 `src/host/wsl-bash-tty.ts`，那份读数本身在 `src/host/wsl-bash-starve.ts`）。判别靠从会话外面向发行版看第二眼：进程状态、`/proc/<pid>/wchan`、它的描述符里有没有终端、以及它在不在烧 CPU——把"在等一次按键"和"在干活"分开的就是这几列，而不是命令名。需要从管道拿输入的命令也能拿到：调用的 `stdin` 参数随同一帧送进发行版、落成命令读取的文件（上限 32 KiB；更大的输入会被点名拒绝且什么都不执行——被喂了半份输入的程序会以看起来像它自己的错的方式失败）；不传 `stdin` 时命令读 `/dev/null`，这正是命令自己的读操作不会吃掉结束调用的那些字节的原因。`tty: true` 仍可一上来就要终端，`tty: false` 则否决那次重跑；一次在终端上失败、又不落在已知形状里的调用会自己说明是哪一层、以及一发就能定案的对照（见 docs/tty-triage.md，该件为英文）。**2026-10-05 实测的几发**（maintainer-local，不随包发布）：`sh -c 'read x < /dev/tty'`——程序名是 `sh`，过去任何一份名单里都没有它——在 628 毫秒被停下、1 760 毫秒带回它自己的 `GOT=`；同样安静、同样不耗 CPU 的 `sleep 4` 一步没被碰；`sudo` 要密码时会把自己的 `/proc` 条目藏起来（它清掉了 dumpable 标志），于是改由**发行版的 root 权限**读同一枚探针——root 看得到它自己的用户看不到的那次等待——2 412 毫秒变成 2 412 毫秒，带回 sudo 自己的话；一条为等待键盘的请求写了 60 000 毫秒期限的调用 1 733 毫秒就返回了。旧规则为同样的形状付出的是默认两分钟外加一次会话重建，而之所以改用名单：本票里量着了两件事——`ssh-copy-id` 因为扫描停在连字符上而永远匹配不上，`printf x; vim note.txt` 因为只读第一个词而烧掉 **121 703 毫秒**。**重跑就是第二次执行，所以正文会明说**：一条在走到它的提示之前已经做过些什么的命令，现在把那部分做了两遍。万一某条命令把 shell 卡住，会话会被重建，工作目录和 export 的变量回放进新会话——而**只是跑得久**的命令不会被第二次执行。**边界是一只 agent 一只 shell**：第二只 agent 的 `cd`、export 的变量、别名与脱离进程都属于它自己，同时发出的两次调用各自带回各自的答案，重建时的进程清扫只停携带本会话令牌的那些进程，而一只 agent 自己的作用域结束时它的 shell 随之停止——于是一个窗口里几轮会话不会攒出没人能关掉的 shell。**有一件事最好在 agent 需要 root 之前就知道**：这只 shell 是非交互的，所以会要密码的 `sudo` 在**这里**没人能答——它约 100 毫秒失败，带回 sudo 自己的话和两条出路（人在产品右栏的终端标签里跑一次，那里能输密码；或给会话用户配 sudoers 的 `NOPASSWD`，或用 `DSH_WSL_USER` 把会话直接跑成 root）。本插件没有任何设置能让密码提示变得可回答，也不跑探测去假装知道结论：sudoers 的授权是按命令给的，一句"这个用户有没有 NOPASSWD"对刚失败的那条命令而言就是猜测。**这只 shell 与宿主自己的 `bash` 工具所有不同之处都逐行列在 docs/bash-parity.md**（该表与兼容性证据同为英文），每行写明是谁的行为、用户会看到什么、以及判决；这张表被两枚闸读：`tests/wsl-bash-parity.test.ts` 拿装着的宿主包比对双方声明的参数与输出字段，`scripts/compatibility/bash-parity-real.mjs` 用同一份探针脚本在真发行版上把两个工具各问一遍、再逐字段对答案——于是"没写进台账的差异"与"写了但已消失的差异"都是构建红，而不是用户意外。
