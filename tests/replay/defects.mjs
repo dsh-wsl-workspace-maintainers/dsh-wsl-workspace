@@ -52,7 +52,8 @@
 // repository has suffered can be re-planted and is noticed. The residual risk is the classes with no
 // row here at all - which is why the table only grows from a real report.
 
-/** The six fast per-commit gates, in run order; a unit may add planes or override the list. */
+// Each plant can put its nearest gate first. Evidence describes the broken behavior in a
+// failed check. A non-assertion exception also needs the expected product error and stack.
 const FAST = ['unit', 'world', 'install', 'client']
 
 /** @returns a multi-line find-string from its lines (keeps the table free of backslash soup). */
@@ -62,6 +63,7 @@ const BASE_UNITS = [
   // ---------------------------------------------------------------- A: the fake is kinder than the host
   {
     id: 'presets-namespace',
+    evidence: /preset failure|healthy install opens the dialog/i,
     issue: 20,
     escape: 'A',
     klass: 'host-drift',
@@ -73,13 +75,13 @@ const BASE_UNITS = [
       file: 'src/client/index.ts',
       find: "    ctx.get('remote.agentPresets') as unknown as WslAgentPresetsNamespace | undefined",
       replace: "    ctx.get('agentPresets') as unknown as WslAgentPresetsNamespace | undefined",
-      build: true,
-      gates: [...FAST, 'node', 'contract'],
+      gates: ['client', ...FAST, 'node', 'contract'],
       note: 'the service key drifts back to the pre-0.1.2 spelling',
     }],
   },
   {
     id: 'persona-target-fields',
+    evidence: /persona shape|persona suffix|prefix-only persona/i,
     issue: 22,
     escape: 'A',
     klass: 'host-drift',
@@ -96,6 +98,7 @@ const BASE_UNITS = [
   },
   {
     id: 'execfile-result-shape',
+    evidence: /default-distro readers|listDistros|promisify metadata|listing decodes/i,
     issue: 35,
     escape: 'A',
     klass: 'host-drift',
@@ -112,6 +115,7 @@ const BASE_UNITS = [
   },
   {
     id: 'js-yaml-unpinned',
+    evidence: /runtime dependencies|js-yaml/i,
     issue: 47,
     escape: 'A',
     klass: 'packaging',
@@ -122,6 +126,7 @@ const BASE_UNITS = [
     plants: [
       {
         file: 'package.json',
+        gates: ['install', ...FAST],
         find: '    "js-yaml": "^4.3.2"',
         replace: '    "js-yaml": "*"  ',
         note: 'the pinned 4.x range becomes whatever the hoisted tree happens to carry',
@@ -131,6 +136,7 @@ const BASE_UNITS = [
         // #47 is the report that made the range load-bearing (a hoisted 5.x `load()` against a 4.x
         // schema is the second half of that issue).
         file: 'package.json',
+        gates: ['install', ...FAST],
         find: '    "js-yaml": "^4.3.2"',
         replace: '    "js-yaml": "^5.0.0"',
         note: 'the range drifts to the major whose API does not take the 4.x schema',
@@ -139,6 +145,7 @@ const BASE_UNITS = [
   },
   {
     id: 'jobs-pull-sources',
+    evidence: /job_output|pull-source/i,
     issue: 56,
     escape: 'A',
     klass: 'host-drift',
@@ -156,12 +163,13 @@ const BASE_UNITS = [
         '',
       ),
       replace: '',
-      gates: [...FAST, 'node'],
+      gates: ['node', ...FAST],
       note: "the spec stops declaring pull-sources, so the registry sees a silent job",
     }],
   },
   {
     id: 'undeclared-bare-import',
+    evidence: /specifier.*declared/i,
     issue: 89,
     escape: 'A',
     klass: 'packaging',
@@ -175,7 +183,7 @@ const BASE_UNITS = [
       file: 'src/host/wsl-image-tool.ts',
       find: "import { extname } from 'node:path'",
       replace: span("import { extname } from 'node:path'", "import { safeLoad } from 'js-yaml-safe'", ''),
-      build: true,
+      gates: ['install', ...FAST],
       note: 'a bare specifier that is in no closure enters a mounted file',
     }],
   },
@@ -183,6 +191,7 @@ const BASE_UNITS = [
   // ---------------------------------------------------------------- B: an assertion that cannot fail
   {
     id: 'jobs-producer-without-tools',
+    evidence: /producer.*job tools|background-job producer/i,
     issue: 5,
     escape: 'B',
     klass: 'host-drift',
@@ -199,6 +208,7 @@ const BASE_UNITS = [
   },
   {
     id: 'frontmatter-block-scalar',
+    evidence: /frontmatter|block scalar/i,
     issue: 12,
     escape: 'B',
     klass: 'input-shape',
@@ -210,12 +220,13 @@ const BASE_UNITS = [
       file: 'src/host/wsl-skills.ts',
       find: "      if (value.text !== '') fields.set(block[1] ?? '', value.text)",
       replace: "      if (value.text !== '' && block[2] === '>') fields.set(block[1] ?? '', value.text)",
-      gates: [...FAST, 'win32'],
+      gates: ['win32', ...FAST],
       note: 'one of the two block-scalar spellings stops being stored',
     }],
   },
   {
     id: 'persona-placeholder',
+    evidence: /prompt variable|reference occurrence/i,
     issue: 87,
     escape: 'B',
     klass: 'host-drift',
@@ -235,6 +246,7 @@ const BASE_UNITS = [
   // ---------------------------------------------------------------- C: no apparatus on that surface
   {
     id: 'skill-scan-root',
+    evidence: /project root|ancestor|enclosing project/i,
     issue: 10,
     escape: 'C',
     klass: 'input-shape',
@@ -246,12 +258,13 @@ const BASE_UNITS = [
       file: 'src/host/wsl-skills.ts',
       find: '    const scanRoot = (await nearestGitAncestor(unc.distro, unc.linuxPath, this.io)) ?? unc.linuxPath',
       replace: '    const scanRoot = unc.linuxPath',
-      gates: [...FAST, 'win32'],
+      gates: ['win32', ...FAST],
       note: 'the scan root stops walking up to the enclosing project',
     }],
   },
   {
     id: 'skill-cache-serve',
+    evidence: /lookup from cache|watcher invalidates/i,
     issue: 25,
     escape: 'C',
     klass: 'lifecycle',
@@ -268,12 +281,13 @@ const BASE_UNITS = [
         '',
       ),
       replace: '      this.cache.delete(cacheKey)\n',
-      gates: [...FAST, 'win32'],
+      gates: ['win32', ...FAST],
       note: 'the published catalog is dropped instead of served, so the walk runs again per request',
     }],
   },
   {
     id: 'reference-translation',
+    evidence: /rewriteReferenceAddress|drvfs path|internal translation/i,
     issue: 49,
     escape: 'C',
     klass: 'input-shape',
@@ -285,13 +299,13 @@ const BASE_UNITS = [
       file: 'src/client/references.ts',
       find: '  const translated = hostPathForLinuxReference(parsed.path, session.distro)',
       replace: '  const translated: string | null = null',
-      build: true,
       gates: [...FAST, 'node'],
       note: 'the client stops translating, so the reference addresses a file that is not there',
     }],
   },
   {
     id: 'roster-failure-anonymous',
+    evidence: /broken variant|roster|own reason/i,
     issue: 52,
     escape: 'C',
     klass: 'frontend-state',
@@ -303,13 +317,13 @@ const BASE_UNITS = [
       file: 'src/client/index.ts',
       find: '      if (rosterFailures.length > 0) return brokenMessage(rosterFailures, 0)',
       replace: "      if (rosterFailures.length > 0) return t('error.presetMissing')",
-      build: true,
-      gates: [...FAST, 'node'],
+      gates: ['node', ...FAST],
       note: 'the named variant list collapses back into the generic sentence',
     }],
   },
   {
     id: 'image-row-unmounted',
+    evidence: /image read|read.image/i,
     issue: 54,
     escape: 'C',
     klass: 'packaging',
@@ -321,13 +335,13 @@ const BASE_UNITS = [
       file: 'src/index.ts',
       find: String.raw`  const imagePath = join(packageRoot, 'lib', 'wsl-image-tool.js').replace(/\\/g, '/')`,
       replace: '  const imagePath: string | undefined = undefined',
-      build: true,
-      gates: [...FAST, 'node', 'contract'],
+      gates: ['node', ...FAST, 'contract'],
       note: 'the plugin stops mounting its own answer for `read_image`',
     }],
   },
   {
     id: 'run-code-guard-shape',
+    evidence: /run_code|isWsl9pRoot/i,
     issue: 78,
     escape: 'C',
     klass: 'input-shape',
@@ -347,14 +361,15 @@ const BASE_UNITS = [
         file: 'src/index.ts',
         find: '  applyRunCodeGuard(ctx)',
         replace: '  // planted: the guard is no longer mounted',
-        build: true,
-        gates: [...FAST, 'node'],
+        gates: ['node', ...FAST],
         note: 'the guard exists but nothing installs it — the whole surface, not one branch',
       },
     ],
   },
   {
     id: 'drive-cwd-refused',
+    evidence: /shell workdir|same world for the same cwd|drive spelling|windowsToMntPath|canonical \/mnt form/i,
+    failure: /wsl-shell: workdir .* is not in the WSL execution world/,
     issue: 86,
     escape: 'C',
     klass: 'input-shape',
@@ -368,7 +383,7 @@ const BASE_UNITS = [
         file: 'src/host/wsl-search.ts',
         find: '  const mnt = windowsToMntPath(cwd)',
         replace: '  const mnt = null as unknown as ReturnType<typeof windowsToMntPath>',
-        gates: [...FAST, 'node'],
+        gates: ['world', ...FAST, 'node'],
         note: 'the drive branch disappears, so a drive cwd names no world',
       },
       {
@@ -387,13 +402,14 @@ const BASE_UNITS = [
         file: 'src/host/wsl-skills.ts',
         find: 'return mntToWindowsPath(linuxPath) ?? joinUnc(distro, linuxPath)',
         replace: 'return joinUnc(distro, linuxPath)',
-        gates: [...FAST, 'win32'],
+        gates: ['world', ...FAST, 'win32'],
         note: 'a drive workspace reads its skill catalog through a share that cannot serve it',
       },
     ],
   },
   {
     id: 'empty-error-strip',
+    evidence: /error row|blank message|empty error/i,
     issue: 99,
     escape: 'C',
     klass: 'frontend-state',
@@ -412,16 +428,14 @@ const BASE_UNITS = [
         patch: before => before
           .split('      setError(presetIssue ?? null)').join('      setError(presetIssue)')
           .split('          {error ? (').join('          {error !== null ? ('),
-        build: true,
-        gates: [...FAST, 'node'],
+        gates: ['client', ...FAST, 'node'],
         note: 'the pre-#99 pair: undefined reaches the state and the strip renders on non-null',
       },
       {
         file: 'src/client/AddWslWorkspace.tsx',
         find: '          {error ? (',
         replace: '          {error !== null ? (',
-        build: true,
-        gates: [...FAST, 'node'],
+        gates: ['client', ...FAST, 'node'],
         note: 'the strip asks only whether the value is not null, not whether it says anything',
       },
     ],
@@ -430,6 +444,7 @@ const BASE_UNITS = [
   // ---------------------------------------------------------------- D: only reproduces on a real machine
   {
     id: 'wsl-exe-path-fallback',
+    evidence: /PATH executable|UTF-?16LE (capture|listing)|odd-length UTF-8/i,
     issue: 36,
     escape: 'D',
     klass: 'host-drift',
@@ -457,6 +472,7 @@ const BASE_UNITS = [
   },
   {
     id: 'fallback-interpreter-demotes',
+    evidence: /interpreter|persistent shell/i,
     issue: 40,
     escape: 'D',
     klass: 'host-drift',
@@ -468,12 +484,13 @@ const BASE_UNITS = [
       file: 'src/shared/relay-node.ts',
       find: '  return probeSaysYes && relay !== undefined && relay.fallback !== true',
       replace: '  return probeSaysYes && relay !== undefined',
-      gates: [...FAST, 'win32'],
+      gates: ['win32', ...FAST],
       note: 'a fallback interpreter no longer demotes the persistent shell',
     }],
   },
   {
     id: 'shell-seam-and-tier',
+    evidence: /execute. seam|source PTY group|session tier mounts/i,
     issue: 50,
     escape: 'D',
     klass: 'host-drift',
@@ -486,16 +503,14 @@ const BASE_UNITS = [
         file: 'src/shell.ts',
         find: '  async execute(spec: ShellExecSpec): Promise<ShellExecution> {',
         replace: '  async executeRenamed(spec: ShellExecSpec): Promise<ShellExecution> {',
-        build: true,
-        gates: [...FAST, 'node'],
+        gates: ['node', ...FAST],
         note: 'the plugin stops answering the seam the 0.2.x host calls',
       },
       {
         file: 'src/index.ts',
         find: "        const shellMode: 'session' | 'pty' = process.env.DSH_WSL_PTY_SHELL === '1' ? 'pty' : 'session'",
         replace: "        const shellMode: 'session' | 'pty' = 'pty'",
-        build: true,
-        gates: [...FAST, 'node'],
+        gates: ['node', ...FAST],
         note: 'the PTY tier is assumed rather than chosen, so the pipe session is never generated',
       },
     ],
@@ -504,6 +519,7 @@ const BASE_UNITS = [
   // ---------------------------------------------------------------- extras (post-audit / duplicate reports)
   {
     id: 'stale-bundle-ships',
+    evidence: /lib\//,
     issue: 95,
     escape: 'A',
     klass: 'packaging',
@@ -522,6 +538,7 @@ const BASE_UNITS = [
   },
   {
     id: 'rail-letter-blank',
+    evidence: /rail form|rail draws/i,
     issue: 96,
     escape: 'C',
     klass: 'frontend-state',
@@ -534,12 +551,13 @@ const BASE_UNITS = [
       file: 'src/client/AddWslWorkspace.tsx',
       find: '      <span className="dww-letter" aria-hidden="true">W</span>',
       replace: '      <span className="dww-letter" aria-hidden="true"> </span>',
-      build: true,
+      gates: ['client', ...FAST],
       note: 'the glyph the user complains about changes; nothing compares what the rail renders',
     }],
   },
   {
     id: 'duplicate-tool-name',
+    evidence: /world group|repeated top-level row|registered twice|tool-name collision/i,
     issue: 105,
     escape: 'A',
     klass: 'host-drift',
@@ -559,8 +577,7 @@ const BASE_UNITS = [
         const twin = [pair[0].replace('- id: ${IMAGE_ROW_ID}', '- id: ${IMAGE_ROW_ID}-twin'), pair[1]]
         return [...lines.slice(0, index + 2), ...twin, ...lines.slice(index + 2)].join('\n')
       },
-      build: true,
-        gates: [...FAST, 'node', 'contract'],
+        gates: ['contract', ...FAST, 'node'],
         note: 'a second row mounts the same tool name under a different id',
       },
       {
@@ -579,6 +596,7 @@ const BASE_UNITS = [
   // ------------------------------------------- post-#101 extras (targeted regression vs. device)
   {
     id: 'drive-workspace-no-exit',
+    evidence: /registered key|drive key|workspace removal/i,
     issue: 129,
     escape: 'C',
     klass: 'lifecycle',
@@ -596,6 +614,7 @@ const BASE_UNITS = [
   },
   {
     id: 'nested-delegation-group',
+    evidence: /delegation|nested group/i,
     issue: 132,
     escape: 'A',
     klass: 'host-drift',
@@ -614,6 +633,7 @@ const BASE_UNITS = [
   },
   {
     id: 'source-session-world',
+    evidence: /source execution world|translates a file reference|translated from the registered distribution|keep the source session/i,
     issue: 142,
     escape: 'C',
     klass: 'input-shape',
@@ -625,13 +645,14 @@ const BASE_UNITS = [
       file: 'src/client/index.ts',
       find: '        if (!isWslUnc(cwd) && canonicalWindowsPath(cwd) === null) return undefined',
       replace: '        if (!isWslWorkspace(cwd, wslWindowsPaths)) return undefined',
-      build: true,
-      gates: [...FAST, 'node', 'contract'],
+      gates: ['node', ...FAST, 'contract'],
       note: 'reference lookup demands a registered WSL workspace before consulting the source session world',
     }],
   },
   {
     id: 'watch-poll-disabled',
+    evidence: /file change feed|watchPollMs/i,
+    failure: /wsl-fs: change observation is disabled/,
     issue: 150,
     escape: 'D',
     klass: 'lifecycle',
@@ -643,7 +664,7 @@ const BASE_UNITS = [
       file: 'src/fs.ts',
       find: '    watchPollMs: z.number().min(0).default(5_000),',
       replace: '    watchPollMs: z.number().min(0).default(0),',
-      gates: [...FAST, 'node', 'win32'],
+      gates: ['node', ...FAST, 'win32'],
       note: 'the 9P change feed falls back to reject-by-default instead of polling while a watch is held',
     }],
   },
@@ -712,6 +733,8 @@ const D8_DRILL = {
 
 const CATALOG_UNITS = BASE_UNITS.map(unit => ({
   id: unit.id,
+  evidence: unit.evidence,
+  failure: unit.failure,
   issue: unit.issue,
   origin: unit.canonical ? 'audit-101' : 'post-101',
   escape: unit.escape,
@@ -751,7 +774,7 @@ addVariant('drive-cwd-refused', {
     file: 'src/shell.ts',
     find: '      const mnt = windowsToMntPath(workdir)',
     replace: '      const mnt = null as unknown as ReturnType<typeof windowsToMntPath>',
-    gates: [...FAST, 'node'],
+    gates: ['node', ...FAST],
     note: 'the shell executor itself refuses a drive-letter workdir instead of mapping it to /mnt/<drive>',
   },
   drill: D5_DRILL,
@@ -795,7 +818,7 @@ addVariant('watch-poll-disabled', {
     file: 'src/fs.ts',
     find: '    this.watchPollMs = config.watchPollMs',
     replace: '    this.watchPollMs = config.watchPollMs === 0 ? 5_000 : config.watchPollMs',
-    gates: [...FAST, 'node'],
+    gates: ['node', ...FAST],
     note: 'explicit watchPollMs: 0 opt-out is overridden back to polling — default and opt-out contract broken from the other side',
   },
 })
@@ -806,7 +829,7 @@ addVariant('source-session-world', {
     file: 'src/client/index.ts',
     find: '        if (!isWslUnc(cwd) && canonicalWindowsPath(cwd) === null) return undefined',
     replace: '        if (!isWslUnc(cwd)) return undefined',
-    gates: [...FAST, 'node'],
+    gates: ['node', ...FAST],
     note: 'link translation only accepts UNC cwds and refuses Windows drive cwds outright',
   },
 })
@@ -859,6 +882,8 @@ CATALOG_UNITS.push(
   },
   {
     id: 'webserver-absence-crash',
+    evidence: /host without webServer/i,
+    failure: /Cannot read properties of undefined \(reading 'register'\)/,
     issue: null,
     code: 'D6',
     origin: 'drill-calibration',
@@ -873,7 +898,7 @@ CATALOG_UNITS.push(
         file: 'src/index.ts',
         find: "  if (webServer === undefined) {\n    console.warn('dsh-wsl-workspace: this host exposes no webServer service; the dialog data route is not registered')\n    return\n  }",
         replace: '',
-        gates: [...FAST, 'node'],
+        gates: ['node', ...FAST],
         note: 'apply() dereferences an absent webServer; caught offline by web-server-absence and on a real host by P11A',
       },
       drill: D6_DRILL,
@@ -881,6 +906,7 @@ CATALOG_UNITS.push(
   },
   {
     id: 'subagent-gate-release-boundary',
+    evidence: /subagentgate|subagent gate/i,
     issue: 144,
     origin: 'post-101',
     escape: 'A',
@@ -933,6 +959,7 @@ CATALOG_UNITS.push(
 CATALOG_UNITS.push(
   {
     id: 'share-linux-name-readdressed',
+    evidence: /spellable|unspellable|joinUnc/i,
     issue: null,
     code: 'share-spellable',
     origin: 'exploration-absorb',
@@ -967,6 +994,7 @@ CATALOG_UNITS.push(
   },
   {
     id: 'attachment-host-path-identity',
+    evidence: /attachment|processPathFromHostPath/i,
     issue: null,
     code: 'host-attachment-path',
     origin: 'exploration-absorb',
@@ -990,6 +1018,7 @@ CATALOG_UNITS.push(
   },
   {
     id: 'skills-linked-project-skipped',
+    evidence: /linked-in|symlink/i,
     issue: null,
     code: 'skills-linked-project',
     origin: 'exploration-absorb',
@@ -1013,6 +1042,7 @@ CATALOG_UNITS.push(
   },
   {
     id: 'skills-budget-silent-truncation',
+    evidence: /budget warns|budget warning/i,
     issue: null,
     code: 'skills-truncation',
     origin: 'exploration-absorb',
@@ -1040,6 +1070,7 @@ CATALOG_UNITS.push(
 // when a frame never reaches its own cleanup. Three distinct layers each carry their own plant.
 CATALOG_UNITS.push({
   id: 'stdin-staging-cancellation-leak',
+  evidence: /stdin stages|killed stdin frame|cancelled stdin frames/i,
   issue: null,
   code: 'stdin-staging-leak',
   origin: 'exploration-absorb',
@@ -1100,12 +1131,10 @@ export function replayVariants(unit) {
     .map(variant => ({ ...variant.replay, variantId: variant.id, note: variant.note ?? variant.replay.note }))
 }
 
-/** @returns the gate ids a unit runs, in order, deduped. */
-export function gatesFor(unit) {
-  const lists = replayVariants(unit).map(plant => plant.gates ?? FAST)
-  const merged = []
-  for (const list of lists) for (const id of list) if (!merged.includes(id)) merged.push(id)
-  return merged
+/** Keep the whole unit eligible, with the chosen variant’s gates first. */
+export function gatesFor(unit, spec) {
+  const ids = replayVariants(unit).flatMap(plant => plant.gates ?? FAST)
+  return [...new Set([...(spec?.gates ?? []), ...ids])]
 }
 
 /**

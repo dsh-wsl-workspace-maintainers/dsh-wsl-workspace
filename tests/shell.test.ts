@@ -16,18 +16,13 @@ const config = {
   graceMs: 1_000,
 }
 
-/**
- * A fake subprocess handle whose collected readers hand back a scripted reply.
- *
- * Shaped like the seams `start()` actually uses, and nothing else: the point is to get a real
- * `WslShellExecutor` to build a real `ShellProcess`, so what is asserted is the product's own output
- * object rather than a stand-in for it.
- */
-function fakeSubprocess(reply: { stdout: string; stderr: string }, observe?: (spec: Spawn) => void) {
+function startShell(reply: { stdout: string; stderr: string }, workdir = '/tmp', loginShell = true) {
+  const ctx = new Context()
+  const requests: Spawn[] = []
   const reader = (text: string) => ({ readFrom: () => ({ text, nextOffset: text.length, lossy: false }) })
-  return {
-    spawn: (spec: Spawn) => {
-      observe?.(spec)
+  const subprocess = {
+    spawn(spec: Spawn) {
+      requests.push(spec)
       return {
         done: Promise.resolve({ exitCode: 0, signal: null }),
         terminate: () => true,
@@ -35,31 +30,31 @@ function fakeSubprocess(reply: { stdout: string; stderr: string }, observe?: (sp
       }
     },
   }
-}
-
-function startedProcess(reply: { stdout: string; stderr: string }, workdir = '/tmp', loginShell = true, observe?: (spec: Spawn) => void) {
-  const ctx = new Context()
-  ;(ctx as unknown as { subprocess: unknown }).subprocess = fakeSubprocess(reply, observe)
+  ;(ctx as unknown as { subprocess: unknown }).subprocess = subprocess
   const executor = new WslShellExecutor(ctx, { ...config, loginShell })
-  return executor.start(executor.resolve({ command: 'pwd', workdir }))
+  const dshEnv = { DSH_WSL_DISTRO: 'Debian', DSH_WSL_USER: 'worker' }
+  const proc = executor.start(executor.resolve({ command: 'printf "$PWD"', workdir, dshEnv }))
+  return { proc, requests }
 }
 
-// Inspect the public spawn request. Host cwd and Linux --cd have different grammars.
+// The session overrides the configured distro. An explicit UNC share overrides both.
+const drive = 'R:\\Release Notes\\子目录'
 for (const login of [true, false]) {
-  test('shell workdir reaches the host and Linux with loginShell=' + login, () => {
-    for (const [workdir, linux, quoted] of [
-      ["/tmp/a'b", "/tmp/a'b", "'/tmp/a'\\''b'"],
-      ['R:\\Release Notes\\子目录', '/mnt/r/Release Notes/子目录', "'/mnt/r/Release Notes/子目录'"],
-    ] as const) {
-      let request: Spawn | undefined
-      startedProcess({ stdout: '', stderr: '' }, workdir, login, spec => { request = spec })
-      assert.ok(request)
-      assert.equal(request.cwd, workdir.startsWith('/') ? process.cwd() : workdir)
-      const cd = request.argv.indexOf('--cd')
-      assert.ok(cd >= 0)
-      assert.deepEqual(request.argv.slice(cd), ['--cd', linux, '-e', 'bash', login ? '-lc' : '-c', login ? 'cd ' + quoted + ' && pwd' : 'pwd'])
-    }
-  })
+  for (const [kind, workdir, host, distro, linux, quoted] of [
+    ['Linux', "/tmp/a'b", process.cwd(), 'Debian', "/tmp/a'b", "'/tmp/a'\\''b'"],
+    ['drive', drive, drive, 'Debian', '/mnt/r/Release Notes/子目录', "'/mnt/r/Release Notes/子目录'"],
+    ['UNC', '\\\\wsl.localhost\\Alpine\\repo', process.env.SystemRoot ?? process.cwd(), 'Alpine', '/repo', "'/repo'"],
+  ] as const) {
+    test('shell workdir at spawn: ' + kind + ', loginShell=' + login, () => {
+      const { requests } = startShell({ stdout: '', stderr: '' }, workdir, login)
+      assert.equal(requests.length, 1)
+      const { cwd, argv } = requests[0]!
+      assert.equal(cwd, host, 'Windows process cwd')
+      assert.deepEqual(argv.slice(0, 5), ['wsl.exe', '-d', distro, '-u', 'worker'], 'launch target')
+      assert.deepEqual(argv.slice(5, -1), ['--cd', linux, '-e', 'bash', login ? '-lc' : '-c'], 'Linux cwd and shell')
+      assert.equal(argv.at(-1), (login ? 'cd ' + quoted + ' && ' : '') + 'printf "$PWD"', 'command after profile startup')
+    })
+  }
 }
 
 test('a background process carries the observed readers the host contract requires', () => {
@@ -72,14 +67,14 @@ test('a background process carries the observed readers the host contract requir
   // The assertion is on the **shape**, so it fails if the field is missing, null, or not a pair of
   // functions; and it is written against the host's type rather than a hand-copied field name, so a
   // rename upstream breaks this loudly instead of quietly.
-  const proc = startedProcess({ stdout: '', stderr: '' })
+  const { proc } = startShell({ stdout: '', stderr: '' })
   assert.notEqual(proc.observed, undefined, 'the executor returned a process with no observed readers')
   assert.equal(typeof proc.observed?.stdout?.readFrom, 'function', 'observed.stdout must be an offset reader')
   assert.equal(typeof proc.observed?.stderr?.readFrom, 'function', 'observed.stderr must be an offset reader')
 })
 
 test('the observed readers return the real captured bytes, per stream', () => {
-  const proc = startedProcess({ stdout: 'OUT-1\n', stderr: 'ERR-1\n' })
+  const { proc } = startShell({ stdout: 'OUT-1\n', stderr: 'ERR-1\n' })
   assert.equal(proc.observed?.stdout?.readFrom(0)?.text, 'OUT-1\n')
   assert.equal(proc.observed?.stderr?.readFrom(0)?.text, 'ERR-1\n')
 })
@@ -88,7 +83,7 @@ test('observed readers do not steal bytes from readOutput, and neither steals fr
   // The property that makes `observed` usable **alongside** `readOutput` rather than instead of it:
   // three cursors over two streams. A shared offset would hand the second reader an empty string and
   // the host would record a job that ran and produced nothing — the exact shape of #56.
-  const proc = startedProcess({ stdout: 'S\n', stderr: 'E\n' })
+  const { proc } = startShell({ stdout: 'S\n', stderr: 'E\n' })
 
   assert.equal(proc.observed?.stdout?.readFrom(0)?.text, 'S\n', 'stdout observer reads its own stream')
   // `readOutput` drains both and prefixes stderr; it must still see everything.

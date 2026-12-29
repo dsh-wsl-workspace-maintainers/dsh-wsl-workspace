@@ -44,7 +44,7 @@ function options(argv) {
     list: argv.includes('--list'),
     dry: argv.includes('--dry'),
     allReds: argv.includes('--all-reds'),
-    onlyGates: onlyGates === undefined ? undefined : onlyGates.split(',').map(id => id.trim()).filter(Boolean),
+    onlyGates: onlyGates === undefined ? undefined : [...new Set(onlyGates.split(',').map(id => id.trim()).filter(Boolean))],
   }
 }
 
@@ -62,8 +62,8 @@ function checkPlants(units) {
       const hits = spec.patch !== undefined
         ? (spec.patch(source) === source ? 0 : 1)
         : source.split(spec.find).length - 1
-      const label = !topics[unit.id] ? 'NO EVIDENCE' : hits === 1 ? 'ok  ' : hits === 0 ? 'STALE' : 'AMBIG'
-      if (hits !== 1 || !topics[unit.id]) bad += 1
+      const label = !unit.evidence ? 'NO EVIDENCE' : hits === 1 ? 'ok  ' : hits === 0 ? 'STALE' : 'AMBIG'
+      if (hits !== 1 || !unit.evidence) bad += 1
       console.log(`${label} ${unit.id.padEnd(28)} ${spec.file} (${hits})`)
     }
   }
@@ -90,61 +90,14 @@ function catchSource(issue, names) {
   return names.some(name => name.includes('[invariant]')) ? 'invariant' : 'generic'
 }
 
-// Behavior expected to fail, independent of ticket numbers, source spelling and runner order.
-// A new failure outside this surface requires review, never an automatic catch.
-const topics = {
-  'presets-namespace': /preset|dialog|roster/i,
-  'persona-target-fields': /persona|suffix|prefix/i,
-  'execfile-result-shape': /distro|listing|promisify/i,
-  'js-yaml-unpinned': /dependencies|js-yaml/i,
-  'jobs-pull-sources': /job_output|pull-source/i,
-  'undeclared-bare-import': /specifier|manifest/i,
-  'jobs-producer-without-tools': /producer|job tools/i,
-  'frontmatter-block-scalar': /frontmatter|block scalar/i,
-  'persona-placeholder': /prompt variable|reference occurrence/i,
-  'skill-scan-root': /project root|ancestor|enclosing project/i,
-  'skill-cache-serve': /cache|invalidat/i,
-  'reference-translation': /reference|translation|drvfs/i,
-  'roster-failure-anonymous': /broken variant|roster|own reason/i,
-  'image-row-unmounted': /image read|read.image/i,
-  'run-code-guard-shape': /run_code|9P|Wsl9pRoot/i,
-  'drive-cwd-refused': /workdir|drive|cwd|mnt form/i,
-  'empty-error-strip': /error row|blank message|empty error/i,
-  'wsl-exe-path-fallback': /PATH executable|absolute.*executable|UTF-?16|odd-length|NUL/i,
-  'fallback-interpreter-demotes': /interpreter|persistent shell/i,
-  'shell-seam-and-tier': /execute|PTY group|persistent tool|bash-wsl|session tool/i,
-  'stale-bundle-ships': /lib\//,
-  'rail-letter-blank': /rail|sidebar/i,
-  'duplicate-tool-name': /tool.name|persistent WSL shell|description override|registers|collision/i,
-  'drive-workspace-no-exit': /registered key|drive key|workspace removal/i,
-  'nested-delegation-group': /delegation|nested group/i,
-  'source-session-world': /workspace|cwd|reference|distribution/i,
-  'watch-poll-disabled': /watch|file change feed/i,
-  'webserver-absence-crash': /webServer/i,
-  'subagent-gate-release-boundary': /subagentgate|subagent gate/i,
-  'share-linux-name-readdressed': /spellable|unspellable|joinUnc/i,
-  'attachment-host-path-identity': /attachment|processPathFromHostPath/i,
-  'skills-linked-project-skipped': /linked-in|symlink/i,
-  'skills-budget-silent-truncation': /budget|truncat/i,
-  'stdin-staging-cancellation-leak': /stdin|staged path/i,
-}
-
-// Prioritize the closest execution boundary. All other gates remain eligible on a miss.
-function orderedGates(unit, file) {
-  const ids = gatesFor(unit)
-  const preferred = file === 'package.json' || unit.id === 'undeclared-bare-import' ? 'install'
-    : file.endsWith('.tsx') ? 'client'
-    : unit.id === 'drive-cwd-refused' && /wsl-(skills|search)\.ts$/.test(file) ? 'world'
-    : /\/(wsl-skills|relay-node)\.ts$/.test(file) ? 'win32'
-    : /^(src\/(index|fs|shell)|src\/host\/(wsl-jobs|wsl-bash-session))\.ts$/.test(file) ? 'node'
-    : undefined
-  return ids.includes(preferred) ? [preferred, ...ids.filter(id => id !== preferred)] : ids
-}
-
+// An override can select a plane outside the catalog. Never rebuild over an injected
+// lib/ defect. Conversely, a rebuild of src/ would itself trip libsync, so run it first.
 function measure(unit, spec) {
-  const gates = [], names = []
-  let built = false
-  for (const id of runnableIds(opts.onlyGates ?? orderedGates(unit, spec.file))) {
+  const gates = [], names = [], invalid = []
+  let built = spec.file.startsWith('lib/')
+  const ids = runnableIds(opts.onlyGates ?? gatesFor(unit, spec))
+  if (!built && ids.includes('libsync')) ids.sort((a, b) => Number(b === 'libsync') - Number(a === 'libsync'))
+  for (const id of ids) {
     if (!built && LIB_READING.has(id)) {
       const build = buildLib()
       if (!build.ok) return { verdict: 'INVALID', detail: 'lib build failed: ' + build.detail.slice(-400) }
@@ -152,19 +105,25 @@ function measure(unit, spec) {
     }
     const result = checkGate(id)
     if (result.ok) continue
-    const evidence = failureEvidence(id, result, topics[unit.id])
-    if (!evidence.length) {
-      const why = result.timedOut ? 'timeout' : 'no matching failure evidence, exit ' + result.status
-      return { verdict: 'INVALID', detail: id + ': ' + why + ' (' + spec.variantId + ')' }
+    const evidence = failureEvidence(id, result, unit, spec.file)
+    if (evidence.length) {
+      gates.push(id)
+      names.push(...evidence)
+      planeCatches[id] = (planeCatches[id] ?? 0) + 1
+    } else {
+      const reason = result.timedOut ? 'timeout' : 'unattributed exit ' + result.status
+      const marker = result.output.match(/^(?:✖ |not ok |[ \t]*\w*Error[: ]).+/m)?.[0]
+      invalid.push(id + ': ' + reason + (marker ? ' — ' + marker.trim().slice(0, 140) : ''))
     }
-    gates.push(id)
-    names.push(...evidence)
     if (!opts.allReds) break
   }
+  if (invalid.length) return { verdict: 'INVALID', detail: invalid.join(', '), gates, caughtAs: names[0] }
   if (!gates.length) return { verdict: 'MISS', detail: spec.note + ' — no gate reddened' }
+  const source = catchSource(unit.issue, names)
+  const primary = names.find(name => catchSource(unit.issue, [name]) === source)
   return {
     verdict: 'caught', gates, detail: gates.join('+') + ': ' + spec.note,
-    source: catchSource(unit.issue, names), caughtAs: names.slice(0, 2).join(' / ').slice(0, 200),
+    source, caughtAs: [primary, ...names.filter(name => name !== primary)].slice(0, 2).join(' / ').slice(0, 240),
   }
 }
 
@@ -197,7 +156,7 @@ assertCleanTree('replay')
 
 // Precondition 2: every gate this run will consult must be green on the clean tree. A gate red for an
 // environment reason (no jsdom, no pinned closure) answers "caught" for every plant.
-const idsInScope = opts.onlyGates ?? [...new Set(units.flatMap(gatesFor))]
+const idsInScope = opts.onlyGates ?? [...new Set(units.flatMap(unit => gatesFor(unit)))]
 const runnable = new Set(runnableIds(idsInScope))
 const excluded = idsInScope.filter(id => !runnable.has(id))
 const skippedByFlag = (process.env.DSH_REPLAY_SKIP_GATES ?? '').split(',').map(id => id.trim()).filter(Boolean)
@@ -246,7 +205,6 @@ for (const unit of units) {
   const verdict = invalid.length > 0 ? 'INVALID' : missed.length > 0 ? 'MISS' : 'caught'
   const notIssueNamed = caught.filter(row => row.source !== 'issue-named' && row.source !== 'build').length
   const invariantCaught = caught.filter(row => row.source === 'invariant').length
-  for (const row of caught) (row.gates ?? []).forEach(g => { planeCatches[g] = (planeCatches[g] ?? 0) + 1 })
   rows.push({
     issue: unit.issue,
     ...(unit.code === undefined ? {} : { code: unit.code }),
@@ -259,8 +217,11 @@ for (const unit of units) {
     plants: results,
   })
   const label = verdict === 'caught' ? (rows.at(-1).strict ? 'OK  ' : 'ok  ') : verdict === 'INVALID' ? 'BAD ' : 'MISS'
-  console.log(`${label} ${unit.id.padEnd(28)} ${unitLabel(unit).padEnd(6)} ${verdict.padEnd(7)} ${caught.map(row => `${row.detail}${row.source === undefined ? '' : ` [${row.source}]`}`).join(' ; ') || missed.map(row => row.detail).join(' ; ') || invalid.map(row => row.detail).join(' ; ')}`)
-  for (const row of results) if (row.caughtAs !== undefined) console.log(`       ↳ ${row.caughtAs}`)
+  console.log(`${label} ${unit.id.padEnd(28)} ${unitLabel(unit).padEnd(6)} ${verdict}`)
+  for (const row of results) {
+    console.log(`       ${row.variantId} ${row.verdict}: ${row.detail}${row.source ? ' [' + row.source + ']' : ''}`)
+    if (row.caughtAs) console.log(`       ↳ ${row.caughtAs}`)
+  }
 }
 
 const stats = catalogStats(CATALOG)
@@ -327,12 +288,8 @@ if (opts.json) {
 }
 
 if (Object.keys(planeCatches).length > 1 || opts.onlyGates !== undefined) {
-  console.log(`per-plane red plants (${opts.allReds ? 'every consulted gate ran' : 'first-red ordering'}): ${JSON.stringify(planeCatches)}`)
-  if (opts.onlyGates !== undefined) {
-    console.log(`exclusive to the consulted set (${opts.onlyGates.join(',')}): plants that reddened here and are not counted as caught by the everyday gates — the answer to "does anything depend on this plane" is that number, not the rate.`)
-  }
+  console.log(`per-plane red plants (${opts.allReds ? 'all gates requested' : 'first-red ordering'}): ${JSON.stringify(planeCatches)}`)
 }
 
-// The benchmark reports; it does not gate. A plant that cannot be applied, however, means the table
-// and the tree have drifted apart, and that is worth failing a run over.
+// Full runs and strict selections fail on misses. Inconclusive measurements always fail.
 process.exit(invalidRun ? 2 : missed && (opts.strict || complete) ? 1 : 0)

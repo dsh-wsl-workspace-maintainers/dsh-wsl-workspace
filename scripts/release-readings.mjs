@@ -73,10 +73,14 @@ function contractReading() {
 
 /** Run the ruler and read back the JSON it writes (only a full-table run may record release readings). */
 function replayReading() {
+  if (process.platform !== 'win32' || process.env.DSH_REPLAY_SKIP_GATES?.trim()) {
+    throw new Error('release-readings: recording requires Windows and all replay gates')
+  }
   const run = spawnSync(process.execPath, ['tests/replay/run.mjs', '--strict', '--json'], { cwd: repoRoot, encoding: 'utf8' })
   const output = `${run.stdout ?? ''}${run.stderr ?? ''}`
   if (run.status !== 0) {
-    throw new Error(`release-readings: the replay did not complete (exit ${run.status}):\n${output.split('\n').slice(-8).join('\n')}`)
+    const failures = output.split('\n').filter(line => / INVALID: | ERROR: | MISS: /.test(line))
+    throw new Error(`release-readings: the replay did not complete (exit ${run.status}):\n${failures.join('\n')}\n${output.split('\n').slice(-8).join('\n')}`)
   }
   const reading = JSON.parse(readFileSync(replayJson, 'utf8'))
   if (reading.fullRun !== true || reading.skippedGates?.length || reading.platform !== 'win32' || reading.variantsCaught !== reading.variantsTotal) {

@@ -1,9 +1,4 @@
-// The plant / run / revert engine shared by `scripts/mutation-sweep.mjs` and `tests/replay/run.mjs`.
-//
-// Both devices answer the same question — "if this defect were live again, would a gate notice?" —
-// by editing the working tree, running the gates in cost order, and reverting. Two copies of that
-// machinery would mean two definitions of "caught", and the one that is not being looked at is the
-// one that lies. So the safety rules live here once:
+// The plant / run / revert engine for tests/replay/run.mjs.
 //
 //   · the tree must be clean before anything is planted (revert is `git checkout --`),
 //   · every gate must be green on the clean tree before a single defect is planted — a gate that is
@@ -308,21 +303,34 @@ export function buildLib() {
   return { ok: true, detail: '' }
 }
 
-// Only actual failure reports are eligible. Never search the whole log for a topic:
-// passing tests and npm's command echo also mention the interface under test.
-export function failureEvidence(id, { status, output, timedOut, error }, topic) {
-  if (status !== 1 || timedOut || error || !topic) return []
-  if (/\b(?:ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|ERR_MODULE_LINK_FAILURE|SyntaxError|ERR_UNKNOWN_FILE_EXTENSION|ERR_PACKAGE_PATH_NOT_EXPORTED|ENOMEM|ENOSPC|ETIMEDOUT)\b/.test(output)) return []
+// Bind a failed check to its own assertion. A title, a passing neighbor or an
+// exception from a different test is insufficient, even on the same subject.
+export function failureEvidence(id, { status, output, timedOut, error }, unit, file) {
+  if (status !== 1 || timedOut || error || !unit.evidence) return []
+  if (/\b(?:ERR_MODULE_\w+|MODULE_NOT_FOUND|SyntaxError|ERR_UNKNOWN_FILE_EXTENSION|ERR_PACKAGE_PATH_NOT_EXPORTED|ENOMEM|ENOSPC|ETIMEDOUT|HARNESS-EXIT)\b/.test(output)) return []
+  if (id === 'libsync') {
+    return file.startsWith('lib/') && /^verify-lib-sync: RED/m.test(output) && output.includes(' M ' + file)
+      ? [file + ' differs from HEAD'] : []
+  }
   if (id === 'contract') {
-    if (!topic.test('tool-name collision') || !/^host-contract: \d+ unregistered tool-name collision/m.test(output)) return []
+    if (unit.id !== 'duplicate-tool-name' || !/^host-contract: [1-9]\d* unregistered tool-name collision/m.test(output)) return []
     return output.split(/\r?\n/).filter(line => / registers ".+" from rows |^\s+#\d+ duplicate registration/.test(line))
   }
-  if (id === 'libsync') return topic.test('lib/') && /^verify-lib-sync: RED/m.test(output) ? ['committed lib/ differs from HEAD'] : []
-  const names = []
-  for (const line of output.split(/\r?\n/)) {
-    const name = line.match(/^\s*(?:✖|not ok \d+ -)\s+(.+?)(?:\s+\(\d+[^)]*ms\))?\s*$/)?.[1]
-      ?? line.match(/^\s*(?:AssertionError(?: \[ERR_ASSERTION\])?|Error: preset materialization): (.+)/)?.[1]
-    if (name && name !== 'failing tests:' && !/\.(?:mjs|[jt]s)(?::\d+)*$/.test(name) && topic.test(name) && !names.includes(name)) names.push(name)
+  const names = new Set()
+  for (const block of output.split(/(?=^[ \t]*(?:✖ |✔ |(?:not )?ok \d+ - |# Subtest: |test at |ℹ ))/m)) {
+    const name = block.match(/^[ \t]*(?:✖ |not ok \d+ - )(.+?)(?: \([\d.]+ms\))?\r?$/m)?.[1]
+    if (!name || !unit.evidence.test(name) || /\.[cm]?[jt]s(?::\d+)*$/.test(name)) continue
+    if (/^\s*(?:AssertionError \[ERR_ASSERTION\]:|code: 'ERR_ASSERTION')/m.test(block)
+      || (unit.failure?.test(block) && block.includes('/' + file + ':'))) names.add(name)
   }
-  return names
+  // Standalone checks run after node --test and have no test title.
+  for (const [, message] of output.matchAll(/^(?:AssertionError \[ERR_ASSERTION\]|Error: preset materialization): (.+)/gm)) {
+    if (unit.evidence.test(message)) names.add(message)
+  }
+  if (id === 'seams') {
+    for (const [, label] of output.matchAll(/^ +not ok: (.+)/gm)) {
+      if (!/produced no report|handler threw/.test(label) && unit.evidence.test(label)) names.add(label)
+    }
+  }
+  return [...names]
 }
