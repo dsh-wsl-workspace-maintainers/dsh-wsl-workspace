@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import yaml from 'js-yaml'
+import { Context } from '@deepseek-ai/cordis'
 import { runProfile } from '@deepseek-ai/dsh/profile-boot'
 import { createLaunchEnvironmentSnapshot } from '@deepseek-ai/dsh-launch-environment'
 import { hostModule, repoRoot, releaseUnderTest } from './host-closure.mjs'
@@ -150,6 +151,48 @@ async function run() {
     assert.notEqual(nativePanel.ctx.get('fs'), ctx.fs)
     assert.ok(ctx.clientModules.clientPath(nativePanel.options.name), 'native Forge client must remain discoverable')
     assert.equal(ctx.fs.constructor.name, 'LocalFileSystem')
+    if (phase === 'create') {
+      const row = rows.find(r => r.options.id === 'wsl-worktree-router')
+      const toggle = async disabled => {
+        await row.update({ disabled })
+        await ctx.loader.await()
+        await Promise.all([worktree.fiber.await(), nativePanel.fiber.await()])
+        assert.equal(worktree.fiber.state, 2)
+        assert.equal(nativePanel.fiber.state, 2)
+      }
+      await toggle(true)
+      assert.equal(ctx.get('wslWorktreeRouting'), undefined)
+      for (const service of ['fs', 'sandbox', 'subprocess']) {
+        assert.equal(worktree.ctx[Context.isolate][service], ctx[Context.isolate][service])
+        assert.equal(nativePanel.ctx[Context.isolate][service], ctx[Context.isolate][service])
+      }
+      await toggle(false)
+      assert.equal(ctx.get('wslWorktreeRouting')?.active(), true)
+      assert.notEqual(worktree.ctx[Context.isolate].subprocess, ctx[Context.isolate].subprocess)
+      assert.notEqual(nativePanel.ctx[Context.isolate].fs, ctx[Context.isolate].fs)
+      console.log('Native worktree and Forge wiring restored after router unload and reload')
+      if (distro) {
+        const outside = wsl('/usr/bin/mktemp', '-d', '/tmp/dsh-external-XXXXXXXXXX')
+        assert.match(outside, /^\/tmp\/dsh-external-[A-Za-z0-9]{10}$/)
+        const link = linux + '/linked-root'
+        try {
+          wsl('/bin/ln', '-s', '--', outside, link)
+          const grant = join(root, 'linked-root')
+          await assert.rejects(worktree.ctx.get('fs').resolve(grant, { signal }), /not canonical/)
+          const policy = { mode: 'workspace-write', workspaceRoot: root, additionalWritableRoots: [grant] }
+          const { argv } = await worktree.ctx.get('sandbox').confine(['git', 'status'], policy, signal)
+          const handle = worktree.ctx.get('subprocess').spawn({
+            argv, cwd: root, signal, stdio: { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' },
+          })
+          await assert.rejects(handle.done, error => error.code === 2)
+          assert.equal(wsl('/bin/ls', '-A', '--', outside), '')
+          console.log('Symlink to unrelated root rejected before launching restricted Git')
+        } finally {
+          wsl('/bin/rm', '-f', '--', link)
+          wsl('/bin/rmdir', '--', outside)
+        }
+      }
+    }
     const panel = ctx.forgePanel
     const call = (agent, name, params) => ctx.tools.get(name).execute(params, { agent, signal })
     if (phase === 'matrix') {

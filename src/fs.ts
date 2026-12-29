@@ -49,7 +49,8 @@ import {
   parseWslUnc,
   windowsToMntPath,
 } from './shared/paths.ts'
-import { pollWatch, directorySignature, fileSignature } from './shared/poll-watch.ts'
+import { watchTarget } from './host/wsl-preview.ts'
+import { directorySignature, fileSignature } from './shared/poll-watch.ts'
 import { previewSignature } from './shared/wsl-observe.ts'
 import { defaultDistroSync } from './shared/wsl.ts'
 import { inReferenceExecution, observeReferenceDistro, ownsReferenceWorld } from './shared/reference-world.ts'
@@ -67,10 +68,8 @@ export interface Config {
    * cannot start a filesystem watcher, so observation polls; `0` refuses a
    * watch instead, leaving automatic refresh to the caller's manual reload.
    *
-   * The default is 5 s: every tick is one `lstat`/`readdir` on the 9P share,
-   * and on machines with WSLg on, touching the share can wake an idle
-   * distribution (issue #130), so the feed should be cheap by default and
-   * tunable per deployment.
+   * The default is 5 seconds. WSL subscriptions read metadata only from an
+   * existing instance, including during initial attachment and resubscription.
    */
   watchPollMs?: number
 }
@@ -467,39 +466,20 @@ export class WslFileSystem extends LocalFileSystem {
     if (!Number.isFinite(intervalMs) || intervalMs <= 0) {
       throw new FsError('wsl-fs: change observation is disabled (watchPollMs is 0)', 'FS_IO_ERROR')
     }
-    // Read through a call: TypeScript narrows `signal.aborted` to `false` after the first check and
-    // would reject the post-await re-check as unreachable, which is the interleaving it exists for.
-    const aborted = () => signal?.aborted === true
-    if (aborted()) throw new FsError('watch aborted', 'FS_ABORTED')
     const path = String(target.targetKey)
     const unc = parseWslUnc(path)
-    const controller = new AbortController()
-    const lifetime = AbortSignal.any([signal, controller.signal])
-    // A UNC subscription is passive even on first attach or reconnect. No
-    // stat or other host filesystem call is allowed on that branch.
+    if (unc) return watchTarget(intervalMs, lifetime =>
+      this.observePreview(unc.distro, unc.linuxPath, lifetime), changed, signal)
     let raw: ReturnType<typeof fileSignature> | undefined
-    const signature = async () => {
+    return watchTarget(intervalMs, async lifetime => {
       if (lifetime.aborted) return undefined
-      if (unc) return this.observePreview(unc.distro, unc.linuxPath, lifetime)
       if (!raw) {
         const info = await this.stat(target, signal).catch(() => undefined)
         if (lifetime.aborted) return undefined
         raw = info?.type === 'directory' ? directorySignature(path) : fileSignature(path)
       }
       return raw()
-    }
-    const stop = await pollWatch({ intervalMs, signature, changed })
-    const close = async () => {
-      controller.abort()
-      signal.removeEventListener('abort', close)
-      await stop()
-    }
-    if (aborted()) {
-      await close()
-      throw new FsError('watch aborted', 'FS_ABORTED')
-    }
-    signal.addEventListener('abort', close, { once: true })
-    return close
+    }, changed, signal)
   }
 
   /**

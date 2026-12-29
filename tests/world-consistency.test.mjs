@@ -345,6 +345,14 @@ const WORLD_REGISTRY = [
   { file: 'src/host/wsl-terminal-tool.ts', probed: 'terminal' },
   { file: 'src/host/wsl-skills.ts', probed: 'skills' },
   { file: 'src/host/wsl-worktree-context.ts', probed: 'worktree' },
+  {
+    file: 'src/host/wsl-preview.ts',
+    why: 'Desktop supplies a resolved FsTarget rather than an agent cwd. tests/fs-execution-context.test.ts checks both native and UNC watches and cancellation.',
+  },
+  {
+    file: 'src/host/wsl-skill-watches.ts',
+    why: 'The preset supplies resolved project roots. tests/fs-execution-context.test.ts checks the Cordis registration, local roots and reload.',
+  },
   { file: 'src/client/references.ts', probed: 'client' },
   {
     file: 'src/fs.ts',

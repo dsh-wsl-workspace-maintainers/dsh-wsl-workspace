@@ -6,6 +6,8 @@ import { WslFileSystem } from '../src/fs.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { previewFiles } from '../src/host/wsl-preview.ts'
+import { routeSkillWatches } from '../src/host/wsl-skill-watches.ts'
 import { legacyListing, worktreeCommand } from '../src/host/wsl-worktree-context.ts'
 import { setWorkspaceUsername } from '../src/shared/wsl-credentials.ts'
 
@@ -410,4 +412,90 @@ test('[invariant] host attachment mapping round-trips back to the same file thro
     const normalize = (value: string) => value.replace(/\//g, '\\').toLowerCase()
     assert.equal(normalize(translate(linux).input), normalize(hostPath))
   }
+})
+
+test('#130 Desktop previews route only UNC watches and retain native filesystem method receivers', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  const calls: string[] = []
+  const native = {
+    watch(target: { targetKey: string }) {
+      assert.equal(this, native)
+      calls.push('native:' + target.targetKey)
+      return Promise.resolve(async () => {})
+    },
+    processPath(target: { targetKey: string }) {
+      assert.equal(this, native)
+      return target.targetKey
+    },
+  }
+  let version: string | undefined
+  const files = previewFiles(native as unknown as Context['fs'], async (distro, path) => {
+    calls.push(distro + ':' + path)
+    return version
+  })
+  const win = { targetKey: 'D:\\project\\native.txt' } as never
+  const unc = { targetKey: '\\\\wsl$\\Desk\\tmp\\test.txt' } as never
+  const scope = new AbortController()
+  await (await files.watch(win, assert.fail, scope.signal))()
+  assert.equal(files.processPath(unc), '\\\\wsl$\\Desk\\tmp\\test.txt')
+  let changes = 0
+  const close = await files.watch(unc, () => { changes++ }, scope.signal)
+  const tick = async () => {
+    t.mock.timers.tick(5000)
+    await new Promise<void>(done => setImmediate(done))
+  }
+  await tick()
+  assert.equal(changes, 0)
+  version = 'active'
+  await tick()
+  await tick()
+  assert.equal(changes, 1)
+  scope.abort()
+  await tick()
+  await close()
+  assert.deepEqual(calls, ['native:D:\\project\\native.txt', ...Array(4).fill('Desk:/tmp/test.txt')])
+})
+
+test('#130 only WSL project watchers are excluded, even for early preset lookup and router reload', async () => {
+  const ctx = new Context()
+  const watched: string[][] = []
+  const roots = ['D:\\project', '\\\\wsl$\\Desk\\tmp\\test', '\\\\wsl.localhost\\Desk\\repo']
+  const shared = { path: 'user' }
+  const registry = {
+    registerProvider(create: (control: object) => unknown) {
+      create({})
+      return () => {}
+    },
+  }
+  ctx.provide('skills', registry)
+  const preset = {
+    name: 'skill-filesystem',
+    inject: ['skills'],
+    apply(scope: Context) {
+      const provider = { watchManager: {
+        async observeRoots(entries: { path: string }[]) { watched.push(entries.map(entry => entry.path)) },
+      } }
+      const skills = scope.get('skills') as unknown as typeof registry
+      skills.registerProvider(() => provider)
+      return provider.watchManager.observeRoots([shared, ...roots.map(path => ({ projectRoot: path, path }))])
+    },
+  }
+  const initial = await ctx.plugin(preset)
+  const all = ['user', ...roots]
+  const local = all.slice(0, 2)
+  assert.deepEqual(watched, [all])
+  const first = await ctx.plugin(routeSkillWatches)
+  await initial.await()
+  const late = await ctx.plugin(preset)
+  assert.deepEqual(watched, [all, local, local])
+  await late.dispose()
+  await first.dispose()
+  await initial.await()
+  assert.deepEqual(watched.at(-1), all)
+  const second = await ctx.plugin(routeSkillWatches)
+  await initial.await()
+  assert.deepEqual(watched.at(-1), local)
+  assert.equal(ctx.get('skills'), registry)
+  await initial.dispose()
+  await second.dispose()
 })

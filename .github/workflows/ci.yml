@@ -228,6 +228,14 @@ jobs:
             wsl.exe -d $distro --cd /tmp --exec /bin/sh -ec 'command -v git || (apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git)'
             if ($LASTEXITCODE -ne 0) { throw 'Missing guest Git' }
           }
+          # Verify the actual guest has no Linux Node. Exercise native allocation,
+          # denied grants, reload and restoration before the concurrent matrix.
+          wsl.exe -d Ubuntu --cd /tmp --exec /bin/sh -ec 'PATH=/usr/bin:/bin; test ! -e /usr/bin/node && ! command -v node'
+          if ($LASTEXITCODE -ne 0) { throw 'Expected Ubuntu 22.04 without Linux Node' }
+          $env:DSH_TEST_WSL_DISTRO = 'Ubuntu'
+          npm run test:worktree
+          if ($LASTEXITCODE -ne 0) { throw 'Ubuntu 22.04 worktree lifecycle failed' }
+          Remove-Item Env:DSH_TEST_WSL_DISTRO
           $env:DSH_TEST_WORKTREE_MATRIX = '1'
           npm run test:worktree
       - uses: actions/upload-artifact@v4
