@@ -313,6 +313,25 @@ function healthy(overrides = {}) {
   }
 }
 
+/** Build the host-shaped preset menu shared by the mode-picker scenarios. */
+function modeMenu(rows) {
+  const menu = document.createElement('div')
+  menu.setAttribute('role', 'menu')
+  const row = (label, selected) => '<div class="host_itemWrap"><button type="button" role="menuitem" class="host_item">'
+    + `<span class="host_itemName">${label}</span>${selected ? '<span class="host_check"></span>' : ''}</button></div>`
+  menu.innerHTML = rows.map(([label, selected]) => row(label, selected)).join('')
+  const visible = () => [...menu.querySelectorAll('.host_itemWrap')]
+    .filter(wrap => wrap.style.display !== 'none')
+    .map(wrap => wrap.querySelector('.host_itemName').textContent)
+  return { menu, visible }
+}
+
+async function attachModeMenu(client, menu) {
+  await client.render()
+  await client.act(async () => { document.body.appendChild(menu) })
+  await client.act(flush)
+}
+
 /** Open the dialog and let the open pass settle. */
 async function open(client) {
   await client.render()
@@ -789,19 +808,11 @@ test('the workspace picker menu carries the WSL row under the shipped one', { ti
 
 test('the mode picker lists one family, whichever workspace the session belongs to', { timeout: 10_000 }, async () => {
   const client = mount(healthy())
-  const menu = document.createElement('div')
-  menu.setAttribute('role', 'menu')
-  const row = (label, selected) => '<div class="host_itemWrap"><button type="button" role="menuitem" class="host_item">'
-    + `<span class="host_itemName">${label}</span>${selected ? '<span class="host_check"></span>' : ''}</button></div>`
-  menu.innerHTML = row('标准模式', true) + row('WSL · 标准模式', false) + row('PTC 模式', false) + row('WSL · PTC 模式', false)
-  document.body.appendChild(menu)
-  const visible = () => [...menu.querySelectorAll('.host_itemWrap')]
-    .filter(wrap => wrap.style.display !== 'none')
-    .map(wrap => wrap.querySelector('.host_itemName').textContent)
+  const { menu, visible } = modeMenu([
+    ['标准模式', true], ['WSL · 标准模式', false], ['PTC 模式', false], ['WSL · PTC 模式', false],
+  ])
   try {
-    await client.render()
-    await client.act(async () => { document.body.appendChild(menu) })
-    await client.act(flush)
+    await attachModeMenu(client, menu)
     assert.deepEqual(visible(), ['标准模式', 'PTC 模式'], 'a shipped-mode session lists the shipped modes')
     assert.equal(menu.querySelector('.host_item[disabled]')?.closest('.host_itemWrap').style.display, 'none',
       'a hidden row also leaves the keyboard order')
@@ -828,19 +839,11 @@ test('a WSL session whose family has no other variant in the menu is not left wi
   // would trim to a menu containing only the mode already selected — a picker the
   // user cannot choose from at all.
   const client = mount(healthy({ presets: 'none' }))
-  const menu = document.createElement('div')
-  menu.setAttribute('role', 'menu')
-  const row = (label, selected) => '<div class="host_itemWrap"><button type="button" role="menuitem" class="host_item">'
-    + `<span class="host_itemName">${label}</span>${selected ? '<span class="host_check"></span>' : ''}</button></div>`
-  menu.innerHTML = row('WSL · 标准模式', true) + row('标准模式', false) + row('PTC 模式', false)
-  document.body.appendChild(menu)
-  const visible = () => [...menu.querySelectorAll('.host_itemWrap')]
-    .filter(wrap => wrap.style.display !== 'none')
-    .map(wrap => wrap.querySelector('.host_itemName').textContent)
+  const { menu, visible } = modeMenu([
+    ['WSL · 标准模式', true], ['标准模式', false], ['PTC 模式', false],
+  ])
   try {
-    await client.render()
-    await client.act(async () => { document.body.appendChild(menu) })
-    await client.act(flush)
+    await attachModeMenu(client, menu)
     assert.deepEqual(visible().slice().sort(), ['PTC 模式', 'WSL · 标准模式', '标准模式'],
       'a menu with no second WSL row stays untrimmed rather than collapsing to the selected row')
     assert.equal([...menu.querySelectorAll('button')].every(button => !button.disabled), true,
@@ -859,20 +862,11 @@ test('a healthy WSL roster still trims the menu to its own family', { timeout: 1
   // family present the menu still lists only WSL modes — which is the documented
   // design. The way back to a plain workspace is `removeWorkspace`, not a row here.
   const client = mount(healthy())
-  const menu = document.createElement('div')
-  menu.setAttribute('role', 'menu')
-  const row = (label, selected) => '<div class="host_itemWrap"><button type="button" role="menuitem" class="host_item">'
-    + `<span class="host_itemName">${label}</span>${selected ? '<span class="host_check"></span>' : ''}</button></div>`
-  menu.innerHTML = row('标准模式', false)
-    + row('WSL · 标准模式', true) + row('WSL · PTC 模式', false) + row('WSL · 精简模式', false)
-  document.body.appendChild(menu)
-  const visible = () => [...menu.querySelectorAll('.host_itemWrap')]
-    .filter(wrap => wrap.style.display !== 'none')
-    .map(wrap => wrap.querySelector('.host_itemName').textContent)
+  const { menu, visible } = modeMenu([
+    ['标准模式', false], ['WSL · 标准模式', true], ['WSL · PTC 模式', false], ['WSL · 精简模式', false],
+  ])
   try {
-    await client.render()
-    await client.act(async () => { document.body.appendChild(menu) })
-    await client.act(flush)
+    await attachModeMenu(client, menu)
     assert.deepEqual(visible(), ['WSL · 标准模式', 'WSL · PTC 模式', 'WSL · 精简模式'],
       'a WSL session with a variant family lists that family (the documented design)')
   } finally {
@@ -1036,19 +1030,11 @@ test('the mode picker is the blank session’s exit: it lists every mode it can 
     byId: { s1: { blank: true, cwd: WSL_UNC, retainedBy: { mainView: 1 }, projectionValues: { agentPreset: 'wsl-standard' } } },
   }
   const client = mount(healthy({ listState }))
-  const menu = document.createElement('div')
-  menu.setAttribute('role', 'menu')
-  const row = (label, selected) => '<div class="host_itemWrap"><button type="button" role="menuitem" class="host_item">'
-    + `<span class="host_itemName">${label}</span>${selected ? '<span class="host_check"></span>' : ''}</button></div>`
-  menu.innerHTML = row('标准模式', false)
-    + row('WSL · 标准模式', true) + row('WSL · PTC 模式', false) + row('WSL · 精简模式', false)
-  document.body.appendChild(menu)
-  const visible = () => [...menu.querySelectorAll('.host_itemWrap')]
-    .filter(wrap => wrap.style.display !== 'none')
-    .map(wrap => wrap.querySelector('.host_itemName').textContent)
+  const { menu, visible } = modeMenu([
+    ['标准模式', false], ['WSL · 标准模式', true], ['WSL · PTC 模式', false], ['WSL · 精简模式', false],
+  ])
   try {
-    await client.render()
-    await client.act(async () => { document.body.appendChild(menu) })
+    await attachModeMenu(client, menu)
     await client.act(() => new Promise(resolve => setTimeout(resolve, 100)))
     assert.deepEqual(visible(), ['标准模式', 'WSL · 标准模式', 'WSL · PTC 模式', 'WSL · 精简模式'],
       'a blank session is offered the plain modes too')

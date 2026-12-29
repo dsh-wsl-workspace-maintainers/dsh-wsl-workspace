@@ -63,18 +63,27 @@ allowBuilds:
 
     $storeDir = Join-Path $cacheBase 'pnpm-store'
     $log = Join-Path $cacheBase "install-$pin.log"
-    $out = Invoke-AcceptancePnpm @('--dir', $runtimeRoot, '--store-dir', $storeDir, '--force', 'add', "@deepseek-ai/dsh@$pin") $runtimeRoot
+    # This is a fresh runtime directory. Reuse the store and resolve for the runner's platform.
+    # Reserve a forced reinstall for the native build recovery path below.
+    $out = Invoke-AcceptancePnpm @('--dir', $runtimeRoot, '--store-dir', $storeDir, '--prefer-offline', 'add', "@deepseek-ai/dsh@$pin") $runtimeRoot
     $out | Set-Content $log -Encoding utf8
+    $installExit = $LASTEXITCODE
     $text = ($out | Out-String)
-    $ignoredBuilds = ($LASTEXITCODE -ne 0 -and $text -match 'ERR_PNPM_IGNORED_BUILDS')
+    $ignoredBuilds = ($installExit -ne 0 -and $text -match 'ERR_PNPM_IGNORED_BUILDS')
     $ptyNative = Get-ChildItem (Join-Path $runtimeRoot 'node_modules\.pnpm') -Recurse -Filter 'pty.node' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($installExit -ne 0 -and -not $ignoredBuilds) {
+      throw "npm host install failed (exit $installExit), see $log"
+    }
     if ($ignoredBuilds -or -not $ptyNative) {
       $approve = Invoke-AcceptancePnpm @('--dir', $runtimeRoot, '--store-dir', $storeDir, 'approve-builds', '--all') $runtimeRoot
       $approve | Add-Content $log -Encoding utf8
       $out = Invoke-AcceptancePnpm @('--dir', $runtimeRoot, '--store-dir', $storeDir, '--force', 'add', "@deepseek-ai/dsh@$pin") $runtimeRoot
       $out | Add-Content $log -Encoding utf8
+      if ($LASTEXITCODE -ne 0) { throw "npm host reinstall failed (exit $LASTEXITCODE), see $log" }
+      $ptyNative = Get-ChildItem (Join-Path $runtimeRoot 'node_modules\.pnpm') -Recurse -Filter 'pty.node' -ErrorAction SilentlyContinue | Select-Object -First 1
     }
-    if (-not (Test-Path $cli)) {
+    if (-not $ptyNative -or -not (Test-Path $cli) -or -not (Test-Path $manifest) -or
+        (Get-Content $manifest -Raw | ConvertFrom-Json).version -ne $pin) {
       throw "npm host closure did not materialise $cli; log tail: $((Get-Content $log -Tail 20) -join ' | ')"
     }
     Set-Content -Path $readyFile -Value $pin -Encoding ascii

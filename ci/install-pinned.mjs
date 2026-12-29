@@ -12,43 +12,21 @@
 // @deepseek-ai tree — maintainer junction machine, or a prior full install —
 // the link step is skipped and only the presence of each pinned package is
 // verified. Same command locally and in CI: `node ci/install-pinned.mjs`.
-import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
-import path, { delimiter as PATH_DELIMITER, dirname, join } from 'node:path'
+import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { runNpm as spawnNpm } from '../scripts/run-npm.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const root = path.join(here, '..')
 const depsDir = path.join(here, 'deps')
 const { deps } = JSON.parse(readFileSync(path.join(here, 'pinned-deps.json'), 'utf8'))
 
-// Same npm-spawning pattern as scripts/verify-install.mjs: on win32 a bare
-// spawn of npm.cmd throws EINVAL on Node >= 24, and npm_execpath is not set
-// outside npm lifecycle.
+// Keep the Windows-safe launcher in one place. The install step and the packed-artifact
+// verifier must agree on how npm is started, especially on Node 24 where spawning npm.cmd
+// directly throws EINVAL.
 function runNpm(args, cwd) {
-  const execpath = process.env.npm_execpath
-  const options = { cwd, stdio: 'inherit' }
-  if (execpath !== undefined && execpath.endsWith('.js')) {
-    return spawnSync(process.execPath, [execpath, ...args], options).status ?? 1
-  }
-  // npm on PATH is a program, not a command line. Spawning it needs no shell anywhere but Windows,
-  // and the shell is what this whole shape existed to avoid.
-  if (process.platform !== 'win32') return spawnSync('npm', args, options).status ?? 1
-  return spawnSync(process.execPath, [npmCliPath(), ...args], options).status ?? 1
-}
-
-/** The one lookup left, and it is Windows-only: see `runNpm` above. */
-function npmCliPath() {
-  const besideNode = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')
-  if (existsSync(besideNode)) return besideNode
-  for (const dir of (process.env.PATH ?? '').split(PATH_DELIMITER)) {
-    if (dir === '') continue
-    const besideLauncher = join(dir, 'node_modules', 'npm', 'bin', 'npm-cli.js')
-    if (existsSync(besideLauncher)) return besideLauncher
-  }
-  throw new Error('npm\'s entry script was not found. Run this through npm (npm_execpath), or install '
-    + `npm so its launcher sits beside node_modules (looked beside ${besideNode} and on PATH). `
-    + 'A shell is not used to work around this.')
+  return spawnNpm(args, cwd, 'inherit').status ?? 1
 }
 
 // Verification only: `--verify-only` compares the pins against whatever tree is already

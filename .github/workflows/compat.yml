@@ -73,7 +73,6 @@ jobs:
         shell: bash
     env:
       COMPAT_PORT: 3091
-      TEMP: /tmp/compat-work
       # No COMPAT_BASE_WIN here any more: the upload path is read back from the run itself
       # (`compat-base:` printed by scripts/verify-dsh-compat.sh, captured by the step's
       # output). A second hand-written spelling of the same directory is exactly what let the
@@ -136,6 +135,9 @@ jobs:
           # against an empty base and errored (frame 36744046100, all three versions). The exit
           # code is captured instead, reported after the evidence path is recorded, and re-raised
           # last.
+          # Set TEMP only for this probe, after its directory exists. Both Git Bash and
+          # native Node processes can use the drive-qualified path.
+          export TEMP="$(cygpath -m /tmp/compat-work)"
           SCRIPT_RC=0
           bash scripts/verify-dsh-compat.sh "$DSH_VERSION" 2>&1 | tee /tmp/compat-run.log || SCRIPT_RC=$?
           BASE_LINE=$(grep -o '^compat-base: .*' /tmp/compat-run.log | tail -1 || true)
