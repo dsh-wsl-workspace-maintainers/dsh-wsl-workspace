@@ -385,7 +385,8 @@ const observed = {
     key: `${variant.preset}/${variant.mode}/${variant.id}`,
     rows: variant.rows.map(row => ({
       id: row.id,
-      name: row.name,
+      // Keep the recorded contract independent of the checkout location.
+      name: row.name.replace(repoRoot.replaceAll('\\', '/') + '/lib/', 'lib/'),
       claims: row.claims.names,
       // Named, so a config line that switched off nothing is visible in the record instead of reading
       // as "no collision anywhere".

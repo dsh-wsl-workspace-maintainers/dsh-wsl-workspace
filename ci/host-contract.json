@@ -1,8 +1,8 @@
 {
   "note": "derived by `node scripts/check-host-contract.mjs --update`; the contract this plugin stands on, as the pinned host carried it. Do not hand-edit.",
-  "host": "dsh@0.3.0-rc.4",
+  "host": "dsh@0.3.0-rc.5",
   "contract": {
-    "host": "dsh@0.3.0-rc.4",
+    "host": "dsh@0.3.0-rc.5",
     "services": [
       "agentPresets",
       "agents",
@@ -25,7 +25,8 @@
       "tools",
       "uiWorkspace",
       "webServer",
-      "workspaces"
+      "workspaces",
+      "worktrees"
     ],
     "toolNamesByOwnFile": {
       "lib/wsl-bash-tool.js": [
@@ -51,17 +52,17 @@
         "rows": [
           {
             "id": "shell-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/shell.js",
+            "name": "lib/shell.js",
             "claims": []
           },
           {
             "id": "fs-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/fs.js",
+            "name": "lib/fs.js",
             "claims": []
           },
           {
             "id": "sandbox-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-sandbox.js",
+            "name": "lib/wsl-sandbox.js",
             "claims": []
           },
           {
@@ -79,14 +80,14 @@
           },
           {
             "id": "read-image-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-image-tool.js",
+            "name": "lib/wsl-image-tool.js",
             "claims": [
               "read_image"
             ]
           },
           {
             "id": "bash-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-bash-tool.js",
+            "name": "lib/wsl-bash-tool.js",
             "claims": [
               "bash"
             ]
@@ -108,7 +109,7 @@
           },
           {
             "id": "terminal-door-tool",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-terminal-tool.js",
+            "name": "lib/wsl-terminal-tool.js",
             "claims": [
               "wsl_terminal"
             ]
@@ -120,17 +121,17 @@
         "rows": [
           {
             "id": "shell-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/shell.js",
+            "name": "lib/shell.js",
             "claims": []
           },
           {
             "id": "fs-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/fs.js",
+            "name": "lib/fs.js",
             "claims": []
           },
           {
             "id": "sandbox-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-sandbox.js",
+            "name": "lib/wsl-sandbox.js",
             "claims": []
           },
           {
@@ -148,7 +149,7 @@
           },
           {
             "id": "read-image-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-image-tool.js",
+            "name": "lib/wsl-image-tool.js",
             "claims": [
               "read_image"
             ]
@@ -182,17 +183,17 @@
         "rows": [
           {
             "id": "shell-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/shell.js",
+            "name": "lib/shell.js",
             "claims": []
           },
           {
             "id": "fs-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/fs.js",
+            "name": "lib/fs.js",
             "claims": []
           },
           {
             "id": "sandbox-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-sandbox.js",
+            "name": "lib/wsl-sandbox.js",
             "claims": []
           },
           {
@@ -210,14 +211,14 @@
           },
           {
             "id": "read-image-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-image-tool.js",
+            "name": "lib/wsl-image-tool.js",
             "claims": [
               "read_image"
             ]
           },
           {
             "id": "search-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-search.js",
+            "name": "lib/wsl-search.js",
             "claims": [
               "glob",
               "grep"
@@ -225,14 +226,14 @@
           },
           {
             "id": "jobs-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-jobs.js",
+            "name": "lib/wsl-jobs.js",
             "claims": [
               "bash_background"
             ]
           },
           {
             "id": "bash-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-bash-tool.js",
+            "name": "lib/wsl-bash-tool.js",
             "claims": [
               "bash"
             ]
@@ -254,7 +255,7 @@
           },
           {
             "id": "terminal-door-tool",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-terminal-tool.js",
+            "name": "lib/wsl-terminal-tool.js",
             "claims": [
               "wsl_terminal"
             ]
@@ -266,17 +267,17 @@
         "rows": [
           {
             "id": "shell-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/shell.js",
+            "name": "lib/shell.js",
             "claims": []
           },
           {
             "id": "fs-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/fs.js",
+            "name": "lib/fs.js",
             "claims": []
           },
           {
             "id": "sandbox-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-sandbox.js",
+            "name": "lib/wsl-sandbox.js",
             "claims": []
           },
           {
@@ -294,14 +295,14 @@
           },
           {
             "id": "read-image-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-image-tool.js",
+            "name": "lib/wsl-image-tool.js",
             "claims": [
               "read_image"
             ]
           },
           {
             "id": "search-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-search.js",
+            "name": "lib/wsl-search.js",
             "claims": [
               "glob",
               "grep"
@@ -309,7 +310,7 @@
           },
           {
             "id": "jobs-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-jobs.js",
+            "name": "lib/wsl-jobs.js",
             "claims": [
               "bash_background"
             ]
@@ -343,17 +344,17 @@
         "rows": [
           {
             "id": "shell-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/shell.js",
+            "name": "lib/shell.js",
             "claims": []
           },
           {
             "id": "fs-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/fs.js",
+            "name": "lib/fs.js",
             "claims": []
           },
           {
             "id": "sandbox-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-sandbox.js",
+            "name": "lib/wsl-sandbox.js",
             "claims": []
           },
           {
@@ -371,14 +372,14 @@
           },
           {
             "id": "read-image-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-image-tool.js",
+            "name": "lib/wsl-image-tool.js",
             "claims": [
               "read_image"
             ]
           },
           {
             "id": "bash-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-bash-tool.js",
+            "name": "lib/wsl-bash-tool.js",
             "claims": [
               "bash"
             ]
@@ -400,7 +401,7 @@
           },
           {
             "id": "terminal-door-tool",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-terminal-tool.js",
+            "name": "lib/wsl-terminal-tool.js",
             "claims": [
               "wsl_terminal"
             ]
@@ -412,17 +413,17 @@
         "rows": [
           {
             "id": "shell-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/shell.js",
+            "name": "lib/shell.js",
             "claims": []
           },
           {
             "id": "fs-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/fs.js",
+            "name": "lib/fs.js",
             "claims": []
           },
           {
             "id": "sandbox-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-sandbox.js",
+            "name": "lib/wsl-sandbox.js",
             "claims": []
           },
           {
@@ -440,7 +441,7 @@
           },
           {
             "id": "read-image-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-image-tool.js",
+            "name": "lib/wsl-image-tool.js",
             "claims": [
               "read_image"
             ]
@@ -474,17 +475,17 @@
         "rows": [
           {
             "id": "shell-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/shell.js",
+            "name": "lib/shell.js",
             "claims": []
           },
           {
             "id": "fs-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/fs.js",
+            "name": "lib/fs.js",
             "claims": []
           },
           {
             "id": "sandbox-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-sandbox.js",
+            "name": "lib/wsl-sandbox.js",
             "claims": []
           },
           {
@@ -502,14 +503,14 @@
           },
           {
             "id": "read-image-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-image-tool.js",
+            "name": "lib/wsl-image-tool.js",
             "claims": [
               "read_image"
             ]
           },
           {
             "id": "search-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-search.js",
+            "name": "lib/wsl-search.js",
             "claims": [
               "glob",
               "grep"
@@ -517,14 +518,14 @@
           },
           {
             "id": "jobs-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-jobs.js",
+            "name": "lib/wsl-jobs.js",
             "claims": [
               "bash_background"
             ]
           },
           {
             "id": "bash-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-bash-tool.js",
+            "name": "lib/wsl-bash-tool.js",
             "claims": [
               "bash"
             ]
@@ -546,7 +547,7 @@
           },
           {
             "id": "terminal-door-tool",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-terminal-tool.js",
+            "name": "lib/wsl-terminal-tool.js",
             "claims": [
               "wsl_terminal"
             ]
@@ -558,17 +559,17 @@
         "rows": [
           {
             "id": "shell-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/shell.js",
+            "name": "lib/shell.js",
             "claims": []
           },
           {
             "id": "fs-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/fs.js",
+            "name": "lib/fs.js",
             "claims": []
           },
           {
             "id": "sandbox-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-sandbox.js",
+            "name": "lib/wsl-sandbox.js",
             "claims": []
           },
           {
@@ -586,14 +587,14 @@
           },
           {
             "id": "read-image-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-image-tool.js",
+            "name": "lib/wsl-image-tool.js",
             "claims": [
               "read_image"
             ]
           },
           {
             "id": "search-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-search.js",
+            "name": "lib/wsl-search.js",
             "claims": [
               "glob",
               "grep"
@@ -601,7 +602,7 @@
           },
           {
             "id": "jobs-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-jobs.js",
+            "name": "lib/wsl-jobs.js",
             "claims": [
               "bash_background"
             ]
@@ -635,17 +636,17 @@
         "rows": [
           {
             "id": "shell-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/shell.js",
+            "name": "lib/shell.js",
             "claims": []
           },
           {
             "id": "fs-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/fs.js",
+            "name": "lib/fs.js",
             "claims": []
           },
           {
             "id": "sandbox-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-sandbox.js",
+            "name": "lib/wsl-sandbox.js",
             "claims": []
           },
           {
@@ -663,14 +664,14 @@
           },
           {
             "id": "read-image-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-image-tool.js",
+            "name": "lib/wsl-image-tool.js",
             "claims": [
               "read_image"
             ]
           },
           {
             "id": "search-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-search.js",
+            "name": "lib/wsl-search.js",
             "claims": [
               "glob",
               "grep"
@@ -678,14 +679,14 @@
           },
           {
             "id": "jobs-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-jobs.js",
+            "name": "lib/wsl-jobs.js",
             "claims": [
               "bash_background"
             ]
           },
           {
             "id": "bash-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-bash-tool.js",
+            "name": "lib/wsl-bash-tool.js",
             "claims": [
               "bash"
             ]
@@ -707,7 +708,7 @@
           },
           {
             "id": "terminal-door-tool",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-terminal-tool.js",
+            "name": "lib/wsl-terminal-tool.js",
             "claims": [
               "wsl_terminal"
             ]
@@ -719,17 +720,17 @@
         "rows": [
           {
             "id": "shell-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/shell.js",
+            "name": "lib/shell.js",
             "claims": []
           },
           {
             "id": "fs-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/fs.js",
+            "name": "lib/fs.js",
             "claims": []
           },
           {
             "id": "sandbox-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-sandbox.js",
+            "name": "lib/wsl-sandbox.js",
             "claims": []
           },
           {
@@ -747,14 +748,14 @@
           },
           {
             "id": "read-image-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-image-tool.js",
+            "name": "lib/wsl-image-tool.js",
             "claims": [
               "read_image"
             ]
           },
           {
             "id": "search-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-search.js",
+            "name": "lib/wsl-search.js",
             "claims": [
               "glob",
               "grep"
@@ -762,7 +763,7 @@
           },
           {
             "id": "jobs-wsl",
-            "name": "D:/MyProject/dsh-wsl-workspace/lib/wsl-jobs.js",
+            "name": "lib/wsl-jobs.js",
             "claims": [
               "bash_background"
             ]

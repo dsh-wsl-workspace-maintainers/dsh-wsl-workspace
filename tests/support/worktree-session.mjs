@@ -1,7 +1,7 @@
 // One isolated, real profile per process. Reopen the same JSONL log after shutdown.
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -19,7 +19,9 @@ const distro = process.env.DSH_TEST_WSL_DISTRO
 if (process.platform !== 'win32') throw new Error('This integration check requires Windows')
 if (distro && !process.env.DSH_WSL_LANDLOCK) throw new Error('Set DSH_WSL_LANDLOCK for the restricted WSL test')
 const phase = process.argv[2]
-const scratch = phase ? process.env.DSH_HOME : mkdtempSync(join(tmpdir(), 'test-worktrees-'))
+// The Windows runner can spell TEMP with a short (8.3) alias. Git and the
+// native worktree service return canonical paths, including the long name.
+const scratch = phase ? process.env.DSH_HOME : realpathSync.native(mkdtempSync(join(tmpdir(), 'test-worktrees-')))
 function wsl(...args) {
   return execFileSync('wsl.exe', ['-d', distro, '--cd', '/tmp', '--exec', ...args], {
     encoding: 'utf8', windowsHide: true, timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'],
