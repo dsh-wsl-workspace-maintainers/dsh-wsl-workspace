@@ -138,7 +138,11 @@ test('mntToWindowsPath round-trips with windowsToMntPath', () => {
 
 test('canonicalWindowsPath unifies drive-path spellings for store keys', () => {
   assert.equal(canonicalWindowsPath('C:\\Users\\Me\\Proj'), 'c:\\users\\me\\proj')
-  assert.equal(canonicalWindowsPath('D:/Work//Src\\'), 'd:\\work\\src')
+  for (const prefix of ['D:/', 'D://', 'D:\\\\', 'D:/\\/', 'D:///']) {
+    assert.equal(canonicalWindowsPath(prefix + 'Work//Src\\'), 'd:\\work\\src')
+    assert.equal(canonicalWindowsPath(prefix), 'd:\\')
+  }
+  assert.equal(canonicalWindowsPath('D:Work'), null)
   assert.equal(canonicalWindowsPath('C:\\'), 'c:\\')
   assert.equal(canonicalWindowsPath('no-drive'), null)
   assert.equal(canonicalWindowsPath('/home/me'), null)

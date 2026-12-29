@@ -40,7 +40,7 @@
     "test:shapes": "node --experimental-strip-types scripts/smoke-shapes.mjs",
     "test:matrix": "node scripts/check-release-matrix.mjs",
     "prepack": "npm run build",
-    "prepublishOnly": "node scripts/verify-install.mjs && node scripts/verify-lib-sync.mjs",
+    "prepublishOnly": "node scripts/verify-lib-sync.mjs --check-only && node scripts/verify-install.mjs && node scripts/verify-lib-sync.mjs",
     "test:docs-claims": "node --experimental-strip-types scripts/run-docs-claims.mjs",
     "test:host-probe": "node tests/support/host-probe.mjs",
     "test:realm-probe": "node --experimental-strip-types tests/support/realm-probe.mjs",

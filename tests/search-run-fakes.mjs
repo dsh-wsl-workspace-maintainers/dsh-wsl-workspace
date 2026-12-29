@@ -404,7 +404,8 @@ try {
   // "grep could not start its search command inside the distribution" with no cause. The
   // assertion is about the observable (the message names a reason), not about which stream the
   // fix reads — that choice belongs to the product round.
-  const missingDistro = 'Error code: Wsl/Service/WSL_E_DISTRO_NOT_FOUND'
+  // A localized launch failure with no BOM and too little ASCII for a NUL-density guess.
+  const missingDistro = '找不到指定的发行版。'
   const lost127 = runScenario('exit127-stdout-reason', run({
     code: 127, stdout: { utf16le: `${missingDistro}\r\n` }, stderr: '',
   }))

@@ -238,7 +238,7 @@ export function hostPathForLinuxReference(linuxPath: string, distro: string | un
  * @returns the canonical form, or `null` when not drive-shaped.
  */
 export function canonicalWindowsPath(path: string): string | null {
-  const match = /^([A-Za-z]):[\\/](.*)$/.exec(path)
+  const match = /^([A-Za-z]):[\\/]+(.*)$/.exec(path)
   if (match === null) return null
   const rest = (match[2] ?? '').replace(/[\\/]+/g, '\\').replace(/\\$/, '').toLowerCase()
   return `${(match[1] ?? '').toLowerCase()}:\\${rest}`

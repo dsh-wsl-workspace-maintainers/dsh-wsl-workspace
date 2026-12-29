@@ -198,11 +198,13 @@ test('a drvfs path is translated even when the distribution is unknown', () => {
 test('workspace classification and distribution lookup use the canonical drive key', () => {
   const driveKeys = new Set(['d:\\aorus\\documents\\deepseek-harness\\default-workspace'])
   const distros = new Map([['d:\\aorus\\documents\\deepseek-harness\\default-workspace', UBUNTU]])
-  assert.equal(isWslWorkspace(DRIVE_CWD, driveKeys), true)
   assert.equal(isWslWorkspace('D:\\AORUS\\Documents\\deepseek-harness\\DEFAULT-WORKSPACE', driveKeys), true)
   assert.equal(isWslWorkspace(UNC_CWD, new Set()), true)
   assert.equal(isWslWorkspace('C:\\Users\\mille\\plain', driveKeys), false)
-  assert.equal(distroOfWorkspace(DRIVE_CWD, distros), UBUNTU)
+  for (const cwd of [DRIVE_CWD, DRIVE_CWD.replace('D:', 'D:/')]) {
+    assert.equal(distroOfWorkspace(cwd, distros), UBUNTU)
+    assert.equal(isWslWorkspace(cwd, driveKeys), true)
+  }
   assert.equal(distroOfWorkspace(UNC_CWD, new Map()), UBUNTU)
   assert.equal(distroOfWorkspace('C:\\Users\\mille\\plain', distros), undefined)
   assert.equal(distroOfWorkspace(DRIVE_CWD, new Map()), undefined)

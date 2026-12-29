@@ -72,6 +72,14 @@ const packageOf = specifier => (specifier.startsWith('@')
   ? specifier.split('/').slice(0, 2).join('/')
   : specifier.split('/')[0])
 
+test('publishing checks the committed bundle before packing and again after the build', () => {
+  const steps = manifest.scripts.prepublishOnly.split(/\s*&&\s*/)
+  const pack = steps.indexOf('node scripts/verify-install.mjs')
+  const checks = steps.map(step => /^node scripts\/verify-lib-sync\.mjs(?: --check-only)?$/.test(step))
+  assert.ok(pack > 0 && checks.slice(0, pack).includes(true), 'packing can delete uncommitted lib files')
+  assert.ok(checks.slice(pack + 1).includes(true), 'the rebuilt files must still match HEAD')
+})
+
 test('every specifier src/ imports is declared in the manifest', () => {
   // A bare specifier that resolves on this machine but is not in the manifest is an install-shape
   // assumption: it works until someone installs the tarball, where only the declared tree exists.
