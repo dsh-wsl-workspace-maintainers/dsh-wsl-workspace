@@ -95,6 +95,36 @@ test('Git 2.34 listing rejects records whose path, HEAD or annotations are ambig
   assert.match((await error).message, /Ambiguous legacy worktree listing/)
 })
 
+test('#130 an edited preview keeps its 5s cadence across idle thresholds', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  const savedExec = childProcess.execFile
+  const savedStat = promises.lstat
+  t.after(() => {
+    childProcess.execFile = savedExec
+    promises.lstat = savedStat
+    syncBuiltinESMExports()
+  })
+  let version = 1
+  childProcess.execFile = ((_file: string, args: string[], _opts: unknown, done: Function) => {
+    assert.deepEqual(args, ['-l', '--running', '-q'])
+    done(null, Buffer.from('ActivePreview\n'), Buffer.alloc(0))
+  }) as unknown as typeof savedExec
+  promises.lstat = (async () => ({ size: version })) as unknown as typeof savedStat
+  syncBuiltinESMExports()
+  const changed: number[] = []
+  const close = await WslFileSystem.prototype.watch.call({
+    watchPollMs: 5000, stat: async () => ({ type: 'file' }),
+  } as unknown as WslFileSystem, { targetKey: sessionCwd('ActivePreview') } as never,
+  () => changed.push(Date.now()), new AbortController().signal)
+  t.after(close)
+  for (let second = 1; second <= 130; second++) {
+    t.mock.timers.tick(1000)
+    if (second % 30 === 1 && second > 30) version++
+    await new Promise<void>(done => setImmediate(done))
+  }
+  assert.deepEqual(changed, [35000, 65000, 95000, 125000])
+})
+
 test('#130 suspended first watch and resubscription avoid all stat calls, then refresh once', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
   const savedExec = childProcess.execFile

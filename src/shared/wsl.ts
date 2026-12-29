@@ -272,29 +272,64 @@ export async function distroRunningCached(distro: string, wslPath = 'wsl.exe'): 
   }
 }
 
-// Even reads made while Running can keep a distro alive indefinitely. On
-// WSL2 a test distro stopped after 17 s without 9P traffic but stayed alive
-// for over 135 s with a 3 s skill poll and a 5 s preview. All background
-// readers of that distro must yield together. Interactive IO never waits.
-const POLL_WINDOW_MS = 35_000
-const QUIET_WINDOW_MS = 25_000
-const pollingSince = new Map<string, number>()
+// An unchanged preview and the skill detector together can keep WSL alive
+// forever. Give it a chance to stop only after two discovery periods without
+// activity. Unlike a fixed duty cycle, interactive work cancels the idle gap.
+const IDLE_MS = 60_000
+const IDLE_STOP_MS = 25_000
+interface BackgroundState {
+  activeAt: number
+  quietAt?: number
+  scans: Set<AbortSignal>
+}
+const observers = new Map<string, BackgroundState>()
 
-/** Gate each background IO, leaving time for WSL to idle-stop (#130). */
-export async function allowBackgroundRead(distro: string): Promise<boolean> {
+/** Reset only the idle timer. Activity never authorizes reading a stopped share. */
+export function noteWslActivity(distro: string): void {
+  stoppedAt.delete(JSON.stringify(['wsl.exe', distro]))
+  const state = observers.get(distro.toLowerCase())
+  if (state) {
+    state.activeAt = Date.now()
+    delete state.quietAt
+  }
+}
+
+/**
+ * Check WSL before every background IO. An admitted scan may finish before
+ * idle shutdown, even if it is slower than the idle interval. Its scope only
+ * coordinates the idle gap, never the result of a Running query.
+ */
+export async function allowBackgroundRead(distro: string, scan?: AbortSignal): Promise<boolean> {
   const key = distro.toLowerCase()
   const running = await distroRunningCached(distro).catch(() => false)
   if (!running) {
-    pollingSince.delete(key)
+    observers.delete(key)
     return false
   }
+  if (scan?.aborted) return false
   const now = Date.now()
-  const start = pollingSince.get(key)
-  if (start === undefined || now < start || now - start >= POLL_WINDOW_MS + QUIET_WINDOW_MS) {
-    pollingSince.set(key, now)
-    return true
+  let state = observers.get(key)
+  if (!state) {
+    state = { activeAt: now, scans: new Set() }
+    observers.set(key, state)
   }
-  return now - start < POLL_WINDOW_MS
+  if (now < state.activeAt || (state.quietAt !== undefined && now - state.quietAt >= IDLE_STOP_MS)) {
+    state.activeAt = now
+    delete state.quietAt
+  }
+  const { scans } = state
+  if (now - state.activeAt >= IDLE_MS) {
+    // Drain existing walks before starting the gap. A second walk must
+    // not keep an idle distro alive by taking over from the first one.
+    if (scans.size > 0) return scan === undefined || scans.has(scan)
+    state.quietAt ??= now
+    return false
+  }
+  if (scan && !scans.has(scan)) {
+    scans.add(scan)
+    scan.addEventListener('abort', () => scans.delete(scan), { once: true })
+  }
+  return true
 }
 
 /**

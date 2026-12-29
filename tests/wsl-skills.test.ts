@@ -12,6 +12,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { WslSkillsProvider, type WslSkillIo } from '../src/host/wsl-skills.ts'
+import { allowBackgroundRead } from '../src/shared/wsl.ts'
+import childProcess from 'node:child_process'
+import { syncBuiltinESMExports } from 'node:module'
 
 /** In-memory filesystem node. */
 interface FakeNode {
@@ -993,6 +996,44 @@ test('skill root budget warns only past 64 roots, once per provider across repea
   // A second, uncached scan root on the SAME provider that also truncates must not warn a second time.
   await provider.list({ cwd: '\\\\wsl.localhost\\Ubuntu\\home\\mille\\second-workspace' })
   assert.equal(cut.warnings.length, 1, 'provider deduplicates deterministic budget warnings across walks')
+})
+
+test('#130 a slow 4096-directory discovery publishes the last new root on its first walk', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'] })
+  const original = childProcess.execFile
+  const control = countingControl()
+  t.after(() => {
+    control.dispose()
+    childProcess.execFile = original
+    syncBuiltinESMExports()
+  })
+  let probes = 0
+  childProcess.execFile = ((_file: string, args: string[], _opts: unknown, done: Function) => {
+    assert.deepEqual(args, ['-l', '--running', '-q'])
+    probes++
+    queueMicrotask(() => {
+      // The measured status query on Windows took about 145ms. A coalesced
+      // 16-wide walk starting at 30s crosses both 35s and 60s before finishing.
+      t.mock.timers.tick(145)
+      done(null, Buffer.from('Ubuntu\n'), Buffer.alloc(0))
+    })
+  }) as unknown as typeof original
+  syncBuiltinESMExports()
+  const root = rootWithPlainDirectories(4095)
+  const provider = new WslSkillsProvider(control, { ...createIo(root), distroRunning: allowBackgroundRead })
+  const options = { cwd: CWD_WORKSPACE_ROOT }
+  assert.deepEqual(await provider.list(options), [])
+  const late = ['home', 'mille', 'repro-ws-root', 'd4094', '.dsh', 'skills']
+  dir(root, late)
+  file(root, [...late, 'late.md'], SKILL_MD('late', 'New at the end'))
+  for (let i = 0; i < 10; i++) {
+    t.mock.timers.tick(3000)
+    await new Promise<void>(done => setImmediate(done))
+  }
+  assert.ok(Date.now() > 60000)
+  assert.ok(probes > 200 && probes < 300, 'one fresh query per concurrent wave')
+  assert.equal(control.invalidations(), 1)
+  assert.deepEqual((await provider.list(options)).map(skill => skill.name), ['late'])
 })
 
 test('directory visit budget warns at 4097 directories but not on an exact 4096-directory fit', async () => {

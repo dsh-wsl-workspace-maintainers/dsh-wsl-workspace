@@ -15,7 +15,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import childProcess from 'node:child_process'
 import { syncBuiltinESMExports } from 'node:module'
-import { allowBackgroundRead, distroRunningCached } from '../src/shared/wsl.ts'
+import { allowBackgroundRead, distroRunningCached, noteWslActivity } from '../src/shared/wsl.ts'
 import { mkdtemp, rm, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -53,9 +53,28 @@ test('#130 never reuse Running after shutdown, even inside one poll interval', a
   assert.equal(probes, 5)
   assert.equal(await allowBackgroundRead('Lab'), true)
   t.mock.timers.tick(35000)
-  assert.equal(await allowBackgroundRead('Lab'), false, 'readers yield together so WSL can idle-stop')
+  assert.equal(await allowBackgroundRead('Lab'), true, 'a fixed 35s duty cycle would delay an active preview')
+  t.mock.timers.tick(25000)
+  assert.equal(await allowBackgroundRead('Lab'), false, 'unchanged readers let the distro idle-stop')
   t.mock.timers.tick(25000)
   assert.equal(await allowBackgroundRead('Lab'), true, 'a running distro resumes')
+  t.mock.timers.tick(59000)
+  const scan = new AbortController()
+  assert.equal(await allowBackgroundRead('Lab', scan.signal), true)
+  t.mock.timers.tick(2000)
+  assert.equal(await allowBackgroundRead('Lab', scan.signal), true, 'an admitted walk finishes')
+  assert.equal(await allowBackgroundRead('Lab', new AbortController().signal), false, 'an idle reader cannot take over')
+  assert.equal(await allowBackgroundRead('Lab'), true, 'a draining scan does not freeze the preview')
+  scan.abort()
+  assert.equal(await allowBackgroundRead('Lab'), false)
+  noteWslActivity('Lab')
+  assert.equal(await allowBackgroundRead('Lab'), true, 'interactive activity ends the gap')
+  running = false
+  noteWslActivity('Lab')
+  assert.equal(await allowBackgroundRead('Lab'), false, 'activity never replaces a live check')
+  running = true
+  noteWslActivity('Lab')
+  assert.equal(await allowBackgroundRead('Lab'), true, 'an explicit use clears a stale negative')
 })
 
 /** A scratch directory that is removed with the test's process. */

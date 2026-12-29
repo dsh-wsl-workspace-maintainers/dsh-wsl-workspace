@@ -50,7 +50,7 @@ import {
   windowsToMntPath,
 } from './shared/paths.ts'
 import { pollWatch, directorySignature, fileSignature } from './shared/poll-watch.ts'
-import { allowBackgroundRead, defaultDistroSync } from './shared/wsl.ts'
+import { allowBackgroundRead, defaultDistroSync, noteWslActivity } from './shared/wsl.ts'
 import { inReferenceExecution, observeReferenceDistro, ownsReferenceWorld } from './shared/reference-world.ts'
 
 /** Plugin config. `cwd`/`distro` are optional because UNC workdirs carry both. */
@@ -138,9 +138,12 @@ export class WslFileSystem extends LocalFileSystem {
       const agent = ctx.get('agents')?.get(sessionId)
       if (agent !== undefined) initialize(agent)
     })
-    ctx.on('tools/execute', (exec: ToolDispatchExecution, next: () => Promise<ToolExecutionResult>) => (
-      inReferenceExecution(exec.agent?.session.id, () => this.executionCwd.run(exec.agent?.session.header.cwd, next))
-    ))
+    ctx.on('tools/execute', (exec: ToolDispatchExecution, next: () => Promise<ToolExecutionResult>) => {
+      const cwd = exec.agent?.session.header.cwd
+      const distro = cwd && parseWslUnc(cwd)?.distro
+      if (distro) noteWslActivity(distro)
+      return inReferenceExecution(exec.agent?.session.id, () => this.executionCwd.run(cwd, next))
+    })
     // The 9P/drvfs substrate has no hard links and no Win32 security semantics:
     // replace the atomic-publication boundaries the parent's fsio defaults to.
     this.internals = {
@@ -280,6 +283,8 @@ export class WslFileSystem extends LocalFileSystem {
   override async resolve(path: string, opts?: { cwd?: string; signal?: AbortSignal }): Promise<FsTarget> {
     if (opts?.signal?.aborted) throw new FsError('resolve aborted', 'FS_ABORTED')
     const { input, cwd } = this.translate(path, opts?.cwd)
+    const distro = parseWslUnc(input)?.distro
+    if (distro) noteWslActivity(distro)
     const resolved = { cwd, ...opts?.signal !== undefined ? { signal: opts.signal } : {} }
     let local: FsTarget
     try {
@@ -490,7 +495,10 @@ export class WslFileSystem extends LocalFileSystem {
       if (aborted()) throw new FsError('watch aborted', 'FS_ABORTED')
       return value
     }
-    const stop = await pollWatch({ intervalMs, signature, changed })
+    const stop = await pollWatch({ intervalMs, signature, changed: () => {
+      if (distro) noteWslActivity(distro)
+      changed()
+    } })
     const close = async () => {
       closed = true
       signal.removeEventListener('abort', close)
