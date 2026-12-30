@@ -6,9 +6,7 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { writeFileSync } from 'node:fs'
 import {
   canonicalWslUnc,
   getWindowsWorkspace,
@@ -23,41 +21,27 @@ import { canonicalWindowsPath } from '../src/shared/paths.ts'
 import { workspaceStore } from './support/workspace-store.ts'
 import { transformPresetForWsl, withoutSubagentDelegation } from '../src/host/variants.ts'
 
-function withIsolatedStore(run: () => void): void {
-  const home = mkdtempSync(join(tmpdir(), 'dsh-store-inv-'))
-  const previous = process.env.DSH_HOME
-  process.env.DSH_HOME = home
-  try {
-    run()
-  } finally {
-    if (previous === undefined) delete process.env.DSH_HOME
-    else process.env.DSH_HOME = previous
-    rmSync(home, { recursive: true, force: true })
-  }
-}
-
-test('[invariant] every registered key shape round-trips through removal by any equivalent spelling', () => {
-  withIsolatedStore(() => {
-    // Drive workspaces accept several spellings of the same directory; removal may be called with a
-    // spelling that differs from the one registration normalised into the store key.
-    const driveAliases = ['D:\\Projects\\Demo', 'd:/projects/demo', 'D://Projects/Demo', 'D:/\\/Projects/Demo', 'D:\\PROJECTS\\DEMO\\'] as const
-    for (const writeSpelling of driveAliases) {
-      for (const removeSpelling of driveAliases) {
-        registerWindowsWorkspace(writeSpelling, 'Ubuntu', undefined)
-        assert.deepEqual(listWorkspaceKeys(), [canonicalWindowsPath(writeSpelling)])
-        const expected = canonicalWindowsPath(writeSpelling)
-        assert.equal(unregisterWorkspace(removeSpelling), expected)
-        assert.deepEqual(listWorkspaceKeys(), [], 'removal left a key behind')
-        assert.equal(unregisterWorkspace(removeSpelling), null, 'removing an absent key is not idempotent')
-      }
+test('[invariant] every registered key shape round-trips through removal by any equivalent spelling', t => {
+  workspaceStore(t)
+  // Drive workspaces accept several spellings of the same directory; removal may be called with a
+  // spelling that differs from the one registration normalised into the store key.
+  const driveAliases = ['D:\\Projects\\Demo', 'd:/projects/demo', 'D://Projects/Demo', 'D:/\\/Projects/Demo', 'D:\\PROJECTS\\DEMO\\'] as const
+  for (const writeSpelling of driveAliases) {
+    for (const removeSpelling of driveAliases) {
+      registerWindowsWorkspace(writeSpelling, 'Ubuntu', undefined)
+      assert.deepEqual(listWorkspaceKeys(), [canonicalWindowsPath(writeSpelling)])
+      const expected = canonicalWindowsPath(writeSpelling)
+      assert.equal(unregisterWorkspace(removeSpelling), expected)
+      assert.deepEqual(listWorkspaceKeys(), [], 'removal left a key behind')
+      assert.equal(unregisterWorkspace(removeSpelling), null, 'removing an absent key is not idempotent')
     }
+  }
 
-    const unc = '\\\\wsl.localhost\\Ubuntu\\home\\me\\repo'
-    setWorkspaceUsername(unc, 'me')
-    assert.deepEqual(listWorkspaceKeys(), [canonicalWslUnc(unc)])
-    assert.equal(unregisterWorkspace(canonicalWslUnc(unc)!), canonicalWslUnc(unc))
-    assert.deepEqual(listWorkspaceKeys(), [])
-  })
+  const unc = '\\\\wsl.localhost\\Ubuntu\\home\\me\\repo'
+  setWorkspaceUsername(unc, 'me')
+  assert.deepEqual(listWorkspaceKeys(), [canonicalWslUnc(unc)])
+  assert.equal(unregisterWorkspace(canonicalWslUnc(unc)!), canonicalWslUnc(unc))
+  assert.deepEqual(listWorkspaceKeys(), [])
 })
 
 test('UNC aliases reuse the stored spelling and preserve case in Linux directories', t => {
@@ -91,37 +75,34 @@ test('colliding UNC registrations stay visible until an exact record is removed'
   assert.equal(getWorkspaceUsername(alias), 'first')
 })
 
-test('legacy drive keys remain usable without discarding conflicting registrations', () => {
-  withIsolatedStore(() => {
-    const file = join(process.env.DSH_HOME!, 'wsl-workspaces.json')
-    const old = 'd:\\\\projects\\demo'
-    const key = 'd:\\projects\\demo'
-    const entry = { distro: 'Ubuntu', username: 'dev' }
-    writeFileSync(file, JSON.stringify({ [old]: entry }))
-    assert.deepEqual(listWorkspaceKeys(), [key])
-    assert.deepEqual(getWindowsWorkspace('D://Projects/Demo'), entry)
-    assert.equal(unregisterWorkspace(old), key)
-    assert.deepEqual(listWorkspaceKeys(), [])
-    writeFileSync(file, JSON.stringify({ [old]: entry, [key]: { distro: 'Debian' } }))
-    assert.throws(() => registerWindowsWorkspace(key, 'Ubuntu', undefined), /duplicate drive alias/)
-    assert.throws(() => unregisterWorkspace(key), /duplicate drive alias/)
-    assert.equal(listWorkspaceKeys().length, 2)
-    assert.equal(unregisterWorkspace(old), old)
-    assert.deepEqual(getWindowsWorkspace(key), { distro: 'Debian' })
-    assert.deepEqual(listWorkspaceKeys(), [key])
-  })
+test('legacy drive keys remain usable without discarding conflicting registrations', t => {
+  const file = workspaceStore(t)
+  const old = 'd:\\\\projects\\demo'
+  const key = 'd:\\projects\\demo'
+  const entry = { distro: 'Ubuntu', username: 'dev' }
+  writeFileSync(file, JSON.stringify({ [old]: entry }))
+  assert.deepEqual(listWorkspaceKeys(), [key])
+  assert.deepEqual(getWindowsWorkspace('D://Projects/Demo'), entry)
+  assert.equal(unregisterWorkspace(old), key)
+  assert.deepEqual(listWorkspaceKeys(), [])
+  writeFileSync(file, JSON.stringify({ [old]: entry, [key]: { distro: 'Debian' } }))
+  assert.throws(() => registerWindowsWorkspace(key, 'Ubuntu', undefined), /duplicate drive alias/)
+  assert.throws(() => unregisterWorkspace(key), /duplicate drive alias/)
+  assert.equal(listWorkspaceKeys().length, 2)
+  assert.equal(unregisterWorkspace(old), old)
+  assert.deepEqual(getWindowsWorkspace(key), { distro: 'Debian' })
+  assert.deepEqual(listWorkspaceKeys(), [key])
 })
 
-test('[invariant] removing one workspace never removes another or throws on an unknown path', () => {
-  withIsolatedStore(() => {
-    registerWindowsWorkspace('C:\\one', 'Ubuntu', undefined)
-    setWorkspaceUsername('\\\\wsl.localhost\\Debian\\srv\\two', 'dev')
-    assert.equal(unregisterWorkspace('C:\\never-registered'), null)
-    assert.equal(unregisterWorkspace('relative\\not-a-key'), null)
-    assert.equal(listWorkspaceKeys().length, 2)
-    assert.notEqual(unregisterWorkspace('C:\\one'), null)
-    assert.deepEqual(listWorkspaceKeys(), ['\\\\wsl.localhost\\Debian\\srv\\two'])
-  })
+test('[invariant] removing one workspace never removes another or throws on an unknown path', t => {
+  workspaceStore(t)
+  registerWindowsWorkspace('C:\\one', 'Ubuntu', undefined)
+  setWorkspaceUsername('\\\\wsl.localhost\\Debian\\srv\\two', 'dev')
+  assert.equal(unregisterWorkspace('C:\\never-registered'), null)
+  assert.equal(unregisterWorkspace('relative\\not-a-key'), null)
+  assert.equal(listWorkspaceKeys().length, 2)
+  assert.notEqual(unregisterWorkspace('C:\\one'), null)
+  assert.deepEqual(listWorkspaceKeys(), ['\\\\wsl.localhost\\Debian\\srv\\two'])
 })
 
 const SUBAGENT_PACKAGE = '@deepseek-ai/dsh-tool-subagent'

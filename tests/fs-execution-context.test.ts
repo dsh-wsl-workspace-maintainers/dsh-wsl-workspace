@@ -1,8 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync, unlinkSync, rmdirSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { workspaceStore } from './support/workspace-store.ts'
 import { launchTargetOf } from '../src/host/wsl-subprocess.ts'
 import { Context } from '@deepseek-ai/cordis'
 import type { ToolDispatchExecution, ToolExecutionResult } from '@deepseek-ai/dsh-tools'
@@ -114,17 +112,7 @@ test('default-distro selection is observed at execution time, not recomputed by 
 
 
 test('a registered drive selects the same file and subprocess target without a default', async t => {
-  const home = mkdtempSync(join(tmpdir(), 'drive-selection-'))
-  const path = join(home, 'wsl-workspaces.json')
-  const before = process.env.DSH_HOME
-  writeFileSync(path, JSON.stringify({ 'r:\\project': { distro: 'Registered' } }))
-  process.env.DSH_HOME = home
-  t.after(() => {
-    if (before === undefined) delete process.env.DSH_HOME
-    else process.env.DSH_HOME = before
-    unlinkSync(path)
-    rmdirSync(home)
-  })
+  workspaceStore(t, { 'r:\\project': { distro: 'Registered' } })
   const cwd = 'R:/Project'
   const ctx = referenceWorldRegistry(new Context())
   await ctx.plugin(WslFileSystem, {})
