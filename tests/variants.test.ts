@@ -42,7 +42,8 @@ const fixed = persona('text: You are a helpful software engineer assistant.\ncom
 const editor = row('str-replace-editor', 'maxOutputChars: 16000', 'tool-str-replace-editor')
 const standard = compose(
   '# identity\n' + persona(folded('text', 'You are a coding agent powered by the {{model}} model. Your working\n  directory is {{cwd}}.')),
-  row('agent-instructions', 'maxBytes: 65536'),
+  // The consumer ledger also checks for literal package names in exercised fixtures.
+  "- id: agent-instructions\n  name: '@deepseek-ai/dsh-agent-instructions'\n  config:\n    maxBytes: 65536",
   row('tool-bash') + "\n  disabled: !!js process.platform === 'win32'",
   row('tool-pwsh') + "\n  disabled: !!js process.platform !== 'win32'",
   row('tool-fs'), row('tool-fs-search', 'sampleOverCapGlobResults: false'), row('tool-jobs'),
