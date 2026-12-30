@@ -1,0 +1,137 @@
+// Each consumer gets an independent boot. Rows beside the generated group
+// see the host providers, rows inside its config see the isolated providers.
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync } from 'node:fs'
+import { join } from 'node:path'
+import { canonicalUrl, hostFile, mountedRow } from './host-closure.mjs'
+import {
+  composition, detachedSession, message, overlay, pluginRow, profileDir,
+  sandboxRows, sessionWorld, snapshot, webConfig, within, worldRows,
+} from './profile-fixture.mjs'
+
+export const entryOf = (loader, id) => [...loader.entries()].find(entry => entry.options.id === id)
+
+export async function consumerProbe({ tag, label, summary, skip, scratch, finish, workspaceRoot: root, cleanup = () => {} }) {
+  const rows = []
+  const add = (id, ok, detail) => rows.push({ id, ok, detail })
+  const filter = `${tag.toUpperCase()}_ONLY`
+  let armsRun = 0
+  let armsFiltered = 0
+
+  function report() {
+    cleanup()
+    const partial = armsFiltered > 0
+      ? `PARTIAL — ${filter}=${process.env[filter]} ran ${armsRun} of ${armsRun + armsFiltered} arms, not the gate's verdict`
+      : ''
+    finish(rows, { label, summary, metrics: { armsRun, armsFiltered }, partial })
+  }
+
+  if (process.platform !== 'win32') {
+    console.error(skip)
+    console.log(`${label} PASSED (1 skipped — a skip is not a pass)`)
+    process.exit(0)
+  }
+  const boot = hostFile('@deepseek-ai/dsh', { subpath: ['lib', 'profile-boot.js'] })
+  const preset = hostFile('@deepseek-ai/dsh-web-app', { subpath: ['presets', 'standard.patch.yml'] })
+  if (boot === null || preset === null) {
+    add('closure', false, 'the @deepseek-ai/dsh profile-boot entry or the shipped standard preset is absent — run `node ci/install-pinned.mjs`')
+    report()
+  }
+  const { runProfile } = await import(canonicalUrl(boot))
+  const load = name => import(canonicalUrl(hostFile(name)))
+  const { createLaunchEnvironmentSnapshot } = await load('@deepseek-ai/dsh-launch-environment')
+  const sessions = await load('@deepseek-ai/dsh-session')
+  const cordis = await load('@deepseek-ai/cordis')
+  const isolate = (cordis.default ?? cordis).Context.isolate ?? Symbol.for('cordis.isolate')
+  const world = worldRows(await sessionWorld(composition(preset)), undefined, 'the generator emitted no wsl-world group')
+
+  const profileRows = (mode, workspaceRoot) => [
+    ...mountedRow('system-prompt', '@deepseek-ai/dsh-system-prompt'),
+    ...mountedRow('tools', '@deepseek-ai/dsh-tools'),
+    ...sandboxRows(mode, workspaceRoot),
+    ...mountedRow('webserver', '@deepseek-ai/dsh-host-webserver'), ...webConfig,
+    ...pluginRow,
+  ]
+  // rc.2 validates the entire fixed profile before selecting arms.
+  const fixed = root === undefined ? undefined : profileRows('danger-full-access', root)
+
+  async function arm(label, extraRows, measure, { mode = 'danger-full-access', workspaceRoot, inside = [] }) {
+    if (process.env[filter] !== undefined && process.env[filter] !== label) {
+      armsFiltered++
+      return
+    }
+    armsRun++
+    const home = mkdtempSync(join(scratch, `home-${label}-`))
+    const profile = tag + label.replace(/[^a-z0-9]/gi, '')
+    profileDir(home, profile)
+    const base = fixed ?? profileRows(mode, workspaceRoot)
+    const patch = overlay(home, [
+      ...base, ...world,
+      ...inside.flatMap(([id, path]) => [`        - id: ${id}`, `          name: '${path}'`]),
+      ...extraRows,
+    ])
+    const environment = snapshot(home, createLaunchEnvironmentSnapshot)
+    let handle
+    try {
+      handle = await within(runProfile({ environment, profile, patchFiles: [patch], args: [] }), 150_000, `${label} profile boot`)
+      const loader = handle.ctx.get('loader')
+      if (loader === undefined) throw new Error('no loader service on the booted context')
+      await within(loader.await(), 90_000, `${label} loader settle`)
+      await measure(handle.ctx, loader, home)
+    } catch (error) {
+      add(`arm:${label}`, false, `did not settle: ${message(error).slice(0, 220)}`)
+    } finally {
+      try {
+        if (handle?.shutdown !== undefined) await within(handle.shutdown(), 20_000, `${label} shutdown`)
+      } catch { /* Keep the arm's result even if shutdown fails. */ }
+    }
+  }
+
+  function realmOf(loader, id, service = 'fs') {
+    const entry = entryOf(loader, id)
+    if (!entry) return '(not mounted)'
+    const key = entry.ctx?.[isolate]?.[service]
+    const impl = key === undefined ? undefined : entry.ctx?.reflect?.store?.[key]
+    return { realm: key === undefined ? 'root' : String(key), provider: impl?.value?.constructor?.name ?? '(no provider yet)' }
+  }
+
+  // A reader that cannot distinguish these two providers cannot support any realm claim.
+  function control(loader, failure) {
+    const pair = { webserver: realmOf(loader, 'webserver'), 'fs-wsl': realmOf(loader, 'fs-wsl') }
+    const ok = Object.values(pair).every(value => typeof value === 'object')
+      && pair.webserver.provider !== pair['fs-wsl'].provider
+    add('realm:instrument-control', ok, JSON.stringify(pair) + (ok ? '' : failure))
+  }
+
+  function scratchRepo(name, branch) {
+    const cwd = mkdtempSync(join(scratch, `gitrepo-${name}-`))
+    const env = { ...process.env }
+    for (const role of ['AUTHOR', 'COMMITTER']) {
+      env[`GIT_${role}_NAME`] = tag
+      env[`GIT_${role}_EMAIL`] = `${tag}@local`
+    }
+    const git = (...args) => {
+      const result = spawnSync('git', args, { cwd, env, encoding: 'utf8' })
+      if (result.status !== 0) throw new Error(`git ${args[0]} failed on this machine: ${String(result.stderr).slice(0, 120)}`)
+    }
+    git('init', '-q')
+    git('commit', '-q', '--allow-empty', '-m', 'seed')
+    if (branch) git('branch', branch)
+    return cwd.replaceAll('\\', '/')
+  }
+
+  // The working-directory service checks liveness through the agent's own fiber.
+  const agent = {
+    id: `agent-${tag}`,
+    ctx: {
+      fiber: { assertActive: () => {} },
+      on: () => () => {},
+      effect(fn) {
+        try { fn?.() } catch { /* no lifecycle here */ }
+        return () => {}
+      },
+    },
+  }
+  const makeSession = (id, cwd) => detachedSession(sessions, id, cwd)
+  return { add, agent, arm, control, makeSession, realmOf, report, scratchRepo }
+}
