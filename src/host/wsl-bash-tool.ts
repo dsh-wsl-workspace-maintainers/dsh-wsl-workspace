@@ -18,20 +18,21 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-workspace'
 import z from '@deepseek-ai/schemastery'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { randomUUID } from 'node:crypto'
 
-import { isValidWslUsername, joinUnc, parseWslUnc, windowsToMntPath } from '../shared/paths.ts'
-import { getWindowsWorkspace, getWorkspaceUsername } from '../shared/wsl-credentials.ts'
+import { linuxDirectory, parseWslUnc, sameDistro, workspaceKey } from '../shared/paths.ts'
+import { shellUsername, workspaceTarget } from '../shared/wsl-credentials.ts'
 import { defaultDistroSync } from '../shared/wsl.ts'
 import { observeReferenceDistro, ownsReferenceWorld } from '../shared/reference-world.ts'
 import { bridgeEnv } from '../shared/wsl-env.ts'
 import { STDIN_CAP_BYTES, stdinRefusal } from '../shared/wsl-stdin.ts'
 import { SESSION_ARGV } from './wsl-bash-protocol.ts'
 import { WslBashSession, type WslBashRun, type WslBashSessionSpec, type WslBashSpawnHost } from './wsl-bash-session.ts'
-import { startBackgroundJob } from './wsl-jobs.ts'
 import { sessionDirectory } from '../shared/session-directory.ts'
+import { startBackgroundJob } from './wsl-jobs.ts'
 import { retryNote, starveNote } from './wsl-bash-starve.ts'
 import { normaliseTtyOutput, wrapForTty } from './wsl-bash-tty.ts'
 
@@ -50,9 +51,9 @@ export interface Config {
   graceMs?: number
   /** How long the shell may take to come up, including its bootstrap. */
   bootTimeoutMs?: number
-  /** Distribution; empty means resolve from the session path, then `DSH_WSL_DISTRO`, then default. */
+  /** Fallback for paths without an explicit UNC distribution. Overrides a drive registration. */
   distro?: string
-  /** Linux user; empty means the stored workspace user, then `DSH_WSL_USER`, then the default. */
+  /** Fallback when neither the matching session nor the workspace supplies a user. */
   username?: string
 }
 
@@ -127,15 +128,6 @@ const ENV_OVERRIDES: Record<string, string> = {
   GIT_PAGER: 'cat',
 }
 
-/** The Linux form of a session path: UNC, absolute Linux, or a Windows drive path. */
-function linuxOf(path: string | undefined): string | undefined {
-  if (path === undefined || path === '') return undefined
-  const unc = parseWslUnc(path)
-  if (unc !== null) return unc.linuxPath
-  if (path.startsWith('/')) return path
-  return windowsToMntPath(path) ?? undefined
-}
-
 /**
  * The Linux directory a call runs in.
  *
@@ -145,57 +137,26 @@ function linuxOf(path: string | undefined): string | undefined {
  * to nothing instead would run the command somewhere the model did not ask for, silently.
  *
  * @param args - the model's arguments.
- * @param checkout - the directory selected by the host for this call.
+ * @param checkout - the current directory selected by the host.
  * @returns the path for the call's `cd`, or undefined to let the session stay where it is.
  */
 function resolveCwd(args: BashArgs, checkout: string | undefined): string | undefined {
   if (args.workdir === undefined || args.workdir === '') return undefined
-  if (args.workdir.startsWith('/') || parseWslUnc(args.workdir) !== null) return linuxOf(args.workdir)
-  const base = linuxOf(checkout)
-  if (base === undefined) return linuxOf(args.workdir)
+  const absolute = linuxDirectory(args.workdir)
+  if (absolute !== undefined) return absolute
+  const base = linuxDirectory(checkout)
+  if (base === undefined) return undefined
   return `${base.replace(/\/+$/, '')}/${args.workdir.replace(/^\.?\/+/, '')}`
 }
 
-/**
- * The distribution a call runs in: config, then the session path, then `DSH_WSL_USER`-style facts,
- * then the host default — the same order the one-shot executor uses.
- */
-function resolveDistro(config: ResolvedConfig, headerCwd: string | undefined): string {
-  if (config.distro !== undefined && config.distro !== '') return config.distro
-  const unc = headerCwd === undefined ? null : parseWslUnc(headerCwd)
-  if (unc !== null) return unc.distro
-  if (headerCwd && windowsToMntPath(headerCwd)) {
-    const registered = getWindowsWorkspace(headerCwd)?.distro
-    if (registered) return registered
-  }
-  const fromEnv = process.env.DSH_WSL_DISTRO
-  if (fromEnv !== undefined && fromEnv !== '') return fromEnv
-  return defaultDistroSync() ?? ''
-}
-
-/**
- * The Linux user a call runs as.
- *
- * The chain is the one `src/shell.ts` resolves, in the same order, so the persistent tier and
- * the one-shot fallback agree about who a workspace runs as: the session's own fact
- * (`DSH_WSL_USER`, contributed by the host half), then the workspace's stored username, then
- * the configured one. The stored step was missing here: the store is keyed by the workspace
- * path, the one-shot executor reads it, the dialog writes it — and a WSL workspace configured
- * for a user other than the distribution's default silently ran as that default instead.
- * @param config - the resolved plugin configuration.
- * @param headerCwd - the session's workspace path, when it has one.
- * @returns the username, or undefined for the distribution default user.
- */
-function resolveUser(config: ResolvedConfig, headerCwd: string | undefined): string | undefined {
-  const unc = headerCwd === undefined ? null : parseWslUnc(headerCwd)
-  const stored = unc !== null
-    ? getWorkspaceUsername(joinUnc(unc.distro, unc.linuxPath))
-    : headerCwd !== undefined && /^[A-Za-z]:[\\/]/.test(headerCwd) ? getWindowsWorkspace(headerCwd)?.username : undefined
-  const candidates = [process.env.DSH_WSL_USER, stored, config.username]
-  for (const candidate of candidates) {
-    if (candidate !== undefined && candidate !== '' && isValidWslUsername(candidate)) return candidate
-  }
-  return undefined
+/** Resolve the launch and reference coordinates from the same workspace snapshot. */
+function sessionTarget(config: ResolvedConfig, cwd: string | undefined) {
+  const workspace = workspaceTarget(cwd, config.distro)
+  const ambient = process.env.DSH_WSL_DISTRO?.trim()
+  const distro = workspace.distro || ambient || defaultDistroSync()
+  const fallback = !config.distro || sameDistro(config.distro, distro) ? config.username : undefined
+  const user = workspace.username ?? (distro ? shellUsername(distro, process.env, undefined, fallback) : undefined)
+  return { distro, user }
 }
 
 /**
@@ -418,10 +379,13 @@ const STREAM_SCHEMA = {
  */
 export function buildSessionSpec(config: ResolvedConfig, headerCwd: string | undefined, sessionId?: string,
   checkout = headerCwd): WslBashSessionSpec | undefined {
-  const distro = resolveDistro(config, headerCwd)
-  if (distro === '') return undefined
-  const user = resolveUser(config, headerCwd)
-  const linuxCwd = linuxOf(checkout)
+  const { distro, user } = sessionTarget(config, headerCwd ?? checkout)
+  return distro ? launchSpec(config, checkout, sessionId, distro, user) : undefined
+}
+
+function launchSpec(config: ResolvedConfig, checkout: string | undefined, sessionId: string | undefined,
+  distro: string, user: string | undefined): WslBashSessionSpec {
+  const linuxCwd = linuxDirectory(checkout)
   // One token per session, carried by every process the shell starts. It is what lets a rebuild stop
   // the children that detached themselves from the shell without touching a process the user owns.
   const sessionToken = randomUUID()
@@ -471,8 +435,8 @@ export function apply(ctx: Context, config?: Config): void {
   if (tools?.register === undefined) return
   const initialize = (agent: { session: { id: string; header: { cwd?: string } } }): undefined => {
     if (!ownsReferenceWorld(ctx, agent)) return undefined
-    const distro = resolveDistro(resolved, agent.session.header.cwd)
-    if (distro !== '') observeReferenceDistro(distro, agent.session.id, 'bash-world-ready')
+    const { distro } = sessionTarget(resolved, agent.session.header.cwd)
+    if (distro) observeReferenceDistro(distro, agent.session.id, 'bash-world-ready')
     return undefined
   }
   ctx.on?.('agent/created', ({ agent }) => initialize(agent))
@@ -498,10 +462,26 @@ export function apply(ctx: Context, config?: Config): void {
     return { subprocess }
   }
 
-  const sessions = new Map<string, WslBashSession>()
-  const checkouts = new WeakMap<WslBashSession, string | undefined>()
+  interface SessionEntry {
+    shell: WslBashSession
+    sessionId: string | undefined
+    root: string | undefined
+    cwd: string | undefined
+    distro: string
+    user: string | undefined
+  }
+  const sessions = new Map<string, SessionEntry>()
+  // An archive may remove and recreate a checkout at the identical path.
+  // Its former shell would still be attached to the deleted directory.
+  ctx.on?.('workspace/session-archived', ({ sessionId }) => {
+    for (const [key, entry] of sessions) {
+      if (entry.sessionId !== sessionId) continue
+      sessions.delete(key)
+      void entry.shell.dispose()
+    }
+  })
   const cleanup = () => {
-    for (const session of sessions.values()) void session.dispose()
+    for (const { shell } of sessions.values()) void shell.dispose()
     sessions.clear()
   }
   ctx.effect?.(() => cleanup)
@@ -569,6 +549,7 @@ export function apply(ctx: Context, config?: Config): void {
     },
     presentCall: (args: BashArgs) => ({ card: 'terminal', title: args.command }),
     async execute(args: BashArgs, exec: ToolExecution) {
+      if (exec.signal?.aborted) throw toolAborted()
       const headerCwd = exec.agent?.session?.header?.cwd
       const ownerKey = exec.agent?.id ?? exec.agent?.session?.id ?? 'default'
       const overCap = stdinRefusal(args.stdin)
@@ -607,44 +588,53 @@ export function apply(ctx: Context, config?: Config): void {
         (workdir === undefined ? payload : `cd -- '${workdir.replaceAll("'", "'\\''")}' && { ${payload}\n}`)
       let command = wrap(escalated ? wrapForTty(args.command) : args.command)
 
-      let session = sessions.get(ownerKey)
-      // Keep shell state within a checkout. A replay from the preceding shell
-      // would also restore its old PWD, overriding the host's move.
-      if (session && checkouts.get(session) !== checkout) {
-        sessions.delete(ownerKey)
-        void session.dispose()
-        session = undefined
+      // A checkout or account change needs a clean shell. Replaying the old
+      // PWD would undo a host move, and reusing a shell would keep its uid.
+      const cwd = checkout === undefined ? undefined : workspaceKey(checkout)
+      const { distro, user } = sessionTarget(resolved, headerCwd ?? checkout)
+      if (!distro) throw new Error('wsl-bash: no WSL distribution could be resolved for this session')
+      const requested = args.workdir && parseWslUnc(args.workdir)
+      if (requested && !sameDistro(requested.distro, distro)) {
+        throw new Error('wsl-bash: workdir names ' + requested.distro + ' but this shell runs in ' + distro)
       }
-      if (session === undefined) {
-        const spec = buildSessionSpec(resolved, headerCwd ?? checkout, exec.agent?.session?.id, checkout)
-        if (spec === undefined) {
-          throw new Error('wsl-bash: no WSL distribution could be resolved for this session')
+      const root = headerCwd === undefined ? undefined : workspaceKey(headerCwd)
+      const active = sessions.get(ownerKey)
+      if (active && active.root !== root) throw new Error('wsl-bash: the workspace changed; start a new shell session')
+      let session: WslBashSession
+      if (active && active.cwd === cwd && sameDistro(active.distro, distro) && active.user === user) {
+        session = active.shell
+      } else {
+        if (active) {
+          sessions.delete(ownerKey)
+          void active.shell.dispose()
         }
-        observeReferenceDistro(spec.env.DSH_WSL_DISTRO ?? '', exec.agent?.session?.id)
+        const spec = launchSpec(resolved, checkout, exec.agent?.session?.id, distro, user)
+        observeReferenceDistro(distro, exec.agent?.session?.id)
         session = new WslBashSession(spawnHost(), spec)
-        checkouts.set(session, checkout)
-        sessions.set(ownerKey, session)
+        const created = session
+        sessions.set(ownerKey, { shell: created, sessionId: exec.agent?.session?.id, root, cwd, distro, user })
         // The shell belongs to the agent that made it, not to the plugin. Without a registration on
         // the agent's own scope, every agent that ever called `bash` leaves a shell — two `wsl.exe` and
         // about 9 MB of Windows working set — alive until the whole world is disposed, which a user
         // with several sessions can see as memory that never comes back. `effect` is cordis's scope
         // hook: the disposer it returns runs when that agent's scope ends.
-        const created = session
         const scope = (exec.agent as {
           ctx?: { effect?: (setup: () => (() => void) | void) => unknown }
         } | undefined)?.ctx
-        const register = scope?.effect
-        if (typeof register === 'function') {
-          register(() => () => {
-            if (sessions.get(ownerKey) !== created) return
+        if (typeof scope?.effect === 'function') {
+          scope.effect(() => () => {
+            if (sessions.get(ownerKey)?.shell !== created) return
             sessions.delete(ownerKey)
             void created.dispose()
           })
         }
-        await session.start().catch((error: unknown) => {
-          if (sessions.get(ownerKey) === created) sessions.delete(ownerKey)
-          throw error instanceof Error ? error : new Error(String(error))
-        })
+      }
+      try {
+        await session.start()
+      } catch (error) {
+        if (sessions.get(ownerKey)?.shell === session) sessions.delete(ownerKey)
+        await session.dispose().catch(() => undefined)
+        throw error instanceof Error ? error : new Error(String(error))
       }
       const signature = args.command.replace(/\s+/g, ' ').trim()
       let tally = attempts.get(session)

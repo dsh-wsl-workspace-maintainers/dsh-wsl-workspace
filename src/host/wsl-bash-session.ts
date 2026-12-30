@@ -299,26 +299,37 @@ export class WslBashSession {
    * that discovery once rather than on every privileged wait.
    */
   private witnessAvailable: boolean | undefined
-  private queue: Promise<unknown> = Promise.resolve()
-  private disposed = false
+  private queue: Promise<void> = Promise.resolve()
+  private ready: Promise<void> | undefined
+  private closing: Promise<void> | undefined
+  private terminating: Promise<void> | undefined
 
   constructor(ctx: WslBashSpawnHost, spec: WslBashSessionSpec) {
     this.ctx = ctx
     this.spec = spec
   }
 
-  /** Start the child and run the bootstrap. Safe to call once, before any command. */
+  private ensureOpen(): void {
+    if (this.closing) throw new Error('wsl-bash: the session is closed')
+  }
+
+  /** Every caller waits on the same bootstrap, including callers arriving while it is in flight. */
   async start(): Promise<void> {
-    await this.spawn()
+    this.ensureOpen()
+    return this.ready ??= this.bootstrap()
+  }
+
+  private async bootstrap(): Promise<void> {
+    this.spawn()
     const boot = await this.execute(BOOTSTRAP_COMMAND, this.spec.bootTimeoutMs, undefined, true)
+    this.ensureOpen()
     if (!boot.settled) {
       await this.kill()
       throw new Error('wsl-bash: the persistent shell did not finish its bootstrap within its deadline')
     }
-    // The state record carries the shell's pid, which the watchdog needs before it can look at anything:
-    // it is written after the frame that reported it, so this is where a startup waits for it — a few
-    // tens of milliseconds once, instead of every call carrying the wait (see `drainState`).
+    // The watchdog needs the pid from the state record written just after the bootstrap frame.
     await this.settleTail()
+    this.ensureOpen()
   }
 
   /**
@@ -335,13 +346,32 @@ export class WslBashSession {
    * @returns the outcome, with `restarted` set when the session had to be rebuilt.
    */
   async run(command: string, timeoutMs: number, signal?: AbortSignal, ownTerminal = false, stdin?: string): Promise<WslBashRun> {
+    this.ensureOpen()
     const previous = this.queue
-    let release: () => void = () => {}
-    this.queue = new Promise<void>(resolve => { release = resolve })
-    await previous
+    const slot = Promise.withResolvers<void>()
+    // Cancelling a queued call releases its own slot immediately, never its predecessor's.
+    this.queue = previous.then(() => slot.promise)
     try {
-      if (this.disposed) throw new Error('wsl-bash: the session is closed')
+      if (signal && !signal.aborted) {
+        const cancelled = Promise.withResolvers<void>()
+        const cancel = () => cancelled.resolve()
+        signal.addEventListener('abort', cancel, { once: true })
+        try {
+          await Promise.race([previous, cancelled.promise])
+        } finally {
+          signal.removeEventListener('abort', cancel)
+        }
+      } else if (!signal) {
+        await previous
+      }
+      this.ensureOpen()
+      if (!signal?.aborted) await (this.ready ?? this.start())
+      if (signal?.aborted) return {
+        stdout: '', stderr: '', exitCode: 1, timedOut: false, aborted: true, shellExited: false,
+        restarted: false, truncated: false, stderrTruncated: false,
+      }
       const first = await this.execute(command, timeoutMs, signal, DEFINITION.test(command), ownTerminal, stdin)
+      this.ensureOpen()
       if (first.settled) return first.run
       // A starved frame is not re-executed here: the command was blocked on a terminal, so running it
       // again in the same kind of shell would block again. The tool retries it on a pseudo-terminal.
@@ -354,24 +384,26 @@ export class WslBashSession {
       const childGone = this.exited
       if (!childGone && first.run.aborted && signal?.aborted === true) await this.stopCancelledShell()
       const recovery = await this.rebuild()
+      this.ensureOpen()
       const recovered = { restarted: true, ...recovery }
       if (!childGone || signal?.aborted === true || first.run.starved !== undefined) return { ...first.run, ...recovered }
       const second = await this.execute(command, timeoutMs, signal, DEFINITION.test(command), ownTerminal, stdin)
+      this.ensureOpen()
       return { ...second.run, ...recovered }
     } finally {
-      release()
+      slot.resolve()
     }
   }
 
   /** Take the shell down and stop recovering. */
-  async dispose(): Promise<void> {
-    this.disposed = true
-    await this.kill()
-    this.closeSpills()
+  dispose(): Promise<void> {
+    return this.closing ??= this.kill().finally(() => this.closeSpills())
   }
 
   /** Spawn the child and attach the readers that feed the protocol. */
-  private async spawn(): Promise<void> {
+  private spawn(): void {
+    // Recovery may have been waiting for the old child or the detached-process reaper at unload.
+    this.ensureOpen()
     this.out = Buffer.alloc(0)
     this.err = Buffer.alloc(0)
     this.outTruncated = false
@@ -395,6 +427,7 @@ export class WslBashSession {
     })
     this.handle = handle
     handle.stdout?.on('data', (chunk: Buffer) => {
+      if (this.handle !== handle) return
       this.out = Buffer.concat([this.out, chunk])
       this.outSeen += chunk.length
       // The reader is waiting on this, not on a clock: see `waitForOutput`.
@@ -411,6 +444,7 @@ export class WslBashSession {
       }
     })
     handle.stderr?.on('data', (chunk: Buffer) => {
+      if (this.handle !== handle) return
       // The frame's own stderr-end marker: everything the command wrote to fd 2 was written before it.
       // Only that one byte is protocol; a NUL the command wrote is its data and survives.
       const { kept, markerSeen } = splitStderrMarker(chunk)
@@ -432,8 +466,8 @@ export class WslBashSession {
       }
     })
     void handle.done.then(
-      (outcome) => { this.exited = true; this.exitStatus = outcome?.exitCode ?? undefined },
-      () => { this.exited = true },
+      (outcome) => { this.exited = true; this.exitStatus = outcome?.exitCode ?? undefined; this.wakeReaders() },
+      () => { this.exited = true; this.wakeReaders() },
     )
   }
 
@@ -499,6 +533,7 @@ export class WslBashSession {
   private async execute(command: string, timeoutMs: number, signal: AbortSignal | undefined,
     forceFunctions = false, ownTerminal = false, stdinText?: string):
     Promise<{ run: WslBashRun; settled: boolean }> {
+    this.ensureOpen()
     const handle = this.handle
     const stdin = handle?.stdin
     if (handle === undefined || stdin === undefined) {
@@ -665,7 +700,7 @@ export class WslBashSession {
    */
   private async settleStderr(): Promise<void> {
     const until = Date.now() + 100
-    while (!this.errEnded && Date.now() < until) await this.waitForOutput(2)
+    while (!this.closing && !this.errEnded && Date.now() < until) await this.waitForOutput(2)
   }
 
   /**
@@ -695,7 +730,7 @@ export class WslBashSession {
   private async settleTail(): Promise<void> {
     if (this.pendingState === undefined) return
     const until = Date.now() + 1_000
-    while (this.pendingState !== undefined && Date.now() < until) {
+    while (!this.closing && this.pendingState !== undefined && Date.now() < until) {
       await this.waitForOutput(20)
       this.drainState()
     }
@@ -745,7 +780,7 @@ export class WslBashSession {
    * @param elapsed - how long the call had been in flight when the look was taken.
    */
   private async applyLook(watch: FrameWatch, sample: StarveSample | undefined, elapsed: number): Promise<void> {
-    if (sample === undefined || watch.settled === true || watch.stop !== undefined) return
+    if (this.closing || sample === undefined || watch.settled === true || watch.stop !== undefined) return
     let kind = starveOf(watch.previous, sample, watch.ownTerminal)
     // The rows that justify the verdict: the user-plane pass, unless it is the witness that settles it —
     // there the user-plane rows are the unreadable ones (`sudo` shows `wchan=0 tty=-1`), so stopping "the
@@ -773,7 +808,7 @@ export class WslBashSession {
       }
       else if (verdict === false) return
     }
-    if (watch.settled || watch.stop) return
+    if (this.closing || watch.settled || watch.stop) return
     const pids = culpritPids(culprits, kind, watch.ownTerminal)
     // On Bash 5.1 a builtin with its own read timeout can be in the same
     // terminal wait as an indefinite read. Give the session shell longer
@@ -946,8 +981,9 @@ export class WslBashSession {
     }
     await this.kill()
     this.closeSpills()
+    this.ensureOpen()
     const reaped = await this.reapDetached()
-    await this.spawn()
+    this.spawn()
     this.functionCount = undefined
     // Each chunk is its own frame, and only the last one pays for a function snapshot.
     for (const [index, chunk] of restore.chunks.entries()) {
@@ -1027,7 +1063,12 @@ export class WslBashSession {
   }
 
   /** Terminate the current child, wait for it to go, then clear stdin files of frames that never settled. */
-  private async kill(): Promise<void> {
+  private kill(): Promise<void> {
+    // Recovery and disposal can overlap. Staged stdin must outlive the same child in both paths.
+    return this.terminating ??= this.terminateChild().finally(() => { this.terminating = undefined })
+  }
+
+  private async terminateChild(): Promise<void> {
     const handle = this.handle
     this.handle = undefined
     if (handle !== undefined) {

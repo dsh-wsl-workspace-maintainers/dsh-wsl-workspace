@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { workspaceKey } from '../../src/shared/paths.ts'
 import { setWorkspaceUsername } from '../../src/shared/wsl-credentials.ts'
 import { hostModule } from './host-closure.mjs'
 
@@ -15,7 +16,14 @@ export async function parallelWorktrees(ctx, fixture, call, signal, windowsRoot,
   ]
   const checkouts = []
   const release = []
-  const relative = '.agents/worktrees/parallel'
+  const relative = 'trees/parallel'
+  const toolPath = 'trees/same-tool'
+  const samePath = (actual, expected) => assert.equal(workspaceKey(actual), workspaceKey(expected))
+  // One host, including two accounts in the same distribution. Neither a
+  // global override nor the provider's configured Ubuntu may cross sessions.
+  const saved = [process.env.DSH_WSL_DISTRO, process.env.DSH_WSL_USER]
+  process.env.DSH_WSL_DISTRO = 'Ubuntu'
+  process.env.DSH_WSL_USER = 'daemon'
   try {
     for (const [distro, user] of targets) {
       const run = (...args) => execFileSync('wsl.exe', ['-d', distro, '-u', user, '--cd', '/tmp', '--exec', ...args], {
@@ -24,13 +32,16 @@ export async function parallelWorktrees(ctx, fixture, call, signal, windowsRoot,
       const linux = run('/usr/bin/mktemp', '-d', '/tmp/dsh-matrix-XXXXXXXXXX')
       assert.match(linux, /^\/tmp\/dsh-matrix-[A-Za-z0-9]{10}$/)
       release.push(() => run('/bin/rm', '-rf', '--', linux))
-      const root = '\\\\wsl.localhost\\' + distro + linux.replaceAll('/', '\\')
-      setWorkspaceUsername(root, user)
+      const registered = '\\\\wsl.localhost\\' + distro + linux.replaceAll('/', '\\')
+      setWorkspaceUsername(registered, user)
+      const root = user === 'daemon'
+        ? '\\\\wsl$\\' + distro.toLowerCase() + linux.replaceAll('/', '\\')
+        : registered
       const git = (...args) => run('/usr/bin/git', '-C', linux, ...args)
       git('init', '-q', '-b', 'main')
       git('-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-q', '-m', 'initial')
       checkouts.push({
-        root, git, user, linux, mode: 'workspace-write',
+        root, git, user, linux, distro, mode: 'workspace-write',
         change: name => run('/usr/bin/touch', '--', linux + '/' + relative + '/' + name),
         clean: name => run('/bin/rm', '--', linux + '/' + relative + '/' + name),
         present: () => git('worktree', 'list', '--porcelain').includes('worktree ' + linux + '/' + relative + '\n'),
@@ -55,28 +66,41 @@ export async function parallelWorktrees(ctx, fixture, call, signal, windowsRoot,
         if (mode === 'workspace-write') setSandboxMode(agent.session, mode)
         const policy = ctx.sandboxPolicy.resolve({ session: agent.session })
         assert.equal(policy.mode, mode)
-        assert.equal(policy.workspaceRoot, root)
+        samePath(policy.workspaceRoot, root)
         return agent
       }
       const tool = await create('-tool')
       await call(tool, 'enter_worktree', { name: 'same-tool', from: 'HEAD' })
-      assert.equal(ctx.workingDirectory.get(tool.session), join(root, '.agents/worktrees/same-tool'))
-      assert.equal(git('-C', '.agents/worktrees/same-tool', 'branch', '--show-current'), 'same-tool')
-      if (item.user) {
-        const bash = await call(tool, 'bash', { command: 'id -un; pwd -P', description: 'Check workspace account and directory' })
+      samePath(ctx.workingDirectory.get(tool.session), join(root, toolPath))
+      assert.equal(git('-C', toolPath, 'branch', '--show-current'), 'same-tool')
+      const check = async (agent, path) => {
+        if (!item.user) return
+        const bash = await call(agent, 'bash', {
+          command: 'id -un; pwd -P; git rev-parse HEAD', description: 'Check checkout, account and commit',
+        })
         assert.equal(bash.exitCode, 0)
-        assert.deepEqual(bash.stdout.text.trim().split(/\r?\n/), [item.user, item.linux + '/.agents/worktrees/same-tool'])
-        const grep = await call(tool, 'grep', { pattern: '^gitdir:', path: '.git' })
+        assert.deepEqual(bash.stdout.text.trim().split(/\r?\n/), [item.user, item.linux + '/' + path, git('rev-parse', 'HEAD')])
+        const grep = await call(agent, 'grep', { pattern: '^gitdir:', path: '.git' })
         assert.equal(grep.matches.length, 1)
+        assert.ok(grep.matches[0].line.includes(item.linux + '/.git/worktrees/'))
+        const other = item.distro === 'Ubuntu' ? 'Ubuntu-24.04' : 'Ubuntu'
+        const foreign = '//wsl$/' + other + item.linux
+        for (const name of ['grep', 'glob']) {
+          await assert.rejects(call(agent, name, { pattern: 'x', path: foreign }), /path names .* but this search runs in/)
+        }
+        await assert.rejects(call(agent, 'bash', { command: 'pwd', description: 'Reject another distribution', workdir: foreign }),
+          /workdir names .* but this shell runs in/)
       }
+      await check(tool, toolPath)
       await call(tool, 'exit_worktree', {})
-      assert.equal(ctx.workingDirectory.get(tool.session), root)
+      samePath(ctx.workingDirectory.get(tool.session), root)
       const agent = await create('-panel')
       const { session } = agent
       const panel = ctx.forgePanel
       await panel.requestWorktree(session, null, 'parallel', signal)
       await ctx.waterfall('agent/pre-step', { agent, step: 1, signal }, async () => ({ kind: 'accept', messages: [] }))
-      assert.equal(ctx.workingDirectory.get(session), join(root, relative))
+      samePath(ctx.workingDirectory.get(session), join(root, relative))
+      await check(agent, relative)
       item.verify()
       const marker = 'only-' + index + '.txt'
       item.change(marker)
@@ -90,6 +114,7 @@ export async function parallelWorktrees(ctx, fixture, call, signal, windowsRoot,
       assert.equal(item.present(), false)
       await ctx.workspaceRegistry.unarchiveSession(session.id)
       await panel.restoreWorktree(session, signal)
+      await check(agent, relative)
       item.verify()
       assert.equal(git('-C', relative, 'branch', '--show-current'), 'parallel')
       assert.doesNotMatch(git('worktree', 'list', '--porcelain'), /prunable/)
@@ -102,6 +127,10 @@ export async function parallelWorktrees(ctx, fixture, call, signal, windowsRoot,
     }
     console.log('Two WSL2 distributions, two non-root users and Windows in one host: tools, Forge, archive and restore OK')
   } finally {
+    for (const [i, key] of ['DSH_WSL_DISTRO', 'DSH_WSL_USER'].entries()) {
+      if (saved[i] === undefined) delete process.env[key]
+      else process.env[key] = saved[i]
+    }
     for (const cleanup of release.reverse()) cleanup()
   }
 }

@@ -9,6 +9,7 @@
  */
 
 import { test } from 'node:test'
+import { workspaceStore } from './support/workspace-store.ts'
 import assert from 'node:assert/strict'
 import { apply, outcomeOf, renderRead, TOOL_NAME } from '../src/host/wsl-jobs.ts'
 import { fakeContext } from './support/fake-context.ts'
@@ -197,7 +198,7 @@ test('the producer runs through this world\u2019s shell, with the caller\u2019s 
   assert.ok(request !== undefined, 'the shell was asked to resolve one request')
   assert.equal(request.command, 'pwd')
   assert.equal(request.workdir, '/tmp')
-  assert.deepEqual(request.dshEnv, { DSH_SESSION_ID: 's' }, 'managed DSH_* facts ride along')
+  assert.deepEqual(request.dshEnv, { DSH_SESSION_ID: 's', DSH_WSL_DISTRO: 'Ubuntu' }, 'managed DSH_* facts ride along')
   // The shell executor honours `timeoutMs` unless the spec says otherwise
   // (`src/shell.ts`'s `spawnExecution` arms a deadline for every policy but
   // `'none'`). Before issue #51 the background path ignored timeouts entirely;
@@ -362,4 +363,18 @@ test('a queued job captures the checkout at dispatch and keeps its own directory
   await tool.execute({ command: 'pwd' }, EXEC)
   for (const job of calls.started) job.run()
   assert.deepEqual(calls.resolved.map(request => request.workdir), [checkout + '\\docs', base])
+})
+
+test('background jobs capture the root registration for a custom pool and Linux workdirs', async t => {
+  const base = EXEC.agent.session.header.cwd
+  workspaceStore(t, { [base]: { username: 'daemon' } })
+  const { calls, tool } = harness({ directory: () => base + '/trees/topic' })
+  for (const workdir of ['docs', '/tmp']) await tool.execute({ command: 'pwd', workdir }, EXEC)
+  for (const job of calls.started) job.run()
+  assert.equal(calls.resolved.length, 2)
+  for (const request of calls.resolved) {
+    assert.deepEqual(request.dshEnv, { DSH_SESSION_ID: 's', DSH_WSL_DISTRO: 'Ubuntu', DSH_WSL_USER: 'daemon' })
+  }
+  await assert.rejects(tool.execute({ command: 'pwd', workdir: '//wsl$/Other/tmp' }, EXEC), /distribution or user/)
+  assert.equal(calls.started.length, 2)
 })

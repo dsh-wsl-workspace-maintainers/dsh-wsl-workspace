@@ -4,6 +4,7 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { symbols } from '@deepseek-ai/cordis'
+import { sameDistro } from './paths.ts'
 import { traceReference } from './reference-trace.ts'
 
 export type ReferenceBinding =
@@ -29,9 +30,10 @@ export function observeReferenceDistro(distro: string, sessionId = execution.get
   if (!sessionId || !distro || distro === '.' || distro === '..' || /[\\/\x00-\x1f]/.test(distro)) return
   const previous = bindings.get(sessionId)
   if (previous === undefined && bindings.size >= MAX_SESSIONS) return
-  bindings.set(sessionId, previous?.status === 'ambiguous'
-    || (previous?.status === 'bound' && previous.distro !== distro)
-    ? { status: 'ambiguous' } : { status: 'bound', distro })
+  if (!previous) bindings.set(sessionId, { status: 'bound', distro })
+  else if (previous.status === 'bound' && !sameDistro(previous.distro, distro)) {
+    bindings.set(sessionId, { status: 'ambiguous' })
+  }
   const next = bindings.get(sessionId)!
   if (previous === undefined || previous.status !== next.status) {
     traceReference({ sourceSessionId: sessionId, stage: next.status === 'ambiguous' ? 'world-ambiguous' : stage, distro })

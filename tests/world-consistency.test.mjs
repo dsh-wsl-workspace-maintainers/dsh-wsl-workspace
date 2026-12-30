@@ -254,6 +254,30 @@ test('every provider derives the same world for the same cwd, or refuses out lou
   assert.deepEqual(disagreements, [], `world decisions disagree:\n  ${disagreements.join('\n  ')}`)
 })
 
+test('a drive username travels only with its own distribution, even without session env', () => {
+  const saved = [process.env.DSH_WSL_DISTRO, process.env.DSH_WSL_USER]
+  try {
+    delete process.env.DSH_WSL_DISTRO
+    delete process.env.DSH_WSL_USER
+    const spec = buildSessionSpec(PROBE_CONFIG, DRIVE_CWD)
+    assert.deepEqual(spec.argv.slice(0, 5), ['wsl.exe', '-d', DRIVE_DISTRO, '-u', 'g1user'])
+    assert.equal(spec.env.DSH_WSL_DISTRO, DRIVE_DISTRO)
+    assert.equal(spec.env.DSH_WSL_USER, 'g1user')
+    process.env.DSH_WSL_DISTRO = DRIVE_DISTRO
+    process.env.DSH_WSL_USER = 'ambient'
+    const override = buildSessionSpec({ ...PROBE_CONFIG, distro: 'Configured' }, DRIVE_CWD)
+    assert.equal(override.argv.includes('-u'), false)
+    assert.equal(override.env.DSH_WSL_USER, undefined)
+    assert.equal(resolveTarget(DRIVE_CWD, 'Configured').username, undefined)
+    assert.equal(resolveTarget(DRIVE_CWD, DRIVE_DISTRO).username, 'g1user')
+  } finally {
+    for (const [i, key] of ['DSH_WSL_DISTRO', 'DSH_WSL_USER'].entries()) {
+      if (saved[i] === undefined) delete process.env[key]
+      else process.env[key] = saved[i]
+    }
+  }
+})
+
 test('the registry arithmetic bites in both directions', async () => {
   // Mutation control for the gate's own logic, in the shape `client-classnames` established: the table
   // is empty today (the two cells it used to carry were closed by the product change behind #101), so
@@ -367,7 +391,7 @@ const WORLD_REGISTRY = [
   {
     file: 'src/host/wsl-relay.ts',
     why: 'module-level code spawns wsl.exe at load, so importing it here would start a distribution; the '
-      + 'Linux cwd it derives is the same `windowsToMntPath(cwd) ?? parseWslUnc(cwd)` chain the probed providers use, and #86\'s patch made the search twin match it',
+      + 'Linux cwd is derived by hostDirectory and the PTY launch is exercised by relay-real.mjs',
   },
   {
     file: 'src/host/pty-readiness.ts',
@@ -406,7 +430,7 @@ function worldImporters(root = join(repoRoot, 'src')) {
       if (!/\.(ts|tsx)$/.test(name)) continue
       const source = readFileSync(full, 'utf8')
       if (!/from\s+'[^']*shared\/paths(\.ts)?'/.test(source)) continue
-      if (!/parseWslUnc|windowsToMntPath|mntToWindowsPath|isWslUnc|uncToLinux|joinUnc/.test(source)) continue
+      if (!/hostDirectory|linuxDirectory|parseWslUnc|windowsToMntPath|mntToWindowsPath|isWslUnc|uncToLinux|joinUnc/.test(source)) continue
       found.push(full.slice(root.length + 1).replace(/\\/g, '/'))
     }
   }

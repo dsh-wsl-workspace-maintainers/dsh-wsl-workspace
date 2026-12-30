@@ -9,6 +9,9 @@
  */
 
 import { sessionDirectory, jobDirectory } from '../src/shared/session-directory.ts'
+import { buildSessionSpec, PROBE_CONFIG } from '../src/host/wsl-bash-tool.ts'
+import { worktreeCommand } from '../src/host/wsl-worktree-context.ts'
+import { backendCwd } from '../src/host/wsl-terminal-tool.ts'
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -472,6 +475,15 @@ describe('apply', () => {
     assert.deepEqual(Object.keys(grep.output).sort(), ['presentationMeta', 'render', 'schema'])
   })
 
+  it('rejects cross-distribution grep and glob before starting the search', async () => {
+    const { ctx, tools } = registry()
+    apply(ctx, { ...CONFIG, wslPath: 'must-never-start' })
+    const exec = { agent: { session: { header: { cwd: '//wsl$/Ubuntu/work' } } } }
+    for (const name of ['grep', 'glob']) {
+      await assert.rejects(mustGet(tools, name).execute({ pattern: 'x', path: '//wsl$/Debian/work' }, exec), /Debian.*Ubuntu/)
+    }
+  })
+
   it('does nothing when the tools registry is absent', () => {
     assert.doesNotThrow(() => apply(fakeContext({}), CONFIG))
   })
@@ -558,11 +570,76 @@ it('linked checkout lookups inherit the workspace account but never switch users
     const session = { header: { cwd: root } }
     let current = tree
     const ctx = fakeContext({ workingDirectory: { get: () => current } })
-    assert.equal(resolveTarget(sessionDirectory(ctx, session), undefined)?.username, 'daemon')
-    assert.equal(resolveTarget(jobDirectory(tree, 'docs'), undefined)?.username, 'daemon')
+    assert.equal(resolveTarget(sessionDirectory(ctx, session), undefined, root)?.username, 'daemon')
+    assert.equal(resolveTarget(jobDirectory(tree, 'docs'), undefined, root)?.username, 'daemon')
     assert.equal(resolveTarget(root + '\\ordinary-project', undefined)?.username, undefined)
     current = other
     assert.throws(() => sessionDirectory(ctx, session), /distribution or user/)
     assert.throws(() => jobDirectory(tree, '../second'), /distribution or user/)
+  })
+})
+
+const registered = '\\\\wsl.localhost\\Ubuntu\\home\\Project'
+const alias = '//wsl$/ubuntu/home/Project'
+for (const [name, root, folder, ambient, configured] of [
+  ['legacy share and distro case', alias, '.agents/worktrees', '', ''],
+  ['custom pool', registered, 'trees', '', ''],
+  ['foreign host user', registered, '.agents/worktrees', 'Debian', ''],
+  ['foreign host and configured distro', registered, '.agents/worktrees', 'Debian', 'Debian'],
+  ['same distro, different host account', registered, 'trees', 'ubuntu', ''],
+] as const) {
+  it('Git, persistent Bash and search agree on the checkout and user: ' + name, () => {
+    withStore({ [registered]: { username: 'daemon' } }, () => {
+      const saved = [process.env.DSH_WSL_DISTRO, process.env.DSH_WSL_USER]
+      try {
+        process.env.DSH_WSL_DISTRO = ambient
+        process.env.DSH_WSL_USER = ambient ? 'nobody' : ''
+        const tree = root + '/' + folder + '/topic'
+        const cwd = sessionDirectory(fakeContext({ workingDirectory: { get: () => tree } }), { header: { cwd: root } })
+        assert.equal(cwd, tree)
+        const git = worktreeCommand(tree, ['git', 'status'], {})
+        const bash = buildSessionSpec({ ...PROBE_CONFIG, distro: configured }, root, 'review', cwd)!
+        const search = resolveTarget(cwd, configured, root)!
+        const expected = ['ubuntu', 'daemon', '/home/Project/' + folder + '/topic']
+        for (const argv of [git, bash.argv]) {
+          const at = (flag: string) => argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined
+          assert.deepEqual([at('-d')?.toLowerCase(), at('-u'), at('--cd')], expected)
+        }
+        assert.deepEqual([search.distro.toLowerCase(), search.username, search.linuxCwd], expected)
+        assert.equal(bash.env.DSH_WSL_USER, 'daemon')
+      } finally {
+        for (const [i, key] of ['DSH_WSL_DISTRO', 'DSH_WSL_USER'].entries()) {
+          if (saved[i] === undefined) delete process.env[key]
+          else process.env[key] = saved[i]
+        }
+      }
+    })
+  })
+}
+
+it('refuses a foreign explicit UNC target before translation for search, jobs and terminals', () => {
+  const foreign = '//wsl$/Debian/home/Project'
+  assert.throws(() => linuxTarget(foreign, 'Ubuntu'), /Debian.*Ubuntu/)
+  assert.throws(() => backendCwd(foreign, registered), /Debian.*Ubuntu/)
+  assert.throws(() => jobDirectory(registered, foreign), /distribution or user/)
+  assert.equal(linuxTarget(alias, 'Ubuntu'), '/home/Project')
+})
+
+it('does not import a foreign ambient user into an unregistered UNC, or fold Linux case', () => {
+  withStore({ [registered]: { username: 'daemon' } }, () => {
+    const saved = [process.env.DSH_WSL_DISTRO, process.env.DSH_WSL_USER]
+    try {
+      process.env.DSH_WSL_DISTRO = 'Debian'
+      process.env.DSH_WSL_USER = 'nobody'
+      const other = alias.toLowerCase()
+      assert.equal(worktreeCommand(other, ['git', 'status'], {}).includes('-u'), false)
+      assert.equal(buildSessionSpec({ ...PROBE_CONFIG, distro: '' }, other)!.argv.includes('-u'), false)
+      assert.equal(resolveTarget(other, undefined)?.username, undefined)
+    } finally {
+      for (const [i, key] of ['DSH_WSL_DISTRO', 'DSH_WSL_USER'].entries()) {
+        if (saved[i] === undefined) delete process.env[key]
+        else process.env[key] = saved[i]
+      }
+    }
   })
 })

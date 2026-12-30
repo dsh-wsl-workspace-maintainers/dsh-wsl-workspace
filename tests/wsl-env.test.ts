@@ -14,7 +14,13 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { READINESS_COPY_KEY, READINESS_KEYS, bridgeReadiness, readinessReassertion } from '../src/shared/wsl-env.ts'
+import { READINESS_COPY_KEY, READINESS_KEYS, bridgeReadiness, readinessReassertion, setShellTarget } from '../src/shared/wsl-env.ts'
+
+test('a target switch removes stale user bindings and retains unrelated WSLENV flags', () => {
+  const env = { WSLENV: 'KEEP/p:DSH_WSL_DISTRO:DSH_WSL_USER/u', dsh_wsl_user: 'old', DSH_WSL_DISTRO: 'Old' }
+  setShellTarget(env, 'New', undefined)
+  assert.deepEqual(env, { WSLENV: 'KEEP/p', DSH_WSL_DISTRO: 'New' })
+})
 
 test('the contract keys are named when the host injected them', () => {
   const merged = bridgeReadiness({ PATH: 'C:\\Windows', PS1: 'dsh> ', PROMPT_COMMAND: 'printf x' })

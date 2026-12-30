@@ -238,6 +238,15 @@ jobs:
           Remove-Item Env:DSH_TEST_WSL_DISTRO
           $env:DSH_TEST_WORKTREE_MATRIX = '1'
           npm run test:worktree
+      - name: Fetch the selected public PR branch in restricted WSL and reopen it
+        if: github.event_name == 'pull_request' && !github.event.repository.private && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          DSH_TEST_WSL_DISTRO: Ubuntu
+          DSH_TEST_WORKTREE_PR: ${{ github.event.pull_request.html_url }}
+          DSH_TEST_WORKTREE_HEAD: ${{ github.event.pull_request.head.sha }}
+          DSH_TEST_WORKTREE_FROM: refs/remotes/origin/${{ github.event.pull_request.head.ref }}
+          DSH_TEST_WORKTREE_FILE: src/host/wsl-worktree-router.ts
+        run: npm run test:worktree
       - uses: actions/upload-artifact@v4
         if: always()
         with:

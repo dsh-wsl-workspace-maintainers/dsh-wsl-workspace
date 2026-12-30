@@ -30,7 +30,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 
-import { joinUnc, parseWslUnc, windowsToMntPath } from '../shared/paths.ts'
+import { joinUnc, parseWslUnc, sameDistro, windowsToMntPath } from '../shared/paths.ts'
 import { getWindowsWorkspace } from '../shared/wsl-credentials.ts'
 
 /** The tool name this plugin registers. */
@@ -168,10 +168,14 @@ const READ_LINES = 40
  */
 export function backendCwd(requested: string | undefined, sessionCwd: string | undefined): string | undefined {
   if (requested === undefined || requested === '') return sessionCwd
-  if (parseWslUnc(requested) !== null || /^[A-Za-z]:[\\/]/.test(requested)) return requested
   const unc = sessionCwd === undefined ? null : parseWslUnc(sessionCwd)
   const stored = unc === null && sessionCwd !== undefined ? getWindowsWorkspace(sessionCwd) : undefined
   const distro = unc !== null ? unc.distro : stored?.distro
+  const explicit = parseWslUnc(requested)
+  if (explicit && distro && !sameDistro(explicit.distro, distro)) {
+    throw new Error('wsl_terminal: cwd names ' + explicit.distro + ' but this session runs in ' + distro)
+  }
+  if (explicit || windowsToMntPath(requested)) return requested
   if (distro === undefined || distro === '') {
     throw new Error(`wsl_terminal: "${requested}" is a Linux path but this session's workspace names no distribution (not a WSL UNC path, and no stored /mnt/<drive> registration), so it cannot be translated — pass an absolute WSL path (\\\\wsl.localhost\\<distro>\\…) or a Windows drive path`)
   }

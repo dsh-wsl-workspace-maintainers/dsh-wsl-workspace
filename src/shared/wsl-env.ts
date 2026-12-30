@@ -30,11 +30,20 @@
  * @module dsh-wsl-workspace/shared/wsl-env
  */
 
-/**
- * The keys that carry the readiness contract. Prompt text, not paths, so none of
- * them may get the `/p` translation flag — that would rewrite the value as a
- * `/mnt/<drive>` path on the way in.
- */
+/** Keep the Windows child and WSLENV consistent with the selected -d and -u, even after a UNC override. */
+export function setShellTarget(env: Record<string, string>, distro: string, user: string | undefined): void {
+  // Windows environment names are case-insensitive, while the merged JS object is not.
+  for (const key of Object.keys(env)) {
+    if (/^DSH_WSL_(DISTRO|USER)$/i.test(key)) delete env[key]
+  }
+  env.DSH_WSL_DISTRO = distro
+  if (user) env.DSH_WSL_USER = user
+  if (env.WSLENV) {
+    env.WSLENV = env.WSLENV.split(':').filter(key => !/^DSH_WSL_(DISTRO|USER)(\/|$)/i.test(key)).join(':')
+  }
+}
+
+/** Prompt text must cross WSLENV verbatim, without path translation. */
 export const READINESS_KEYS: readonly string[] = ['PS1', 'PROMPT_COMMAND']
 
 /**

@@ -2,6 +2,18 @@
 
 > **Repository-only paths.** The package publishes `lib/`, `native/wsl-observe.cs`, `vendor/landlock/`, `cordis.patch.yml`, both READMEs, this file, both CHANGELOGs, `LICENSE`, `NOTICE` and `docs/driving.*`. Commands referring to `src/`, `tests/`, `scripts/`, `ci/` or the rest of `docs/` require the repository checkout.
 
+## Remote worktree selection
+
+With a public GitHub PR and the authenticated GitHub CLI, set `DSH_TEST_WORKTREE_PR` to the PR URL,
+`DSH_TEST_WORKTREE_FROM` to its full `refs/remotes/origin/<branch>` name and
+`DSH_TEST_WORKTREE_FILE` to a tracked file unique to that checkout. Run `npm run test:worktree`.
+The fixture begins on an unrelated commit with a stale remote-tracking ref. It checks cancellation,
+fetch, checkout identity, the file's blob hash, clean status and a second profile boot. Only use a
+trusted repository. The test never pushes or updates the PR. Set `DSH_TEST_WSL_DISTRO` for WSL.
+On same-repository public PRs, CI uses the event head as the expected commit and fetches anonymously.
+The separate parallel test uses a custom pool, a legacy UNC spelling, conflicting host settings,
+two WSL distributions and a native Windows control. Restricted WSL commands require Landlock.
+
 ## Idle refresh on WSL2
 
 On a Windows machine with WSLg enabled, set `DSH_TEST_WSL_DISTRO` to the name of an unused, stopped test distribution and run `npm run test:wsl-idle`. The test refuses an active distribution. It creates a temporary tree under `/tmp`, measures discovery at the 4096-directory limit, checks external edits after 61 seconds, waits for natural shutdown and repeats reads using a stale positive status. It checks for share access and wakeups before explicitly restarting the guest to verify recovery. Cleanup removes only its own fixture.

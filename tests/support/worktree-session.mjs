@@ -19,6 +19,23 @@ const { namespace: { SESSION_FORMAT_VERSION } } = await hostModule('@deepseek-ai
 const distro = process.env.DSH_TEST_WSL_DISTRO
 if (process.platform !== 'win32') throw new Error('This integration check requires Windows')
 const phase = process.argv[2]
+const reviewRef = process.env.DSH_TEST_WORKTREE_FROM
+const reviewFile = process.env.DSH_TEST_WORKTREE_FILE
+const reviewUrl = process.env.DSH_TEST_WORKTREE_PR
+// The Windows CI runner fetches a public ref anonymously. Its event payload
+// supplies the oracle, so no GitHub CLI credential is needed by the WSL test.
+const eventHead = process.env.DSH_TEST_WORKTREE_HEAD
+if (reviewRef) {
+  assert.match(reviewRef, /^refs\/remotes\/origin\/[A-Za-z0-9_][A-Za-z0-9_./-]*$/)
+  assert.match(reviewUrl ?? '', /^https:\/\/github\.com\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+\/pull\/[1-9]\d*$/)
+  assert.match(reviewFile ?? '', /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/)
+  if (eventHead) {
+    assert.equal(process.env.GITHUB_ACTIONS, 'true')
+    assert.match(eventHead, /^[0-9a-f]{40}$/)
+    assert.equal(reviewUrl.split('/pull/')[0], 'https://github.com/' + process.env.GITHUB_REPOSITORY)
+  }
+  assert.ok(!reviewFile.split('/').some(part => ['.', '..', '.git'].includes(part)))
+}
 // The Windows runner can spell TEMP with a short (8.3) alias. Git and the
 // native worktree service return canonical paths, including the long name.
 const scratch = phase ? process.env.DSH_HOME : realpathSync.native(mkdtempSync(join(tmpdir(), 'test-worktrees-')))
@@ -54,7 +71,9 @@ function profilePatch(mode) {
     ['sandbox-policy', { mode, workspaceRoot: root }], ['sandbox-local'],
   ]
   const insert = config.map(([id, config]) => ({ id, name: '@deepseek-ai/dsh-' + id, config }))
-  return yaml.dump([{ insert }])
+  return yaml.dump(phase === 'matrix'
+    ? [{ insert }, { id: 'worktree', config: { directory: 'trees' } }]
+    : [{ insert }])
 }
 
 async function run() {
@@ -103,7 +122,7 @@ async function run() {
     assert.match(url, /^https:\/\/github\.com\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+\/pull\/[1-9]\d*$/)
     const panel = ctx.forgePanel
     const registry = ctx.forgeSession
-    if (phase !== 'restart') registry.track(session, url)
+    if (phase !== 'restart' && phase !== 'reopen-review') registry.track(session, url)
     const binding = () => registry.changeRequests(session).find(entry => entry.url === url)
     assert.ok(binding()?.ref, 'missing persisted change-request binding')
     const stop = registry.watch(session, () => {})
@@ -121,6 +140,7 @@ async function run() {
       const diff = await panel.changeRequestDiff(session, url, null, signal)
       assert.ok(diff.files.length > 0 && diff.headSha === headSha)
       console.log('Read-only native Forge binding, head, checks, commits and diff OK', commits.commits.length, diff.files.length)
+      return headSha
     } finally { stop() }
   }
   let ok = false
@@ -200,7 +220,7 @@ async function run() {
       // and subprocess service, without a model or a change to the user's profile.
       for (const module of ['wsl-bash-tool', 'wsl-search']) {
         const { apply } = await import('../../lib/' + module + '.js')
-        await ctx.plugin({ apply })
+        await ctx.plugin({ apply }, phase === 'matrix' ? { distro: 'Ubuntu' } : {})
       }
     }
     const checkShell = async (agent, directory, workdir) => {
@@ -214,6 +234,40 @@ async function run() {
       assert.equal(distro, undefined)
       const { parallelWorktrees } = await import('./worktree-parallel.mjs')
       await parallelWorktrees(ctx, fixture, call, signal, root, git)
+      ok = true
+      return
+    } else if (phase === 'review' || phase === 'reopen-review') {
+      const agent = await fixture('remote-review', phase === 'reopen-review')
+      const { session } = agent
+      const expected = eventHead ?? await remote(session)
+      const local = git('rev-parse', 'HEAD')
+      assert.notEqual(local, expected)
+      assert.equal(git('ls-tree', '--name-only', 'HEAD', '--', reviewFile), '')
+      const checkout = '.agents/worktrees/review'
+      if (phase === 'review') {
+        const before = () => [git('worktree', 'list', '--porcelain'), git('show-ref', '--heads'), git('rev-parse', reviewRef)]
+        const initial = before()
+        assert.equal(initial[2], local, 'start with a stale remote-tracking ref')
+        await panel.requestWorktree(session, reviewRef, 'cancel-review', signal)
+        await panel.cancelWorktree(session, signal)
+        assert.deepEqual(before(), initial)
+        assert.equal(ctx.workingDirectory.get(session), root)
+        await panel.requestWorktree(session, reviewRef, 'review', signal)
+        await ctx.waterfall('agent/pre-step', { agent, step: 1, signal }, async () => ({ kind: 'accept', messages: [] }))
+      }
+      assert.equal(ctx.workingDirectory.get(session), join(root, checkout))
+      assert.equal(git('rev-parse', reviewRef), expected)
+      assert.equal(git('-C', checkout, 'rev-parse', 'HEAD'), expected)
+      assert.equal(git('-C', checkout, 'branch', '--show-current'), 'review')
+      assert.equal(git('-C', checkout, 'hash-object', '--', reviewFile), git('rev-parse', expected + ':' + reviewFile))
+      assert.equal(git('-C', checkout, 'status', '--porcelain'), '')
+      assert.doesNotMatch(git('worktree', 'list', '--porcelain'), /prunable/)
+      if (distro) {
+        assert.equal(git('-C', checkout, 'rev-parse', '--show-toplevel'), linux + '/' + checkout)
+        assert.ok(git('-C', checkout, 'rev-parse', '--absolute-git-dir').startsWith(linux + '/.git/worktrees/'))
+        await checkShell(agent, linux + '/' + checkout)
+      }
+      console.log('Verified selected remote branch, local HEAD, checkout HEAD and unique file', phase, local, expected, reviewFile)
       ok = true
       return
     } else if (phase === 'remote') {
@@ -330,13 +384,18 @@ if (phase) {
     git('add', 'example.txt')
     git('-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid', 'commit', '-q', '-m', 'initial')
     git('branch', 'existing')
+    if (reviewRef) {
+      git('remote', 'add', 'origin', reviewUrl.split('/pull/')[0] + '.git')
+      git('update-ref', reviewRef, 'HEAD')
+    }
     mkdirSync(modules, { recursive: true })
     for (const [name, target] of [['@deepseek-ai', hostScope], ['dsh-wsl-workspace', repoRoot]]) {
       const path = join(modules, name)
       symlinkSync(target, path, 'junction')
       links.push(path)
     }
-    const steps = process.env.DSH_TEST_WORKTREE_MATRIX ? ['matrix']
+    const steps = reviewRef ? ['review', 'reopen-review']
+      : process.env.DSH_TEST_WORKTREE_MATRIX ? ['matrix']
       : process.env.DSH_TEST_ONLY_REMOTE ? ['remote'] : ['bare', ...(distro ? ['denied'] : []), 'create', 'restart']
     for (const step of steps) {
       const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url), step], {

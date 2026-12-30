@@ -70,10 +70,10 @@ import {
 } from '@deepseek-ai/dsh-tool-fs-search'
 import type { RetainedItems } from '@deepseek-ai/dsh-output-retention'
 import type { SpillRef } from '@deepseek-ai/dsh-spill'
-import { isAbsoluteLinuxPath, parseWslUnc, windowsToMntPath } from '../shared/paths.ts'
+import { isAbsoluteLinuxPath, parseWslUnc, sameDistro, windowsToMntPath } from '../shared/paths.ts'
 import { decodeWslOutput, defaultDistroSync } from '../shared/wsl.ts'
 import { observeReferenceDistro } from '../shared/reference-world.ts'
-import { getWindowsWorkspace, getWorkspaceUsername } from '../shared/wsl-credentials.ts'
+import { workspaceTarget } from '../shared/wsl-credentials.ts'
 
 /**
  * The fixed `grep` script the distribution runs. Model-controlled values arrive
@@ -774,37 +774,22 @@ export interface WslSearchTarget {
  * the registration the dialog wrote.
  * @param cwd - the calling session's cwd.
  * @param configured - the world's configured distribution, when any.
- * @param workspace - original drive registration when the Session moved to a checkout.
+ * @param workspace - the session root owns the registration even after a checkout move.
  * @returns the target, or undefined when the cwd is not in a WSL world.
  */
 export function resolveTarget(cwd: string | undefined, configured: string | undefined, workspace = cwd): WslSearchTarget | undefined {
   if (cwd === undefined || cwd === '') return undefined
   const unc = parseWslUnc(cwd)
-  if (unc !== null) {
-    const linuxCwd = unc.linuxPath === '' ? '/' : unc.linuxPath
-    const username = getWorkspaceUsername(cwd)
-    return { distro: unc.distro, linuxCwd, ...username === undefined ? {} : { username } }
-  }
-  const wanted = configured !== undefined && configured.trim() !== '' ? configured.trim() : undefined
-  if (isAbsoluteLinuxPath(cwd)) {
-    const distro = wanted ?? defaultDistroSync()
-    if (distro === undefined || distro === '') return undefined
-    return { distro, linuxCwd: cwd }
-  }
-  // A Windows-drive cwd is the third WSL world this plugin serves: 9P cannot export drvfs, so
-  // such a workspace registers under its drive path and the path itself names no distribution.
-  // The distribution is therefore read from that registration, in the same order the persistent
-  // shell walks it (src/host/wsl-relay.ts: configured → stored entry → registry default), so
-  // `grep` searches the distribution the session's `bash` is running in rather than whichever
-  // one the registry happens to call default. Anything that is not a drive path at all — a
-  // relative or foreign cwd — still has no world to search and stays refused.
   const mnt = windowsToMntPath(cwd)
-  if (mnt === null) return undefined
-  const stored = getWindowsWorkspace(workspace ?? cwd)
-  const distro = wanted ?? stored?.distro ?? defaultDistroSync()
+  const linuxCwd = unc?.linuxPath ?? mnt ?? (isAbsoluteLinuxPath(cwd) ? cwd : undefined)
+  if (linuxCwd === undefined) return undefined
+  const target = workspaceTarget(workspace, configured)
+  if (unc && !sameDistro(unc.distro, target.distro)) {
+    throw new SearchError('Search checkout belongs to another distribution', 'SEARCH_FAILED')
+  }
+  const distro = target.distro ?? defaultDistroSync()
   if (distro === undefined || distro === '') return undefined
-  const username = stored?.username
-  return { distro, linuxCwd: mnt, ...username === undefined || username === '' ? {} : { username } }
+  return target.username ? { distro, linuxCwd, username: target.username } : { distro, linuxCwd }
 }
 
 /**
@@ -815,12 +800,18 @@ export function resolveTarget(cwd: string | undefined, configured: string | unde
  * empty — is used as typed and resolved by the distribution against the session
  * workdir.
  * @param path - the tool call's `path`, when given.
+ * @param distro - the search process cannot follow a path into a different distribution.
  * @returns the script's `target` parameter.
  */
-export function linuxTarget(path: string | undefined): string {
+export function linuxTarget(path: string | undefined, distro?: string): string {
   if (path === undefined) return ''
   const unc = parseWslUnc(path)
-  if (unc !== null) return unc.linuxPath === '' ? '/' : unc.linuxPath
+  if (unc !== null) {
+    if (distro && !sameDistro(unc.distro, distro)) {
+      throw new SearchError(`path names ${unc.distro} but this search runs in ${distro}`, 'SEARCH_FAILED')
+    }
+    return unc.linuxPath
+  }
   return windowsToMntPath(path) ?? path
 }
 
@@ -1058,20 +1049,24 @@ function registerGrep(ctx: Context, tools: ToolsRegistryFace, config: ResolvedCo
       if (target === undefined) {
         throw new SearchError('grep is only available in a WSL workspace session', 'SEARCH_FAILED')
       }
+      const searchPath = linuxTarget(input.path, target.distro)
       observeReferenceDistro(target.distro)
       // GNU grep's `--include` matches file NAMES; a path-shaped filter (`src/*.ts`,
       // ripgrep semantics) is therefore applied here, over the relative path, and
       // no in-distro filter is passed at all — repeated includes are OR-ed, so
       // mixing the two would silently drop the path-shaped half.
       const globs = expandBraces(input.include ?? '')
-      const pathShaped = globs.filter(glob => glob.includes('/'))
+      const needsRoot = globs.some(glob => glob.includes('/'))
+      const filters = needsRoot ? globs.map(glob => ({
+        pattern: globToRegExp(glob), byPath: glob.includes('/'),
+      })) : []
       const argv = buildWslArgv(
         target,
         GREP_SCRIPT,
         [
           input.pattern,
-          pathShaped.length > 0 ? '' : globs.join('\n'),
-          linuxTarget(input.path),
+          needsRoot ? '' : globs.join('\n'),
+          searchPath,
           String(config.rawOutputMaxBytes + 1),
         ],
       )
@@ -1086,10 +1081,10 @@ function registerGrep(ctx: Context, tools: ToolsRegistryFace, config: ResolvedCo
       const matches: GrepMatch[] = parseGrepRecords(stdout.subarray(end + 1))
         .map(record => ({ ...record, path: posix.resolve(root, record.path) }))
         .filter((record) => {
-          if (pathShaped.length === 0) return true
-          const relative = posix.relative(target.linuxCwd, record.path)
-          const candidate = relative.startsWith('..') ? record.path : relative
-          return pathShaped.some(glob => matchGlob(glob, candidate))
+          if (!needsRoot) return true
+          const name = posix.basename(record.path)
+          const relative = posix.relative(root, record.path) || name
+          return filters.some(({ pattern, byPath }) => pattern.test(byPath ? relative : name))
         })
         .map(record => ({
           path: displayPath(record.path, target.linuxCwd),
@@ -1167,11 +1162,12 @@ function registerGlob(ctx: Context, tools: ToolsRegistryFace, config: ResolvedCo
       if (target === undefined) {
         throw new SearchError('glob is only available in a WSL workspace session', 'SEARCH_FAILED')
       }
+      const searchPath = linuxTarget(input.path, target.distro)
       observeReferenceDistro(target.distro)
       const argv = buildWslArgv(
         target,
         GLOB_SCRIPT,
-        [linuxTarget(input.path), String(config.rawOutputMaxBytes + 1)],
+        [searchPath, String(config.rawOutputMaxBytes + 1)],
       )
       const run = await runInDistro(argv, config.wslPath, config.timeoutMs, config.rawOutputMaxBytes, exec.signal)
       const stdout = acceptRun(run, 'glob', config.rawOutputMaxBytes)

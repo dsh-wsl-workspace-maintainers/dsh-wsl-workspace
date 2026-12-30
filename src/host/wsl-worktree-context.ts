@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto'
 import { PassThrough, Transform } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { posix, win32 } from 'node:path'
-import { assertShareSpellable, isValidWslUsername, joinUnc, parseWslUnc, windowsToMntPath } from '../shared/paths.ts'
+import { assertShareSpellable, isValidWslUsername, joinUnc, parseWslUnc, sameDistro, windowsToMntPath } from '../shared/paths.ts'
 import { worktreeUsername } from '../shared/wsl-credentials.ts'
 
 interface World {
@@ -30,13 +30,13 @@ function world(path: string): World | undefined {
   const unc = parseWslUnc(path)
   if (unc === null) return undefined
   if (!/^[a-z0-9][a-z0-9._ -]*$/i.test(unc.distro)) throw new Error('Invalid worktree distribution')
-  const username = worktreeUsername(path) ?? (process.env.DSH_WSL_USER || undefined)
+  const username = worktreeUsername(path)
   if (username !== undefined && !isValidWslUsername(username)) throw new Error('Invalid worktree user')
   return { ...unc, username }
 }
 
 function sameWorld(left: World, right: World): void {
-  if (left.distro.toLowerCase() !== right.distro.toLowerCase() || left.username !== right.username) {
+  if (!sameDistro(left.distro, right.distro) || left.username !== right.username) {
     throw new Error('Worktree paths span different WSL distributions or users')
   }
 }

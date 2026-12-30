@@ -44,7 +44,8 @@ import type {
 } from '@deepseek-ai/dsh-subprocess'
 import { Context } from '@deepseek-ai/cordis'
 
-import { isAbsoluteLinuxPath, parseWslUnc, windowsToMntPath } from '../shared/paths.ts'
+import { hostDirectory, isAbsoluteLinuxPath } from '../shared/paths.ts'
+import { workspaceTarget, worktreeUsername } from '../shared/wsl-credentials.ts'
 import { defaultDistroSync } from '../shared/wsl.ts'
 
 /** Provider config: the distribution to run in, and where `wsl.exe` lives. */
@@ -99,6 +100,7 @@ export class TailCollector {
 /** The Linux working directory and distribution a Windows-side cwd names. */
 export interface WslLaunchTarget {
   distro: string
+  username?: string
   linuxCwd: string
 }
 
@@ -110,24 +112,15 @@ export interface WslLaunchTarget {
  * @throws when no distribution can be established, rather than guessing.
  */
 export function launchTargetOf (cwd: string, fallbackDistro: string | undefined): WslLaunchTarget {
-  const unc = parseWslUnc(cwd)
-  if (unc !== null) return { distro: unc.distro, linuxCwd: unc.linuxPath }
-  const mnt = windowsToMntPath(cwd)
-  if (mnt !== null) {
-    const distro = fallbackDistro ?? defaultDistroSync()
-    if (distro === undefined || distro === '') {
-      throw new Error(`wsl-subprocess: no distribution for ${cwd} — the workspace did not record one`)
-    }
-    return { distro, linuxCwd: mnt }
-  }
-  if (isAbsoluteLinuxPath(cwd)) {
-    const distro = fallbackDistro ?? defaultDistroSync()
-    if (distro === undefined || distro === '') {
-      throw new Error(`wsl-subprocess: no distribution for ${cwd} — the workspace did not record one`)
-    }
-    return { distro, linuxCwd: cwd }
-  }
-  throw new Error(`wsl-subprocess: ${cwd} is outside the WSL execution world`)
+  const host = hostDirectory(cwd)
+  const linuxCwd = host?.linuxPath ?? (isAbsoluteLinuxPath(cwd) ? cwd : undefined)
+  if (linuxCwd === undefined) throw new Error(`wsl-subprocess: ${cwd} is outside the WSL execution world`)
+  const target = host?.distro
+    ? { distro: host.distro, username: worktreeUsername(cwd) }
+    : workspaceTarget(cwd, fallbackDistro)
+  const distro = host?.distro ?? fallbackDistro ?? target.distro ?? defaultDistroSync()
+  if (!distro) throw new Error(`wsl-subprocess: no distribution for ${cwd} — the workspace did not record one`)
+  return target.username ? { distro, username: target.username, linuxCwd } : { distro, linuxCwd }
 }
 
 /**
@@ -146,7 +139,7 @@ export function buildWslArgv (
   target: WslLaunchTarget,
   argv: readonly string[],
 ): string[] {
-  return [wslPath, '-d', target.distro, '--cd', target.linuxCwd, '--', ...argv]
+  return [wslPath, '-d', target.distro, ...(target.username ? ['-u', target.username] : []), '--cd', target.linuxCwd, '--', ...argv]
 }
 
 /**

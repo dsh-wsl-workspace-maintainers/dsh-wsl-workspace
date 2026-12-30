@@ -1,5 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { workspaceStore } from './support/workspace-store.ts'
+import { launchTargetOf } from '../src/host/wsl-subprocess.ts'
 import { Context } from '@deepseek-ai/cordis'
 import type { ToolDispatchExecution, ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import { WslFileSystem } from '../src/fs.ts'
@@ -200,6 +202,23 @@ test('cwd-blind file tools inherit the calling session distribution', async () =
   ])
 })
 
+test('filesystem containment and reference bindings agree on distro case without folding Linux names', async () => {
+  const { observeReferenceDistro, referenceBinding } = await import('../src/shared/reference-world.ts')
+  const fs = new WslFileSystem(new Context(), { cwd: sessionCwd('Debian'), diffBasisMaxBytes: 1024 })
+  const target = (targetKey: string) => ({ targetKey } as never)
+  const root = target('//wsl$/Debian/Repo')
+  assert.equal(fs.contains(root, target('//wsl.localhost/debian/Repo/docs')), true)
+  assert.equal(fs.contains(root, target('//wsl.localhost/debian/repo/docs')), false)
+  assert.equal(fs.contains(root, target('//wsl.localhost/Alpine/Repo/docs')), false)
+  assert.equal(fs.contains(target('D:/Repo'), target('d:/repo/docs')), true)
+  assert.equal(fs.contains(target('D:/Repo'), target('//wsl$/Debian/mnt/d/Repo/docs')), false)
+  const id = 'case-alias'
+  for (const distro of ['Debian', 'debian']) observeReferenceDistro(distro, id)
+  assert.deepEqual(referenceBinding(id), { status: 'bound', distro: 'Debian' })
+  for (const distro of ['Alpine', 'Debian']) observeReferenceDistro(distro, id)
+  assert.deepEqual(referenceBinding(id), { status: 'ambiguous' })
+})
+
 test('agentless file calls retain the configured distribution fallback', async () => {
   const ctx = referenceWorldRegistry(new Context())
   await ctx.plugin(WslFileSystem, { distro: 'ConfiguredDistro' })
@@ -256,6 +275,18 @@ test('default-distro selection is observed at execution time, not recomputed by 
   } finally { cp.execFileSync = original; syncBuiltinESMExports() }
 })
 
+
+test('a registered drive selects the same file and subprocess target without a default', async t => {
+  workspaceStore(t, { 'r:\\project': { distro: 'Registered' } })
+  const cwd = 'R:/Project'
+  const ctx = referenceWorldRegistry(new Context())
+  await ctx.plugin(WslFileSystem, {})
+  await ctx.serial('agent/created', { agent: { session: { id: 'drive-session', header: { cwd } } }, source: 'create' } as never)
+  const { referenceBinding } = await import('../src/shared/reference-world.ts')
+  assert.deepEqual(referenceBinding('drive-session'), { status: 'bound', distro: 'Registered' })
+  assert.deepEqual(launchTargetOf(cwd, undefined), { distro: 'Registered', linuxCwd: '/mnt/r/Project' })
+  assert.equal(launchTargetOf(cwd, 'Configured').distro, 'Configured')
+})
 
 test('a newly composed WSL agent publishes its provider coordinate before any tool call', async () => {
   const { createScope, scopeTarget } = await import('@deepseek-ai/dsh-scope')

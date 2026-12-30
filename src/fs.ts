@@ -44,15 +44,19 @@ import type { ToolDispatchExecution, ToolExecutionResult } from '@deepseek-ai/ds
 import { resolveLinuxSymlink } from './shared/links.ts'
 import {
   assertShareSpellable,
+  hostDirectory,
   isAbsoluteLinuxPath,
   joinUnc,
   mntToWindowsPath,
   parseWslUnc,
+  sameDistro,
   windowsToMntPath,
+  workspaceKey,
 } from './shared/paths.ts'
 import { watchTarget } from './host/wsl-preview.ts'
 import { directorySignature, fileSignature } from './shared/poll-watch.ts'
 import { previewSignature } from './shared/wsl-observe.ts'
+import { getWindowsWorkspace } from './shared/wsl-credentials.ts'
 import { defaultDistroSync } from './shared/wsl.ts'
 import { inReferenceExecution, observeReferenceDistro, ownsReferenceWorld } from './shared/reference-world.ts'
 
@@ -114,7 +118,7 @@ export class WslFileSystem extends LocalFileSystem {
   private readonly distro: string | undefined
   private readonly watchPollMs: number | undefined
   private readonly observePreview = previewSignature
-  private readonly executionCwd = new AsyncLocalStorage<string | undefined>()
+  private readonly executionCwd = new AsyncLocalStorage<{ cwd: string | undefined; root: string | undefined }>()
 
   constructor(ctx: Context, config: Config) {
     // schemastery fills the defaults before construction; the parent validates
@@ -142,7 +146,7 @@ export class WslFileSystem extends LocalFileSystem {
     })
     ctx.on('tools/execute', (exec: ToolDispatchExecution, next: () => Promise<ToolExecutionResult>) => {
       const cwd = sessionDirectory(ctx, exec.agent?.session)
-      return inReferenceExecution(exec.agent?.session.id, () => this.executionCwd.run(cwd, next))
+      return inReferenceExecution(exec.agent?.session.id, () => this.executionCwd.run({ cwd, root: exec.agent?.session.header.cwd }, next))
     })
     // The 9P/drvfs substrate has no hard links and no Win32 security semantics:
     // replace the atomic-publication boundaries the parent's fsio defaults to.
@@ -201,7 +205,7 @@ export class WslFileSystem extends LocalFileSystem {
     // `observeReferenceDistro` makes conflicting evidence sticky, so one `\\wsl.localhost\Debian\…`
     // read inside an Ubuntu session would turn that session `ambiguous` for good and refuse every
     // later internal path. Reading another distribution's file is not a change of world.
-    try { observeReferenceDistro(this.distroFor(cwd ?? this.executionCwd.getStore())) } catch {
+    try { observeReferenceDistro(this.distroFor(cwd ?? this.executionCwd.getStore()?.cwd)) } catch {
       // No resolvable coordinate stays unknown.
     }
     return this.translatePath(path, cwd)
@@ -237,11 +241,11 @@ export class WslFileSystem extends LocalFileSystem {
 
   /** A base for absolute inputs (unused by resolution, but the parent needs one). */
   private cwdOr(cwd?: string): string {
-    return cwd ?? this.executionCwd.getStore() ?? this.config.cwd ?? process.cwd()
+    return cwd ?? this.executionCwd.getStore()?.cwd ?? this.config.cwd ?? process.cwd()
   }
 
   private uncCwd(cwd?: string): string {
-    const base = cwd ?? this.executionCwd.getStore() ?? this.config.cwd
+    const base = cwd ?? this.executionCwd.getStore()?.cwd ?? this.config.cwd
     if (base === undefined || base === '') {
       throw new FsError('wsl-fs: no cwd and no configured base for relative resolution', 'FS_IO_ERROR')
     }
@@ -255,17 +259,19 @@ export class WslFileSystem extends LocalFileSystem {
   /**
    * Resolve the distribution an absolute Linux path opens inside. The chain:
    * the caller cwd when it is a WSL UNC path, then the current tool
-   * execution's session cwd, then the configured `distro`,
-   * then the host's default distribution from the Lxss registry. The registry
-   * fallback is reserved for calls that genuinely have no session.
+   * execution's UNC cwd, then the configured distro, a drive registration
+   * and finally the system default.
    */
   private distroFor(cwd?: string): string {
     const fromCwd = parseWslUnc(cwd ?? '')
     if (fromCwd !== null) return fromCwd.distro
-    const fromExecution = parseWslUnc(this.executionCwd.getStore() ?? '')
+    const execution = this.executionCwd.getStore()?.cwd
+    const fromExecution = parseWslUnc(execution ?? '')
     if (fromExecution !== null) return fromExecution.distro
     const distro = this.distro
     if (distro !== undefined && distro !== '') return distro
+    const registered = getWindowsWorkspace(this.executionCwd.getStore()?.root ?? execution ?? cwd ?? this.config.cwd ?? '')?.distro
+    if (registered) return registered
     const fallback = defaultDistroSync()
     if (fallback !== undefined) return fallback
     throw new FsError('wsl-fs: Linux path carries no distribution and none is configured', 'FS_IO_ERROR')
@@ -273,10 +279,8 @@ export class WslFileSystem extends LocalFileSystem {
 
   /** The Linux display path for a resolved Windows-side path. */
   private linuxDisplay(raw: string): string {
-    const unc = parseWslUnc(raw)
-    if (unc !== null) return unc.linuxPath
-    const mnt = windowsToMntPath(raw)
-    if (mnt !== null) return mnt
+    const host = hostDirectory(raw)
+    if (host) return host.linuxPath
     throw new FsError(`wsl-fs: resolved path "${raw}" is outside the WSL execution world`, 'FS_IO_ERROR')
   }
 
@@ -325,7 +329,7 @@ export class WslFileSystem extends LocalFileSystem {
     if (await this.describable(targetKey)) return undefined
     const real = await resolveLinuxSymlink(asSpelled)
     if (real === undefined) return undefined
-    return real.toLowerCase() === asSpelled.toLowerCase() ? undefined : real
+    return workspaceKey(real) === workspaceKey(asSpelled) ? undefined : real
   }
 
   /** Whether this share can describe a Windows-side identity at all. */
@@ -415,8 +419,8 @@ export class WslFileSystem extends LocalFileSystem {
 
   /** Whether a canonical target key is a writable root or sits below one. */
   private underRoot(targetKey: string, root: string): boolean {
-    const key = trimTrailing(canonicalPath(targetKey)).toLowerCase()
-    const base = trimTrailing(canonicalPath(root)).toLowerCase()
+    const key = trimTrailing(workspaceKey(canonicalPath(targetKey)))
+    const base = trimTrailing(workspaceKey(canonicalPath(root)))
     if (base === '' || base === '/' || key === base) return key === base
     return key.startsWith(base.endsWith('/') || base.endsWith('\\') ? base : `${base}\\`)
       || key.startsWith(`${base}/`)
@@ -503,12 +507,7 @@ export class WslFileSystem extends LocalFileSystem {
   }
 
   override processPath(target: FsTarget): string {
-    const key = String(target.targetKey)
-    const unc = parseWslUnc(key)
-    if (unc !== null) return unc.linuxPath
-    const mnt = windowsToMntPath(key)
-    if (mnt !== null) return mnt
-    throw new FsError(`wsl-fs: target "${target.displayPath}" is outside the WSL execution world`, 'FS_IO_ERROR')
+    return this.worldPath(target).linuxPath
   }
 
   override fileUrl(target: FsTarget): string {
@@ -520,20 +519,17 @@ export class WslFileSystem extends LocalFileSystem {
   override contains(parent: FsTarget, child: FsTarget): boolean {
     const parentWorld = this.worldPath(parent)
     const childWorld = this.worldPath(child)
-    if (parentWorld.distro !== childWorld.distro) return false
-    const parentPath = parentWorld.linuxPath
-    const childPath = childWorld.linuxPath
+    if (parentWorld.distro !== childWorld.distro && !sameDistro(parentWorld.distro, childWorld.distro)) return false
+    const parentPath = parentWorld.distro ? parentWorld.linuxPath : parentWorld.linuxPath.toLowerCase()
+    const childPath = childWorld.distro ? childWorld.linuxPath : childWorld.linuxPath.toLowerCase()
     if (childPath === parentPath) return true
     return parentPath === '/' ? true : childPath.startsWith(`${parentPath}/`)
   }
 
   /** One target's (distro, linuxPath) pair for containment; `undefined` distro = Windows world. */
   private worldPath(target: FsTarget): { distro: string | undefined; linuxPath: string } {
-    const key = String(target.targetKey)
-    const unc = parseWslUnc(key)
-    if (unc !== null) return { distro: unc.distro, linuxPath: unc.linuxPath }
-    const mnt = windowsToMntPath(key)
-    if (mnt !== null) return { distro: undefined, linuxPath: mnt }
+    const host = hostDirectory(String(target.targetKey))
+    if (host) return host
     throw new FsError(`wsl-fs: target "${target.displayPath}" is outside the WSL execution world`, 'FS_IO_ERROR')
   }
 
