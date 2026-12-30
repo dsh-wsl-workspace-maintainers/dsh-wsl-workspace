@@ -35,9 +35,8 @@ export async function parallelWorktrees(ctx, fixture, call, signal, windowsRoot,
       const root = user === 'daemon'
         ? '\\\\wsl$\\' + distro.toLowerCase() + linux.replaceAll('/', '\\')
         : registered
-      const { git, location } = repository(linux, run)
-      git('init', '-q', '-b', 'main')
-      git('-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-q', '-m', 'initial')
+      const { git, location, initialize } = repository(linux, run)
+      initialize()
       checkouts.push({
         root, git, user, linux, distro, mode: 'workspace-write',
         change: name => run('/usr/bin/touch', '--', linux + '/' + relative + '/' + name),

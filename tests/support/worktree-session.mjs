@@ -49,11 +49,11 @@ const profile = 'worktrees'
 const dir = join(scratch, 'profiles', profile)
 const plugin = 'dsh-wsl-workspace'
 const bundle = '@deepseek-ai/dsh-experimental-forge-bundle'
-const { git, read, location } = repository(linux ?? root, wsl)
+const { git, batch, location, initialize } = repository(linux ?? root, wsl)
 const panelDir = '.agents/worktrees/panel-first'
 const panelPath = join(root, panelDir)
 const refsMatch = (...query) => {
-  const [branch, head] = read(query, ['rev-parse', 'HEAD'])
+  const [branch, head] = batch(query, ['rev-parse', 'HEAD'])
   assert.equal(branch, head)
 }
 
@@ -246,12 +246,12 @@ async function run() {
       const agent = await fixture('remote-review', phase === 'reopen-review')
       const { session } = agent
       const expected = eventHead ?? await remote(session)
-      const [local, tracked] = read(['rev-parse', 'HEAD'], ['ls-tree', '--name-only', 'HEAD', '--', reviewFile])
+      const [local, tracked] = batch(['rev-parse', 'HEAD'], ['ls-tree', '--name-only', 'HEAD', '--', reviewFile])
       assert.notEqual(local, expected)
       assert.equal(tracked, '')
       const checkout = '.agents/worktrees/review'
       if (phase === 'review') {
-        const before = () => read(['worktree', 'list', '--porcelain'], ['show-ref', '--heads'], ['rev-parse', reviewRef])
+        const before = () => batch(['worktree', 'list', '--porcelain'], ['show-ref', '--heads'], ['rev-parse', reviewRef])
         const initial = before()
         assert.equal(initial[2], local, 'start with a stale remote-tracking ref')
         await panel.requestWorktree(session, reviewRef, 'cancel-review', signal)
@@ -262,7 +262,7 @@ async function run() {
         await ctx.waterfall('agent/pre-step', { agent, step: 1, signal }, async () => ({ kind: 'accept', messages: [] }))
       }
       assert.equal(ctx.workingDirectory.get(session), join(root, checkout))
-      const [remoteHead, head, branch, file, blob, status, listing] = read(
+      const [remoteHead, head, branch, file, blob, status, listing] = batch(
         ['rev-parse', reviewRef], ['-C', checkout, 'rev-parse', 'HEAD'], ['-C', checkout, 'branch', '--show-current'],
         ['-C', checkout, 'hash-object', '--', reviewFile], ['rev-parse', expected + ':' + reviewFile],
         ['-C', checkout, 'status', '--porcelain'], ['worktree', 'list', '--porcelain'],
@@ -388,15 +388,8 @@ if (phase) {
   const links = []
   try {
     if (!distro) mkdirSync(root)
-    git('init', '-q', '-b', 'main')
-    writeFileSync(join(root, 'example.txt'), 'base\n')
-    git('add', 'example.txt')
-    git('-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid', 'commit', '-q', '-m', 'initial')
-    git('branch', 'existing')
-    if (reviewRef) {
-      git('remote', 'add', 'origin', reviewUrl.split('/pull/')[0] + '.git')
-      git('update-ref', reviewRef, 'HEAD')
-    }
+    initialize(() => writeFileSync(join(root, 'example.txt'), 'base\n'),
+      reviewRef && { url: reviewUrl.split('/pull/')[0] + '.git', ref: reviewRef })
     mkdirSync(modules, { recursive: true })
     for (const [name, target] of [['@deepseek-ai', hostScope], ['dsh-wsl-workspace', repoRoot]]) {
       const path = join(modules, name)
@@ -407,10 +400,12 @@ if (phase) {
       : process.env.DSH_TEST_WORKTREE_MATRIX ? ['matrix']
       : process.env.DSH_TEST_ONLY_REMOTE ? ['remote'] : ['bare', ...(distro ? ['denied'] : []), 'create', 'restart']
     for (const step of steps) {
+      const started = performance.now()
       const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url), step], {
         cwd: scratch, env: { ...process.env, DSH_HOME: scratch, DSH_FIXTURE_DIR: linux },
         windowsHide: true, stdio: 'inherit', timeout: 360_000,
       })
+      if (process.env.GITHUB_ACTIONS) console.log(`Worktree ${distro ?? 'native'}/${step} in ${Math.round(performance.now() - started)} ms`)
       if (child.error) throw child.error
       assert.equal(child.status, 0, step + ' process failed')
     }

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { read, root } from '../scripts/gate-files.mjs'
+import { compareVersions } from '../scripts/host-version.mjs'
 import { registerConsumerCalls } from './support/consumer-calls.mjs'
 import {
   closureRelease, derivedConsumers, harnessIndex, isolatedServices, mentionShapes, sourceMentions,
@@ -24,29 +25,6 @@ const NOT_COVERED_CEILINGS = [
   { since: '0.2.2-rc.5', value: 30 },
   { since: '0.2.3-alpha.2', value: 34 },
 ]
-
-function compareVersions(left, right) {
-  const parts = value => value.split(/-(.*)/)
-  const [a, preA] = parts(left)
-  const [b, preB] = parts(right)
-  const x = a.split('.').map(Number)
-  const y = b.split('.').map(Number)
-  for (let i = 0; i < Math.max(x.length, y.length); i++) {
-    const diff = (x[i] ?? 0) - (y[i] ?? 0)
-    if (diff) return diff
-  }
-  if (preA === undefined || preB === undefined) return preA === preB ? 0 : preA === undefined ? 1 : -1
-  const p = preA.split('.')
-  const q = preB.split('.')
-  for (let i = 0; i < Math.min(p.length, q.length); i++) {
-    if (p[i] === q[i]) continue
-    const numeric = value => /^\d+$/.test(value)
-    if (numeric(p[i]) !== numeric(q[i])) return numeric(p[i]) ? -1 : 1
-    if (numeric(p[i]) && +p[i] !== +q[i]) return +p[i] - +q[i]
-    return p[i] < q[i] ? -1 : 1
-  }
-  return p.length - q.length
-}
 
 /** Parse the ledger's table body: rows whose first cell is a backticked service name. */
 function ledgerRows () {
@@ -75,6 +53,9 @@ test('version ordering compares numeric prerelease identifiers numerically', () 
   assert.ok(compareVersions('0.2.3-alpha.10', '0.2.3-alpha.2') > 0)
   assert.ok(compareVersions('0.2.2-rc.10', '0.2.2-rc.5') > 0)
   assert.ok(compareVersions('0.2.3-alpha.2', '0.2.3-alpha.10') < 0)
+  assert.ok(compareVersions('0.3.0-rc.10', '0.3.0') < 0)
+  assert.ok(compareVersions('0.3.0-1', '0.3.0-alpha') < 0)
+  assert.equal(compareVersions('0.3.0-rc.2+build.10', '0.3.0-rc.2'), 0)
 })
 
 test('a future since cannot hide a consumer present in the current closure', () => {

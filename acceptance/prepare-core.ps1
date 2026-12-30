@@ -1,37 +1,62 @@
-# Windows PR only. Image verification, WSL provisioning and the private pnpm
-# host never use the checkout's node_modules. Start them before cache restore.
-param([switch]$Provision)
+# Windows PR only. Root npm ci writes node_modules, cache restore writes
+# ci/deps/node_modules and the isolated pnpm host uses its own directory.
+# Join the first two before linking any pins into the checkout.
+param([switch]$Provision, [switch]$Install)
 $ErrorActionPreference = 'Stop'
 $dir = $env:DSH_HOST_CACHE_ROOT
 if (!$IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or !$env:GITHUB_OUTPUT -or !$dir -or !$env:RUNNER_TEMP) {
   throw 'Run prepare-core on a disposable Windows Actions runner'
 }
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$log = Join-Path $dir 'prepare.log'
+$log = Join-Path $dir 'Provision.log'
 $result = Join-Path $dir 'prepared.json'
+$installed = Join-Path $dir 'installed.txt'
+if ($Install) {
+  $timer = [Diagnostics.Stopwatch]::StartNew()
+  npm.cmd ci *> (Join-Path $dir 'Install.log')
+  if ($LASTEXITCODE) { throw 'npm ci failed' }
+  "Root npm ci completed in $($timer.ElapsedMilliseconds) ms" | Set-Content -LiteralPath $installed
+  return
+}
+
+function Wait-Worker($Task) {
+  $exitCode = $null
+  # A worker can finish before cache restore, and Windows can reuse its PID.
+  # Require a separate completion file from each worker even on early exit.
+  $id = [int][Environment]::GetEnvironmentVariable("DSH_${Task}_PID")
+  $started = [long][Environment]::GetEnvironmentVariable("DSH_${Task}_STARTED")
+  $worker = Get-Process -Id $id -ErrorAction SilentlyContinue
+  if ($worker -and $worker.StartTime.Ticks -eq $started) {
+    if (!$worker.WaitForExit(600000)) {
+      $worker.Kill($true)
+      throw "$Task exceeded the wait limit"
+    }
+    $exitCode = $worker.ExitCode
+  }
+  $output = Join-Path $dir "$Task.log"
+  if (Test-Path -LiteralPath $output) { Get-Content -LiteralPath $output }
+  if ($exitCode) { throw "$Task failed ($exitCode)" }
+}
+
 if (!$Provision) {
   try {
+    Wait-Worker Install
+    if (!(Test-Path -LiteralPath $installed)) { throw 'npm ci failed' }
+    $receipt = Get-Content -Raw -LiteralPath $installed
+    if ($receipt -notmatch '^Root npm ci completed in [0-9]+ ms\s*$') { throw 'Invalid npm ci result' }
+    $receipt.Trim()
     $timer = [Diagnostics.Stopwatch]::StartNew()
-    npm.cmd ci 2>&1 | Out-String -Stream
-    if ($LASTEXITCODE) { throw 'npm ci failed' }
     node ci/install-pinned.mjs 2>&1 | Out-String -Stream
     if ($LASTEXITCODE) { throw 'Pinned host installation failed' }
+    "Pin installation completed in $($timer.ElapsedMilliseconds) ms"
+    $timer.Restart()
     npm.cmd run test:worktree 2>&1 | Out-String -Stream
     if ($LASTEXITCODE) { throw 'Native Windows worktree tools and Forge panel failed' }
-    "Root install and native worktrees completed in $($timer.ElapsedMilliseconds) ms"
+    "Native worktrees completed in $($timer.ElapsedMilliseconds) ms"
   } finally {
-    # The worker can finish before cache restore, and Windows can reuse its PID.
-    $worker = Get-Process -Id $env:DSH_PREPARE_PID -ErrorAction SilentlyContinue
-    if ($worker -and $worker.StartTime.Ticks -eq [long]$env:DSH_PREPARE_STARTED) {
-      if (!$worker.WaitForExit(600000)) {
-        $worker.Kill($true)
-        throw 'WSL and isolated host preparation exceeded the wait limit'
-      }
-      $exitCode = $worker.ExitCode
-    }
-    if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log }
+    Wait-Worker Provision
   }
-  if ($exitCode -or !(Test-Path -LiteralPath $result)) { throw 'WSL or isolated host preparation failed' }
+  if (!(Test-Path -LiteralPath $result)) { throw 'WSL or isolated host preparation failed' }
   $state = Get-Content -Raw -LiteralPath $result | ConvertFrom-Json
   foreach ($name in 'imported', 'jammy') {
     if ($state.$name -isnot [bool]) { throw "Missing $name result" }

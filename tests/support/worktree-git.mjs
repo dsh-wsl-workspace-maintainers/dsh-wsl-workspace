@@ -1,4 +1,4 @@
-// Only fixture-side reads share a WSL launch. The services under test
+// Only adjacent fixture commands share a WSL launch. The services under test
 // retain their own processes, session boundaries and account selection.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -16,7 +16,7 @@ export function repository(root, run) {
     : (...args) => execFileSync('git', args, { ...options, cwd: root }).trim()
   // Only generate positional references. Even a PR ref or path containing
   // spaces stays in argv. Stop on any failed Git and preserve empty answers.
-  function read(...queries) {
+  function batch(...queries) {
     if (!run) return queries.map(args => git(...args))
     let i = 1
     const script = queries.map(args => {
@@ -28,10 +28,22 @@ export function repository(root, run) {
     assert.equal(fields.length, queries.length, 'wrong number of Git responses')
     return fields.map(value => value.trim())
   }
+  // Matrix accounts start with an empty commit. Lifecycle and PR fixtures
+  // instead stage example.txt, then add the branch and any stale remote ref.
+  function initialize(writeExample, review) {
+    const init = ['init', '-q', '-b', 'main']
+    const commit = ['-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid', 'commit']
+    if (!writeExample) return batch(init, [...commit, '--allow-empty', '-q', '-m', 'initial'])
+    git(...init)
+    writeExample()
+    batch(['add', 'example.txt'], [...commit, '-q', '-m', 'initial'], ['branch', 'existing'],
+      ...(review ? [['remote', 'add', 'origin', review.url], ['update-ref', review.ref, 'HEAD']] : []))
+  }
+
   function location(path) {
-    const [top, dir] = read(['-C', path, 'rev-parse', '--show-toplevel'], ['-C', path, 'rev-parse', '--absolute-git-dir'])
+    const [top, dir] = batch(['-C', path, 'rev-parse', '--show-toplevel'], ['-C', path, 'rev-parse', '--absolute-git-dir'])
     assert.equal(top, root + '/' + path)
     assert.ok(dir.startsWith(root + '/.git/worktrees/'))
   }
-  return { git, read, location }
+  return { git, batch, location, initialize }
 }

@@ -155,16 +155,18 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Start WSL and the isolated host before restoring checkout dependencies
+      - name: Start WSL, the isolated host and root install before restoring the pinned tree
         run: |
           $dir = Join-Path $env:RUNNER_TEMP "dsh-host-$([guid]::NewGuid())"
           New-Item -ItemType Directory -Path $dir | Out-Null
           $env:DSH_HOST_CACHE_ROOT = $dir
-          $worker = Start-Process pwsh -PassThru -WindowStyle Hidden -WorkingDirectory $PWD `
-            -ArgumentList '-NoProfile -NonInteractive -File ./acceptance/prepare-core.ps1 -Provision'
           "DSH_HOST_CACHE_ROOT=$dir" >> $env:GITHUB_ENV
-          "DSH_PREPARE_PID=$($worker.Id)" >> $env:GITHUB_ENV
-          "DSH_PREPARE_STARTED=$($worker.StartTime.Ticks)" >> $env:GITHUB_ENV
+          foreach ($task in 'Provision', 'Install') {
+            $worker = Start-Process pwsh -PassThru -WindowStyle Hidden -WorkingDirectory $PWD `
+              -ArgumentList "-NoProfile -NonInteractive -File ./acceptance/prepare-core.ps1 -$task"
+            "DSH_${task}_PID=$($worker.Id)" >> $env:GITHUB_ENV
+            "DSH_${task}_STARTED=$($worker.StartTime.Ticks)" >> $env:GITHUB_ENV
+          }
       - uses: actions/cache@v4
         with:
           path: ci/deps/node_modules

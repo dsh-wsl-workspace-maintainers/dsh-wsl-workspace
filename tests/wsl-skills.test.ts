@@ -1,7 +1,7 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
-import { WslSkillsProvider, type WslSkillIo } from '../src/host/wsl-skills.ts'
+import { WslSkillsProvider, type WslSkillCandidate, type WslSkillIo } from '../src/host/wsl-skills.ts'
 
 const home = '/home/fixture'
 const workspace = home + '/repro-ws-root'
@@ -134,25 +134,31 @@ function fixture(t: TestContext, options: Options = {}) {
   }, io, options.poll, options.discovery)
   const list = (cwd = unc(workspace)) => provider.list({ cwd })
   const names = async (cwd?: string) => (await list(cwd)).map(skill => skill.name)
+  const get = (skill: WslSkillCandidate) => provider.get(skill, { cwd: unc(workspace) })
   async function afterPoll(ms: number, expected: number, reason?: string) {
     await delay(ms)
     assert.equal(calls.invalidations, expected, reason)
   }
-  return { provider, calls, warnings, life, dir, file, link, list, names, afterPoll }
+  return { provider, calls, warnings, life, dir, file, link, list, names, get, afterPoll }
 }
 
+// Share only the setup. Each named case owns its files, counters and lifetime.
+type Scan = ReturnType<typeof fixture>
+function scans(options: Options) {
+  return (title: string, run: (f: Scan) => Promise<void>) => test(title, t => run(fixture(t, options)))
+}
+const scan = scans({})
+const withResolver = scans({ fallback: true })
+
 const drive = 'D:\\ProgramData\\dsh-wsl-workspace'
-test('returns nothing for non-WSL cwds', async t => {
-  const { provider } = fixture(t)
+scan('returns nothing for non-WSL cwds', async ({ provider }) => {
   for (const cwd of [undefined, drive, '/home/fixture/proj']) assert.deepEqual(await provider.list({ cwd }), [])
 })
-test('an unregistered drive folder is never walked through the distribution', async t => {
-  const f = fixture(t)
+scan('an unregistered drive folder is never walked through the distribution', async f => {
   assert.deepEqual(await f.list(drive), [])
   assert.equal(f.calls.lists, 0, `the provider made ${f.calls.lists} listing calls into a plain Windows folder`)
 })
-test('discovers nested project skills under a WSL workspace root', async t => {
-  const f = fixture(t)
+scan('discovers nested project skills under a WSL workspace root', async f => {
   f.file(projectSkill, brainstorming)
   f.file('proj-a/.dsh/skills/systematic-debugging/SKILL.md', md('systematic-debugging', 'Systematic debugging walkthrough'))
   f.file('proj-b/.agents/skills/writing-plans.md', md('writing-plans', 'Plan writing', 'whenToUse: When a task needs a plan\n'))
@@ -185,8 +191,7 @@ for (const [title, file, text, body, name, description] of [
   ['parses a BOM skill whose body follows the delimiter directly', 'bom-tight/SKILL.md',
     '\uFEFF---\r\nname: bom-tight\r\ndescription: BOM and a tight body\r\n---\r\nBOM body first character.\r\n',
     'BOM body first character.'],
-] as const) test(title, async t => {
-  const f = fixture(t)
+] as const) scan(title, async f => {
   f.file('proj-a/.dsh/skills/' + file, text)
   const [candidate] = await f.list()
   assert.ok(candidate !== undefined)
@@ -194,20 +199,18 @@ for (const [title, file, text, body, name, description] of [
     assert.equal(candidate.name, name)
     assert.equal(candidate.description, description)
   }
-  const definition = await f.provider.get(candidate, { cwd: unc(workspace) })
+  const definition = await f.get(candidate)
   assert.equal(definition?.content, body)
   if (name && !description) assert.equal(definition?.name, name)
 })
 
-test('skips pruned heavy directories and dot-directories while walking', async t => {
-  const f = fixture(t)
+scan('skips pruned heavy directories and dot-directories while walking', async f => {
   f.file('proj/node_modules/pkg/.dsh/skills/hidden.md', md('hidden', 'Must not appear'))
   f.file('.hidden-zone/.dsh/skills/dot.md', md('dot', 'Must not appear either'))
   f.file('.dsh/skills/root-skill.md', md('root-skill', 'At the workspace root'))
   assert.deepEqual(await f.names(), ['root-skill'])
 })
-test('skips files without valid frontmatter and ignores unknown fields', async t => {
-  const f = fixture(t)
+scan('skips files without valid frontmatter and ignores unknown fields', async f => {
   f.file(folder + '/ok.md', '---\nname: ok\ndescription: Fine skill\nmetadata: { x: 1 }\n'
     + 'user-invocable: false\ndisable-model-invocation: true\n---\n\nOK body.\n')
   f.file(folder + '/bad.md', 'no frontmatter at all')
@@ -216,22 +219,19 @@ test('skips files without valid frontmatter and ignores unknown fields', async t
   assert.deepEqual(skills.map(s => s.name), ['ok'])
   assert.deepEqual(skills[0]?.invocation, { modelInvocable: false, userInvocable: false })
 })
-test('respects deep-nesting bounds and skill-root budget', async t => {
-  const f = fixture(t)
+scan('respects deep-nesting bounds and skill-root budget', async f => {
   f.file('p1/p2/p3/p4/deep/.dsh/skills/x.md', md('x', 'Too deep'))
   f.file(folder + '/shallow.md', md('shallow', 'In bounds'))
   assert.deepEqual(await f.names(), ['shallow'])
 })
 const enclosing = home + '/ws'
-test('serves the enclosing project when the cwd sits deeper than the project root', async t => {
-  const f = fixture(t)
+scan('serves the enclosing project when the cwd sits deeper than the project root', async f => {
   f.dir(enclosing + '/.git')
   f.file(enclosing + '/.dsh/skills/workspace-skill.md', md('workspace-skill', 'At the project root'))
   f.file(enclosing + '/proj-a/.dsh/skills/nested-skill.md', md('nested-skill', 'Nested below the project root'))
   assert.deepEqual((await f.names(unc(enclosing + '/proj-a/src'))).sort(), ['nested-skill', 'workspace-skill'])
 })
-test('does not leak skills above the nearest .git ancestor', async t => {
-  const f = fixture(t)
+scan('does not leak skills above the nearest .git ancestor', async f => {
   f.file(enclosing + '/.dsh/skills/outer.md', md('outer', 'Above the project root'))
   f.dir(enclosing + '/proj-a/.git')
   f.file(enclosing + '/proj-a/.dsh/skills/inner.md', md('inner', 'Inside the project root'))
@@ -257,20 +257,17 @@ test('serves a completed lookup from cache until its watcher invalidates it', as
   assert.ok(f.calls.lists > reads)
   assert.deepEqual(after.sort(), ['brainstorming', 'late'])
 })
-test('get() re-reads the body instead of serving a cached one', async t => {
-  const f = fixture(t)
+scan('get() re-reads the body instead of serving a cached one', async f => {
   f.file(projectSkill, brainstorming)
   const [candidate] = await f.list()
   assert.ok(candidate !== undefined)
-  const read = () => f.provider.get(candidate, { cwd: unc(workspace) })
-  assert.equal((await read())?.content, 'Body of brainstorming.')
+  assert.equal((await f.get(candidate))?.content, 'Body of brainstorming.')
   f.file(projectSkill, '---\nname: brainstorming\ndescription: Structured brainstorming\n---\n\nRewritten body.\n')
-  assert.equal((await read())?.content, 'Rewritten body.')
+  assert.equal((await f.get(candidate))?.content, 'Rewritten body.')
 })
 
 const realSkill = 'real-project/.dsh/skills/brainstorming/SKILL.md'
-test('prunes unresolvable directory symlinks without failing the scan', async t => {
-  const f = fixture(t)
+scan('prunes unresolvable directory symlinks without failing the scan', async f => {
   f.file(realSkill, brainstorming)
   f.dir('linked-project').symlink = true
   f.file('dangling', '').symlink = true
@@ -303,30 +300,27 @@ test('follows a linked-in project through the distribution when the share cannot
   const skills = await f.list()
   assert.deepEqual(skills.map(s => s.name), ['linked-skill'])
   assert.equal(skills[0]?.locator.path, '\\\\wsl.localhost\\Ubuntu\\srv\\projects\\linked-project\\.dsh\\skills\\linked-skill\\SKILL.md')
-  const definition = await f.provider.get(skills[0]!, { cwd: unc(workspace) })
+  const definition = await f.get(skills[0]!)
   assert.equal(definition?.content, 'Body of linked-skill.')
 })
-test('keeps walking below a linked-in project and does not publish it twice', async t => {
-  const f = fixture(t, { fallback: true })
+withResolver('keeps walking below a linked-in project and does not publish it twice', async f => {
   f.file('real-project/.dsh/skills/outer/SKILL.md', md('outer', 'At the linked project root'))
   f.file('real-project/nested/.agents/skills/nested.md', md('nested', 'Below the linked project'))
   for (const alias of ['alias-a', 'alias-b']) f.link(alias, 'real-project')
   assert.deepEqual((await f.names()).sort(), ['nested', 'outer'])
 })
-function linkedNotes(f: ReturnType<typeof fixture>) {
+function linkedNotes(f: Scan) {
   f.file('notes.md', '# notes\n')
   f.link('notes-link', 'notes.md')
 }
-test('skips links the distribution resolves to a file or cannot resolve at all', async t => {
-  const f = fixture(t, { fallback: true })
+withResolver('skips links the distribution resolves to a file or cannot resolve at all', async f => {
   linkedNotes(f)
   f.link('broken', '/srv/never-created')
   f.link('ghost', '/srv/ghost-project')
   f.file(folder + '/real.md', md('real', 'A plain in-workspace project'))
   assert.deepEqual(await f.names(), ['real'])
 })
-test('stays bounded when the distribution resolves a link back to an ancestor', async t => {
-  const f = fixture(t, { fallback: true })
+withResolver('stays bounded when the distribution resolves a link back to an ancestor', async f => {
   f.file(folder + '/once.md', md('once', 'Published once despite the loop'))
   f.link('proj/loop', workspace)
   assert.deepEqual(await f.names(), ['once'])
@@ -336,8 +330,7 @@ test('does not call the distribution when the share resolves links itself', asyn
   assert.deepEqual(await f.names(), ['brainstorming'])
   assert.equal(f.calls.resolutions, 0)
 })
-test('never asks the distribution for link targets when no lookup needs it', async t => {
-  const f = fixture(t, { fallback: true })
+withResolver('never asks the distribution for link targets when no lookup needs it', async f => {
   f.file(folder + '/plain.md', md('plain', 'No links here'))
   assert.deepEqual(await f.names(), ['plain'])
   assert.equal(f.calls.paths, 0)
@@ -446,8 +439,7 @@ test('a slow poll never stacks up behind itself', async t => {
   await delay(40)
   assert.equal(duringStall <= 1, true, `polls stacked: ${duringStall} readdir calls while one was stalled`)
 })
-test('parses block scalars in frontmatter', async t => {
-  const f = fixture(t)
+scan('parses block scalars in frontmatter', async f => {
   f.file(folder + '/literal.md', '---\nname: literal\ndescription: |\n  First line of the description.\n  Second line.\n'
     + 'whenToUse: >\n  Folded when-to-use\n  spanning two lines.\nuser-invocable: false\n---\n\nLiteral body.\n')
   f.file(folder + '/folded.md', '---\nname: folded\ndescription: >\n  A folded description\n  on two source lines.\n---\n\nFolded body.\n')
@@ -487,20 +479,6 @@ test('skill root budget warns only past 64 roots, once per provider across repea
   await cut.list(unc(other))
   assert.equal(cut.warnings.length, 1, 'provider deduplicates deterministic budget warnings across walks')
 })
-// Test both sides of the boundary on independent providers. The root
-// itself costs one visit, but never consumes a link resolution.
-async function warningsAt(t: TestContext, count: number, kind: 'directory' | 'link') {
-  const f = fixture(t, { warnings: true, fallback: kind === 'link' })
-  for (let i = 0; i < count; i++) {
-    if (kind === 'directory') f.dir('d' + i)
-    else {
-      f.dir('/srv/targets/t' + i)
-      f.link('link' + i, '/srv/targets/t' + i)
-    }
-  }
-  await f.list()
-  return f.warnings
-}
 test('#130 a slow 4096-directory discovery publishes the last new root on its first walk', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setInterval'] })
   let probes = 0
@@ -516,6 +494,20 @@ test('#130 a slow 4096-directory discovery publishes the last new root on its fi
   assert.equal(f.calls.invalidations, 1)
   assert.deepEqual(await f.names(), ['late'])
 })
+// Test both sides of the boundary on independent providers. The root
+// itself costs one visit, but never consumes a link resolution.
+async function warningsAt(t: TestContext, count: number, kind: 'directory' | 'link') {
+  const f = fixture(t, { warnings: true, fallback: kind === 'link' })
+  for (let i = 0; i < count; i++) {
+    if (kind === 'directory') f.dir('d' + i)
+    else {
+      f.dir('/srv/targets/t' + i)
+      f.link('link' + i, '/srv/targets/t' + i)
+    }
+  }
+  await f.list()
+  return f.warnings
+}
 test('directory visit budget warns at 4097 directories but not on an exact 4096-directory fit', async t => {
   assert.deepEqual(await warningsAt(t, 4095, 'directory'), [], '4095 children plus root exactly fit 4096 visits')
   const cut = await warningsAt(t, 4097, 'directory')
