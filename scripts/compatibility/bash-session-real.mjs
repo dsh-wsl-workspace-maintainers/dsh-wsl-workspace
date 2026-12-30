@@ -79,18 +79,32 @@ function clause(rendered) {
 
 // Read the three facts independently of the product. WSL1 may expose
 // a terminal with no usable wchan or foreground group (frame 37494104075).
-function witnessIn(rendered) {
-  const text = clause(rendered)
+function witnessIn(text) {
   if (text === '' || text.startsWith('could not run')) return false
   return text.split('; ').some(row => /\bfg$/.test(row)
     && /\bw=wait_woken\b/.test(row) && /\b[1-9]\d*tty\b/.test(row))
 }
 
-// Bracketed patterns exclude pgrep itself. A missing census must never
-// count as zero processes, even when pgrep exits 1 for a genuine zero.
+// Extract the same evidence for each keyboard wait. Each check below
+// decides what to require for this kernel and this command.
+const childRead = "sh -c 'read x < /dev/tty; echo GOT=$?'"
+const shellRead = 'read -r line < /dev/tty; echo LINE=[$line]'
+async function keyboard(command, timeoutMs, options) {
+  const { ms, value, text, rendered } = await call(command, { ...options, timeoutMs })
+  const reading = clause(rendered)
+  return {
+    ms, text, rendered, reading, exit: value?.exitCode, asked: value?.timeoutMs, timedOut: value?.timedOut,
+    stopped: /first attempt was stopped/.test(rendered),
+    rerun: /run once more on a pseudo-terminal/.test(rendered),
+    reportedTimeout: value?.timedOut === true && reading !== '',
+  }
+}
+
+const asUser = command => ['-d', distro, '-u', username, '-e', 'bash', '-c', command]
+// Bracketed patterns exclude pgrep itself. Never credit an absent census as zero.
 function probeCount(pattern) {
-  const out = String(spawnSync('wsl.exe', ['-d', distro, '-u', username, '-e', 'bash', '-c',
-    `echo COUNT=$(pgrep -c -f '${pattern}')`], { encoding: 'utf8', timeout: 30_000 }).stdout ?? '')
+  const args = asUser("echo COUNT=$(pgrep -c -f '" + pattern + "')")
+  const out = String(spawnSync('wsl.exe', args, { encoding: 'utf8', timeout: 30_000 }).stdout ?? '')
   const match = /COUNT=(\d+)/.exec(out)
   return match === null ? NaN : Number(match[1])
 }
@@ -176,27 +190,21 @@ try {
     cttyName === '??' || hasCtty,
   JSON.stringify({ tty: cttyName, hasCtty, flags: /\bFLAGS=(\S+)/.exec(cttyProbe.text)?.[1] }))
   // Use an unlisted command so a keyword rule cannot pass this probe.
-  const starved = await call(`sh -c 'read x < /dev/tty; echo GOT=$?'`, { timeoutMs: 20_000 })
-  // Either an actual stop or actionable rows justify demanding early intervention.
-  const canAct = hasCtty && (/first attempt was stopped|waiting for keyboard input/.test(starved.rendered)
-    || witnessIn(starved.rendered))
+  const starved = await keyboard(childRead, 20_000)
+  const canAct = hasCtty && (starved.stopped || /waiting for keyboard input/.test(starved.rendered)
+    || witnessIn(starved.reading))
+  const answered = r => r.timedOut === false && r.text.includes('GOT=') && r.stopped
   check('a command waiting for the keyboard is stopped and answered, not left to its deadline',
-    !hasCtty
-      ? (starved.value?.timedOut === false && starved.ms < 8_000)
-      : canAct
-        ? (starved.value?.timedOut === false && starved.text.includes('GOT=')
-          && /first attempt was stopped/.test(starved.rendered))
-        : (starved.value?.timedOut === true && clause(starved.rendered) !== ''),
-  JSON.stringify({
-    tty: cttyName, branch: !hasCtty ? 'no-ctty' : canAct ? 'reading-acts' : 'reading-declares',
-    ms: starved.ms, exit: starved.value?.exitCode, clause: clause(starved.rendered).slice(0, 150),
-  }))
-  // A repeated command can repeat side effects. The model must be told explicitly.
-  const announcedTwice = /run once more on a pseudo-terminal/.test(starved.rendered)
-    && /done twice/.test(starved.rendered)
-  check('the re-run is announced as a second execution',
-    hasCtty && canAct ? announcedTwice : !/run once more on a pseudo-terminal/.test(starved.rendered),
-  JSON.stringify({ hasCtty, canAct, announcedTwice, head: starved.rendered.slice(0, 90) }))
+    !hasCtty ? starved.timedOut === false && starved.ms < 8_000
+      : canAct ? answered(starved) : starved.reportedTimeout,
+    JSON.stringify({
+      tty: cttyName, branch: !hasCtty ? 'no-ctty' : canAct ? 'reading-acts' : 'reading-declares',
+      ms: starved.ms, exit: starved.exit, clause: starved.reading.slice(0, 150),
+    }))
+  // The second execution can repeat side effects. Its disclosure is mandatory.
+  const announcedTwice = starved.rerun && /done twice/.test(starved.rendered)
+  check('the re-run is announced as a second execution', canAct ? announcedTwice : !starved.rerun,
+    JSON.stringify({ hasCtty, canAct, announcedTwice, head: starved.rendered.slice(0, 90) }))
   // Bash 5.1 can use an alarm around a blocking terminal read, so its
   // kernel wait resembles an indefinite read until the builtin returns.
   const timedBuiltin = await call('read -t 2 x < /dev/tty; echo TIMED_READ_RC=$?', { timeoutMs: 8_000 })
@@ -223,25 +231,20 @@ try {
   check('a password sudo cannot be given is explained, not just reported', asked === told,
     JSON.stringify({ asked, told, tail: password.rendered.slice(-56) }))
   // A veto forbids the retry even when the original command blocks.
-  const vetoed = await call(`sh -c 'read x < /dev/tty; echo GOT=$?'`, { tty: false, timeoutMs: waitAskMs })
+  const vetoed = await keyboard(childRead, waitAskMs, { tty: false })
   check('tty:false vetoes the re-run and keeps the command on the pipe',
-    !hasCtty ? !/run once more on a pseudo-terminal/.test(vetoed.rendered)
-      : canAct ? (!/run once more on a pseudo-terminal/.test(vetoed.rendered)
-        && !vetoed.text.includes('GOT=') && /waiting for keyboard input/.test(vetoed.rendered))
-        : (!/run once more on a pseudo-terminal/.test(vetoed.rendered)
-          && vetoed.value?.timedOut === true && clause(vetoed.rendered) !== ''),
-  JSON.stringify({ hasCtty, canAct, ms: vetoed.ms, exit: vetoed.value?.exitCode,
-    clause: clause(vetoed.rendered).slice(0, 150) }))
-  // A builtin blocks the shell itself and needs a restart, unlike a blocked child.
-  const builtinRead = await call(`read -r line < /dev/tty; echo LINE=[$line]`, { timeoutMs: waitAskMs })
+    !vetoed.rerun && (!hasCtty || (canAct
+      ? !vetoed.text.includes('GOT=') && /waiting for keyboard input/.test(vetoed.rendered)
+      : vetoed.reportedTimeout)),
+    JSON.stringify({ hasCtty, canAct, ms: vetoed.ms, exit: vetoed.exit, clause: vetoed.reading.slice(0, 150) }))
+  // A blocked builtin requires restarting the shell itself.
+  const builtin = await keyboard(shellRead, waitAskMs)
+  const restarted = /ended by restarting the shell/.test(builtin.rendered)
   check('a builtin that reads the terminal is ended and re-run, not left to the deadline',
-    !hasCtty ? !/ended by restarting the shell/.test(builtinRead.rendered)
-      : canAct ? (builtinRead.value?.timedOut === false && builtinRead.text.includes('LINE=[]')
-        && /ended by restarting the shell/.test(builtinRead.rendered))
-        : (builtinRead.value?.timedOut === true && clause(builtinRead.rendered) !== ''),
-  JSON.stringify({ hasCtty, canAct, ms: builtinRead.ms, timedOut: builtinRead.value?.timedOut,
-    text: builtinRead.text.trim().slice(0, 20),
-    clause: clause(builtinRead.rendered).slice(0, 150) }))
+    !hasCtty ? !restarted : canAct ? builtin.timedOut === false && builtin.text.includes('LINE=[]') && restarted
+      : builtin.reportedTimeout,
+    JSON.stringify({ hasCtty, canAct, ms: builtin.ms, timedOut: builtin.timedOut,
+      text: builtin.text.trim().slice(0, 20), clause: builtin.reading.slice(0, 150) }))
 
   const pty = await call('stty size; tty', { timeoutMs: 8_000, tty: true })
   const [sizeLine = '', ttyLine = ''] = pty.text.trim().split('\n')
@@ -260,24 +263,18 @@ try {
     overstruck.text === 'NAME\n',
     JSON.stringify({ raw: overstruck.text, exit: overstruck.value?.exitCode }))
   // A wrapper must not hide the blocked foreground process.
-  const nested = await call(`bash -c 'read x < /dev/tty; echo GOT=$?'`, { timeoutMs: waitAskMs })
+  const nested = await keyboard("bash -c 'read x < /dev/tty; echo GOT=$?'", waitAskMs)
   check('a waiting command inside a wrapper is caught without reading a single word',
-    !hasCtty ? !/first attempt was stopped/.test(nested.rendered)
-      : canAct ? (nested.value?.timedOut === false && nested.text.includes('GOT=')
-        && /first attempt was stopped/.test(nested.rendered))
-        : (nested.value?.timedOut === true && clause(nested.rendered) !== ''),
-  `${nested.ms}ms exit=${nested.value?.exitCode} canAct=${canAct} :: ${JSON.stringify(clause(nested.rendered).slice(0, 150))}`)
-  // An actionable wait must stop well before the long requested deadline.
+    !hasCtty ? !nested.stopped : canAct ? answered(nested) : nested.reportedTimeout,
+    `${nested.ms}ms exit=${nested.exit} canAct=${canAct} :: ${JSON.stringify(nested.reading.slice(0, 150))}`)
+  // A long deadline must not defer intervention when the kernel can report the wait.
   const longAskMs = canAct ? 60_000 : 8_000
-  const longAsked = await call(`sh -c 'read x < /dev/tty; echo GOT=$?'`, { timeoutMs: longAskMs })
+  const long = await keyboard(childRead, longAskMs)
   check('a longer deadline does not buy a keyboard wait back',
-    !hasCtty ? (longAsked.value?.timedOut === false && !/first attempt was stopped/.test(longAsked.rendered))
-      : canAct ? (longAsked.ms < 20_000 && longAsked.value?.timedOut === false
-        && /first attempt was stopped/.test(longAsked.rendered))
-        : (longAsked.ms >= longAskMs && longAsked.value?.timedOut === true
-          && clause(longAsked.rendered) !== '' && !/first attempt was stopped/.test(longAsked.rendered)),
-  JSON.stringify({ canAct, ms: longAsked.ms, asked: longAsked.value?.timeoutMs,
-    exit: longAsked.value?.exitCode, clause: clause(longAsked.rendered).slice(0, 150) }))
+    !hasCtty ? long.timedOut === false && !long.stopped
+      : canAct ? long.ms < 20_000 && long.timedOut === false && long.stopped
+        : long.ms >= longAskMs && long.reportedTimeout && !long.stopped,
+    JSON.stringify({ canAct, ms: long.ms, asked: long.asked, exit: long.exit, clause: long.reading.slice(0, 150) }))
   // A pager stays on the pipe. Test its shape independently of locale and installed man pages.
   const stays = await call('man ls > /dev/null 2>&1; echo RC=$?; tty', { timeoutMs: 8_000 })
   check('a pager or report keeps the ordinary pipe unless the call asks',
@@ -286,15 +283,13 @@ try {
     && !/first attempt was stopped/.test(stays.rendered),
   JSON.stringify({ ms: stays.ms, tail: stays.text.replace(/\s+/g, ' ').slice(-32) }))
   // The loop warning must not suppress the next execution. Success resets the streak.
-  const repeatOne = await call("sh -c 'exit 41'", {})
-  const repeatTwo = await call("sh -c 'exit 41'", {})
-  await call('true', {})
-  const repeatThree = await call("sh -c 'exit 41'", {})
+  const repeat = () => call("sh -c 'exit 41'")
+  const firstFailed = /has failed/.test((await repeat()).rendered)
+  const repeated = /has failed 2 times/.test((await repeat()).rendered)
+  await call('true')
+  const afterSuccess = /has failed/.test((await repeat()).rendered)
   check('a repeated failure says it is a repeat and a success clears the count',
-    !/has failed/.test(repeatOne.rendered) && /has failed 2 times/.test(repeatTwo.rendered)
-    && !/has failed/.test(repeatThree.rendered),
-    JSON.stringify({ first: /has failed/.test(repeatOne.rendered),
-      second: /has failed 2 times/.test(repeatTwo.rendered), afterSuccess: /has failed/.test(repeatThree.rendered) }))
+    !firstFailed && repeated && !afterSuccess, JSON.stringify({ first: firstFailed, second: repeated, afterSuccess }))
   // A terminal timeout need not rebuild the persistent shell.
   const ptyTimeout = await call('sleep 5', { tty: true, timeoutMs: 1_000 })
   const claimedRecovery = /shell was restarted to recover/.test(ptyTimeout.rendered)
@@ -310,21 +305,18 @@ try {
   JSON.stringify(clause(looked.rendered).slice(0, 150) || looked.rendered.slice(-150)))
 
   // A prompt after partial output still needs protection.
-  const compound = await call(`printf 'x\\n'; sh -c 'read y < /dev/tty; echo GOT=$?'`, { timeoutMs: waitAskMs })
+  const compound = await keyboard("printf 'x\\n'; sh -c 'read y < /dev/tty; echo GOT=$?'", waitAskMs)
+  const gotAnswer = compound.text.includes('GOT=')
   check('a wait after some output is still caught',
-    !hasCtty ? (compound.text.includes('x') && compound.text.includes('GOT='))
-      : canAct ? (compound.text.includes('x') && compound.text.includes('GOT=') && compound.ms < 20_000
-        && /first attempt was stopped/.test(compound.rendered))
-        : (compound.text.includes('x') && compound.value?.timedOut === true
-          && clause(compound.rendered) !== '' && !/first attempt was stopped/.test(compound.rendered)),
-  JSON.stringify({ canAct, ms: compound.ms, exit: compound.value?.exitCode,
-    text: compound.text.replace(/\s+/g, ' ').trim().slice(0, 24),
-    clause: clause(compound.rendered).slice(0, 150) }))
+    compound.text.includes('x') && (!hasCtty ? gotAnswer : canAct ? gotAnswer && compound.ms < 20_000 && compound.stopped
+      : compound.reportedTimeout && !compound.stopped),
+    JSON.stringify({ canAct, ms: compound.ms, exit: compound.exit,
+      text: compound.text.replace(/\s+/g, ' ').trim().slice(0, 24), clause: compound.reading.slice(0, 150) }))
   // Verify which /proc field the tool actually disclosed.
   check('the reading names the /proc field it came from',
     /\/proc\/<pid>\/(wchan|syscall)/.test(vetoed.rendered)
-    && (canAct ? /wait_woken/.test(vetoed.rendered) : clause(vetoed.rendered) !== ''),
-  JSON.stringify({ canAct, clause: clause(vetoed.rendered).slice(0, 150) || vetoed.rendered.slice(0, 80) }))
+    && (canAct ? /wait_woken/.test(vetoed.rendered) : vetoed.reading !== ''),
+  JSON.stringify({ canAct, clause: vetoed.reading.slice(0, 150) || vetoed.rendered.slice(0, 80) }))
   // A live display cannot use the pipe and must fail promptly.
   const refuses = await call('top', {})
   check('a live display without a terminal refuses at once rather than waiting',
@@ -396,7 +388,8 @@ try {
 
   // Journal state must survive a restart, including shell options and definitions.
   await call("alias dshrealalias='echo ALIAS_OK_7'; set -o allexport; shopt -s nocasematch; dshrealfn() { echo FN_OK_9; }")
-  const wedged = await call('sleep 4', { timeoutMs: 1_500 })
+  const forceRestart = () => call('sleep 4', { timeoutMs: 1_500 })
+  const wedged = await forceRestart()
   check('the restart says what it restored', wedged.rendered.includes('[the shell was restarted'),
     JSON.stringify(wedged.rendered.slice(-90)))
   const restored = await call("alias dshrealalias >/dev/null 2>&1 && dshrealalias; dshrealfn; shopt -q nocasematch && echo SHOPT_OK_5; set -o | grep -q '^allexport[[:space:]]\\+on' && echo SET_OK_3")
@@ -408,7 +401,7 @@ try {
   const mixed = await call('big=$(printf "x%.0s" $(seq 1 70000)); eval "dshhugefn() { : $big; }"; '
     + 'dshsmallfn() { echo SMALL_OK_6; }; declare -f dshhugefn | wc -c')
   const hugeBytes = Number((mixed.text.match(/^\s*(\d+)/) ?? [])[1] ?? '0')
-  const bigRestart = await call('sleep 4', { timeoutMs: 1_500 })
+  const bigRestart = await forceRestart()
   const named = /not restored: functions dshhugefn\(\d+\)([^.\n]*)\(over the \d+ byte cap/.test(bigRestart.rendered)
   const keptBack = await call('dshsmallfn')
   check('a function over the cap is named, and the others still come back',
@@ -418,31 +411,29 @@ try {
 
   // The PTY retry must carry the original rebuild’s omissions.
   await call('big=$(printf "x%.0s" $(seq 1 70000)); eval "dshhugefn2() { : $big; }"')
-  const starveReport = await call('read -r line < /dev/tty; echo LINE=[$line]', { timeoutMs: waitAskMs })
+  const starveReport = await keyboard(shellRead, waitAskMs)
   // The omission is invariant even on kernels unable to diagnose the read early.
   check('a rebuild triggered by a terminal wait reports what it could not restore',
     /not restored: functions dshhugefn2\(\d+\)/.test(starveReport.rendered)
     && (canAct
       ? /waiting for a keyboard|ran twice|pseudo-terminal/i.test(starveReport.rendered)
-      : clause(starveReport.rendered) !== '' && starveReport.value?.timedOut === true),
-    JSON.stringify({ canAct, clause: clause(starveReport.rendered).slice(0, 90),
+      : starveReport.reportedTimeout),
+    JSON.stringify({ canAct, clause: starveReport.reading.slice(0, 90),
       tail: starveReport.rendered.slice(-120) }))
   await call('unset -f dshhugefn2 2>/dev/null; true')
 
   // setsid escapes ordinary process cleanup. An unrelated sleep must survive the reaper.
-  const control = spawn('wsl.exe', ['-d', distro, '-u', username, '-e', 'bash', '-c',
-    'exec sleep 41'], { stdio: 'ignore' }) // portability-allow: a control process nobody reads and nobody checks; the driver holds its lifetime open on purpose
+  const control = spawn('wsl.exe', asUser('exec sleep 41'), { stdio: 'ignore' }) // portability-allow: a control process nobody reads and nobody checks; the driver holds its lifetime open on purpose
   await call('setsid sleep 35 & disown; echo DETACHED=$!')
   const beforeReap = probeCount('sleep[ ]35')
-  const reaped = await call('sleep 4', { timeoutMs: 1_500 })
+  const reaped = await forceRestart()
   const afterReap = probeCount('sleep[ ]35')
   const controlAlive = probeCount('sleep[ ]41')
   check('a detached child of the session is reaped on restart', /detached process/.test(reaped.rendered)
     && beforeReap >= 1 && afterReap === 0 && controlAlive >= 1,
   JSON.stringify({ note: reaped.rendered.slice(-70), beforeReap, afterReap, controlAlive }))
   control.kill()
-  spawnSync('wsl.exe', ['-d', distro, '-u', username, '-e', 'bash', '-c',
-    "pkill -f 'sleep[ ]35'; true"], { timeout: 20_000 })
+  spawnSync('wsl.exe', asUser("pkill -f 'sleep[ ]35'; true"), { timeout: 20_000 })
 
   // The measured idle baseline was 3.4 MB RSS. Allow for distribution startup scripts.
   const memory = await call('printf "%s %s" "$(ps -o rss= -p $$ | tr -d " ")" "$(pgrep -c -x bash)"')
@@ -474,7 +465,7 @@ try {
   // A’s rebuild must not reap detached children bearing B’s session identifier.
   await call('setsid sleep 37 & disown; echo B_DETACHED=$!', {}, ownerB)
   const beforeForeignReap = probeCount('sleep[ ]37')
-  const aRebuild = await call('sleep 4', { timeoutMs: 1_500 })
+  const aRebuild = await forceRestart()
   const afterForeignReap = probeCount('sleep[ ]37')
   check('a rebuild reaps only the session that owns the token',
     beforeForeignReap >= 1 && afterForeignReap >= 1 && /detached process|the shell was restarted/.test(aRebuild.rendered),
@@ -589,21 +580,17 @@ try {
   const { owner: doorOwner, cwd: doorCwd } = host
   await doorCtx.plugin(doorModule.default ?? doorModule, { quietMs: 1_200 })
   const door = doorCtx.tools.get('wsl_terminal')
-  const doorRegistered = door !== undefined
-  check('the door tool registers on the host terminal stack', doorRegistered === true,
-    `ctx.tools.get('wsl_terminal') -> ${typeof door}`)
+  check('the door tool registers on the host terminal stack', door !== undefined,
+    "ctx.tools.get('wsl_terminal') -> " + typeof door)
 
-  /** One door action, timed, with the text the model would read. */
-  const doorCall = async (action, args = {}) => {
+  const doorSends = []
+  async function doorCall(action, args = {}) {
     const started = Date.now()
     const value = await door.execute({ action, ...args }, { signal: AbortSignal.timeout(90_000), agent: doorOwner })
     const ms = Date.now() - started
     if (action === 'send') doorSends.push({ what: args.text === '' ? '(enter)' : String(args.text).slice(0, 24), ms })
     return { ms, text: String(value?.text ?? '') }
   }
-  /** Every send this section made, so the latency claim below is over real samples, not one. */
-  const doorSends = []
-  /** Interactive `bash -i` processes in the distribution: the shape the relay leaves behind. */
   const doorShells = () => probeCount('bash[ ]-i')
   const defaultUser = String(spawnSync('wsl.exe', ['-d', distro, '-e', 'whoami'],
     { encoding: 'utf8', timeout: 30_000 }).stdout ?? '').trim()
@@ -618,30 +605,31 @@ try {
   try {
     const opened = await doorCall('open')
     const id = /terminal (pty-\d+) is open/.exec(opened.text)?.[1]
+    const send = (text, options) => doorCall('send', { session: id, text, ...options })
     const shellsAfterOpen = doorShells()
     check('the door opens a real shell inside the distribution',
       id !== undefined && shellsAfterOpen === shellsBeforeDoor + 1,
       `id=${id ?? 'none'} in ${opened.ms}ms, bash -i ${shellsBeforeDoor} → ${shellsAfterOpen} :: ${opened.text.replace(/\s+/g, ' ').slice(0, 80)}`)
 
-    const echo = await doorCall('send', { session: id, text: 'echo DOOR_$(( 6 * 7 ))' })
+    const echo = await send('echo DOOR_$(( 6 * 7 ))')
     check('a command typed into the door answers',
       echo.text.includes('DOOR_42'),
       `${echo.ms}ms, settled ${/back at the prompt/.test(echo.text) ? 'at the recognised prompt' : 'on the quiet window (the host did not recognise the prompt tail on this send)'} :: ${echo.text.replace(/\s+/g, ' ').slice(0, 80)}`)
 
     // Send real keystrokes after the read has blocked.
-    const waiting = await doorCall('send', { session: id, text: `sh -c 'read x < /dev/tty; echo GOT=$x'` })
-    const keystroke = await doorCall('send', { session: id, text: 'hello-from-the-door' })
+    const waiting = await send(`sh -c 'read x < /dev/tty; echo GOT=$x'`)
+    const keystroke = await send('hello-from-the-door')
     check('a keystroke reaches a program blocked on the terminal',
       /GOT=hello-from-the-door/.test(`${waiting.text}\n${keystroke.text}`),
       `${waiting.ms}ms + ${keystroke.ms}ms :: ${`${waiting.text} | ${keystroke.text}`.replace(/\s+/g, ' ').slice(0, 110)}`)
 
-    const typed = await doorCall('send', { session: id, text: 'echo TYPED_NOT_RUN', submit: false })
-    const enter = await doorCall('send', { session: id, text: '', submit: true })
+    const typed = await send('echo TYPED_NOT_RUN', { submit: false })
+    const enter = await send('', { submit: true })
     check('submit:false types without running, and the next Enter runs it',
       !/TYPED_NOT_RUN[\s\S]*\n[\s\S]*TYPED_NOT_RUN/.test(typed.text) && /TYPED_NOT_RUN/.test(enter.text),
       `${typed.ms}ms then ${enter.ms}ms :: ${`${typed.text} | ${enter.text}`.replace(/\s+/g, ' ').slice(0, 110)}`)
 
-    const who = await doorCall('send', { session: id, text: 'whoami' })
+    const who = await send('whoami')
     check('the door runs as the user the workspace names, not the distribution default',
       new RegExp(`(^|[^\\w])${username}([^\\w]|$)`).test(who.text),
       `asked for ${username}, distribution default is ${defaultUser}${username === defaultUser ? ' (this run cannot discriminate the two)' : ' (this run discriminates)'} :: ${who.text.replace(/\s+/g, ' ').slice(0, 60)}`)
@@ -651,9 +639,9 @@ try {
       /lines 0\.\.\d+ of \d+ retained/.test(page.text) && /dsh>/.test(page.text),
       `${page.ms}ms :: ${page.text.replace(/\s+/g, ' ').slice(0, 90)}`)
 
-    const interrupted = await doorCall('send', { session: id, text: 'sleep 30' })
+    const interrupted = await send('sleep 30')
     const signal = await doorCall('signal', { session: id, signal: 'SIGINT' })
-    const afterSignal = await doorCall('send', { session: id, text: 'echo AFTER_SIGINT_$(( 2 * 2 ))' })
+    const afterSignal = await send('echo AFTER_SIGINT_$(( 2 * 2 ))')
     check('SIGINT is delivered to the foreground process and the shell survives it',
       /SIGINT delivered/.test(signal.text) && afterSignal.text.includes('AFTER_SIGINT_4'),
       `${interrupted.ms}ms + ${signal.ms}ms + ${afterSignal.ms}ms :: ${`${signal.text} | ${afterSignal.text}`.replace(/\s+/g, ' ').slice(0, 100)}`)

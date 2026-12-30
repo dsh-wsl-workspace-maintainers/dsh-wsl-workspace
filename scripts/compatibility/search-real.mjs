@@ -1,35 +1,20 @@
-// Isolated real-distribution regression for the WSL search tools: the `grep` and
-// `glob` twins run inside the distribution on GNU grep/find, and the whole
-// model-facing contract (framing, caps, footers, cards) is exercised here against
-// a fixture no user directory is asked to provide.
+// Run GNU grep and find in the distribution. Check the host-facing framing,
+// caps and cards against a disposable fixture, including paths outside it.
 import assert from 'node:assert/strict';
 import { compatRoot, fileAt, uncOf, withRoots, wsl } from './share.mjs';
 import { load } from './plane.mjs';
+import { searchConfig, searchRegistry } from '../../tests/support/search-tools.ts';
 
 const { apply } = await load('search');
-const BASE_CONFIG = {
-  grepMaxMatches: 250,
-  grepMaxLineBytes: 2000,
-  globMaxResults: 100,
-  sampleOverCapGlobResults: false,
-  searchMetaMaxBytes: 65536,
-  rawOutputMaxBytes: 20_000_000,
-  timeoutMs: 30_000,
-  wslPath: 'wsl.exe',
-};
 
 // Register each configuration separately. A rendered card has to use the
 // same presentation metadata that would reach the host.
 function register(cwd, config = {}, spillStore) {
-  const registry = new Map();
   const warnings = [];
-  const tools = {register: tool => registry.set(tool.name, tool)};
-  apply({
-    get: name => name === 'tools' ? tools : name === 'spillStore' ? spillStore : undefined,
-    logger: {warn: message => warnings.push(message)},
-  }, {...BASE_CONFIG, ...config});
+  const {ctx, registered} = searchRegistry(spillStore, {logger: {warn: message => warnings.push(message)}});
+  apply(ctx, {...searchConfig, ...config});
   function driver(name) {
-    const tool = registry.get(name);
+    const tool = registered.get(name);
     const meta = (args, value) => tool.output.presentationMeta(args, value);
     return {
       call: (args, exec) => tool.execute(args, {
@@ -40,7 +25,7 @@ function register(cwd, config = {}, spillStore) {
       card: (args, value) => tool.presentResult(args, {meta: meta(args, value)}),
     };
   }
-  return {grep: driver('grep'), glob: driver('glob'), names: [...registry.keys()], warnings};
+  return {grep: driver('grep'), glob: driver('glob'), names: [...registered.keys()], warnings};
 }
 
 await withRoots('search-real', compatRoot, ['search', 'search-outside'], async (root, outside) => {
@@ -68,15 +53,11 @@ await withRoots('search-real', compatRoot, ['search', 'search-outside'], async (
   // ── grep: what the model sees ──────────────────────────────────────────────
   const found = await grep.call({pattern: 'needle'});
   const paths = result => [...new Set(result.matches.map(match => match.path))].sort();
-  const visible = [
-    'project/notes.md',
-    'project/src/alpha.txt',
-    'project/src/beta.txt',
-    'project/src/long.txt',
-    'project/src/many.txt',
-    'project/src/spaced name.txt',
-    'project/src/unicode.txt',
-  ];
+  const src = name => 'project/src/' + name;
+  const texts = [
+    'alpha.txt', 'beta.txt', 'long.txt', 'many.txt', 'spaced name.txt', 'unicode.txt',
+  ].map(src);
+  const visible = ['project/notes.md', ...texts];
   assert.deepEqual(paths(found), visible, 'grep searches the workspace and skips hidden files/dirs, node_modules, VCS and in-tree symlinks');
   const colon = found.matches.find(match => match.path === 'project/src/alpha.txt');
   assert.equal(colon.lineNumber, 2, 'line numbers are 1-based');
@@ -156,18 +137,13 @@ await withRoots('search-real', compatRoot, ['search', 'search-outside'], async (
 
   // ── glob: listing, order, caps ─────────────────────────────────────────────
   // Distinct modification times: ripgrep's `--sort=modified` is oldest first.
-  await wsl('touch', '-d', '4 hours ago', `${root}/project/src/beta.txt`);
-  await wsl('touch', '-d', '3 hours ago', `${root}/project/src/alpha.txt`);
-  await wsl('touch', '-d', '2 hours ago', `${root}/project/src/spaced name.txt`);
+  for (const [hours, name] of [[4, 'beta.txt'], [3, 'alpha.txt'], [2, 'spaced name.txt']]) {
+    await wsl('touch', '-d', hours + ' hours ago', root + '/' + src(name));
+  }
   const listing = await glob.call({pattern: '**/*.txt'});
   assert.equal(listing.root, '.');
   assert.deepEqual(listing.paths, [
-    'project/src/beta.txt',
-    'project/src/alpha.txt',
-    'project/src/spaced name.txt',
-    'project/src/unicode.txt',
-    'project/src/long.txt',
-    'project/src/many.txt',
+    ...['beta.txt', 'alpha.txt', 'spaced name.txt', 'unicode.txt', 'long.txt', 'many.txt'].map(src),
     'project/node_modules/pkg/ignored.txt',
     'project/.hidden/ignored.txt',
   ], 'hidden and ignored files are listed (like rg --no-ignore --hidden), VCS metadata and in-tree symlinks are not');
@@ -192,19 +168,13 @@ await withRoots('search-real', compatRoot, ['search', 'search-outside'], async (
 
   // Explicit dot-files override the directory search's hidden-file filter.
   await file('project/src/.env', 'needle in an explicitly named dot-file\n');
-  assert.deepEqual(
-    (await grep.call({pattern: 'needle', path: 'project/src/.env'})).matches.map(match => match.path),
-    ['project/src/.env'],
-    'a dot-file named as the target is searched',
-  );
-  assert.equal(
-    (await grep.call({pattern: 'needle'})).matches.some(match => match.path === 'project/src/.env'),
-    false,
-    'a directory search still skips dot-files',
-  );
+  const dot = 'project/src/.env';
+  const explicit = await grep.call({pattern: 'needle', path: dot});
+  assert.deepEqual(explicit.matches.map(match => match.path), [dot], 'a dot-file named as the target is searched');
+  const implicit = await grep.call({pattern: 'needle'});
+  assert.equal(implicit.matches.some(match => match.path === dot), false, 'a directory search still skips dot-files');
 
-  // `find` reports a target it cannot read through its exit status; that must not
-  // look like an empty directory.
+  // A failed find must not look like an empty directory.
   await assert.rejects(glob.call({pattern: '*', path: '/nope-missing'}), error => error.code === 'SEARCH_FAILED');
   await assert.rejects(glob.call({pattern: '*', path: '/nope-missing'}), /No such file or directory/);
   // A file target is a legitimate one-entry listing.
@@ -226,10 +196,8 @@ await withRoots('search-real', compatRoot, ['search', 'search-outside'], async (
     const oddGlob = await glob.call({pattern: '**/*.txt', path: oddDir});
     assert.equal(oddGlob.root, oddDir, 'the resolved root survives a newline in its name');
     assert.deepEqual(oddGlob.paths, [`${oddDir}/inner.txt`]);
-    assert.deepEqual(
-      (await grep.call({pattern: 'needle', path: oddDir})).matches.map(match => match.path),
-      [`${oddDir}/inner.txt`],
-    );
+    const oddGrep = await grep.call({pattern: 'needle', path: oddDir});
+    assert.deepEqual(oddGrep.matches.map(match => match.path), [oddDir + '/inner.txt']);
   } finally {
     await fileAt(uncOf(outside), 'clean-odd.sh', `#!/bin/sh\nrm -rf ${quote(oddDir)} ${quote(script)}\n`);
     await wsl('sh', `${outside}/clean-odd.sh`);

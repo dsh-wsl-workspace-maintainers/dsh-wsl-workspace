@@ -56,9 +56,12 @@ if(!(Test-Path $cli)){throw "Missing CLI: $cli"}
 $cliPackage=Get-Content (Join-Path $RuntimeRoot 'node_modules/@deepseek-ai/dsh/package.json') -Raw | ConvertFrom-Json
 if($cliPackage.version -ne $Version){throw "CLI version drift: $($cliPackage.version)"}
 $plugin=Join-Path $caseRoot 'plugin'
-New-Item -ItemType Directory -Path $plugin -Force | Out-Null
-foreach($entry in 'src','lib','tests','scripts','package.json','cordis.patch.yml','tsconfig.json','README.md','README.zh.md'){
-  Copy-Item -LiteralPath (Join-Path $repo $entry) -Destination $plugin -Recurse
+# The real Bash comparison and its surface test both read the parity ledger.
+$sourceEntries='src','lib','tests','scripts','package.json','cordis.patch.yml','tsconfig.json','docs/bash-parity.md'
+New-Item -ItemType Directory -Path (Join-Path $plugin 'docs') -Force | Out-Null
+foreach($entry in $sourceEntries + @('README.md','README.zh.md')){
+  $parent=Split-Path (Join-Path $plugin $entry)
+  Copy-Item -LiteralPath (Join-Path $repo $entry) -Destination $parent -Recurse
 }
 $dependencies=Join-Path $RuntimeRoot 'node_modules/.pnpm/node_modules'
 if(!(Test-Path $dependencies)){throw 'Expected a pnpm runtime installation with .pnpm/node_modules'}
@@ -95,7 +98,7 @@ try{
   & node $cli plugin --profile web add $plugin *> (Join-Path $caseRoot 'plugin-install.log')
   if($LASTEXITCODE -ne 0){throw 'Plugin installation failed; see plugin-install.log'}
 }finally{$env:DSH_HOME=$previousHome}
-$fingerprints=foreach($dir in 'src','lib','tests','scripts','package.json','cordis.patch.yml','tsconfig.json'){
+$fingerprints=foreach($dir in $sourceEntries){
   $entry=Get-Item -LiteralPath (Join-Path $plugin $dir)
   $files=if($entry.PSIsContainer){Get-ChildItem -LiteralPath $entry.FullName -Recurse -File}else{$entry}
   foreach($file in $files){

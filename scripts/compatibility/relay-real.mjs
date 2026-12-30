@@ -5,13 +5,12 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { driveRelay } from './drive-relay.mjs'
-import { distro } from './share.mjs'
+import { distro, escapeRegExp } from './share.mjs'
 
 const user = process.env.WSL_COMPAT_USER || 'mille';
 const workspace = process.env.WSL_COMPAT_RELAY_CWD || '\\\\wsl.localhost\\Ubuntu\\home\\mille\\symprobe\\ws';
 // A bash-driven invocation can supply either UNC separator.
 const linuxOf = unc => `/${unc.replace(/^[/\\]+wsl[.]localhost[/\\][^/\\]+[/\\]?/, '').replaceAll('\\', '/')}`;
-const reEsc = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // The lib pass may start long after setup. Even a running WSL2 distribution
 // can lose its /tmp directories or have a share that hasn't mounted yet.
@@ -49,7 +48,7 @@ function drive(lines, { cwd = workspace, env } = {}) {
 //    sends (each line is one model call).
 const session = await drive(['pwd', 'export PERSIST_MARK=ok42; cd /tmp; pwd', 'echo MARK=$PERSIST_MARK; pwd', 'exit'])
 assert.equal(session.code, 0, `relay exited ${session.code}; stderr=${session.err.slice(0, 300)}`)
-assert.match(session.out, new RegExp(`${reEsc(linuxOf(workspace))}\n`), `pwd should start in the workspace: ${JSON.stringify(session.out.slice(0, 200))}`)
+assert.match(session.out, new RegExp(`${escapeRegExp(linuxOf(workspace))}\n`), `pwd should start in the workspace: ${JSON.stringify(session.out.slice(0, 200))}`)
 assert.match(session.out, /\/tmp\n/, `cd /tmp should print /tmp: ${JSON.stringify(session.out.slice(0, 200))}`)
 assert.match(session.out, /MARK=ok42/, `state lost between sends: ${JSON.stringify(session.out.slice(0, 300))}`)
 // A cwd like /tmp/dsh-wsl-relay-ws must not count as one of the two pwd replies.
@@ -64,8 +63,8 @@ const envSession = await drive(['echo distro=$WSL_DISTRO_NAME; whoami', 'exit'],
   env: { DSH_WSL_DISTRO: distro, DSH_WSL_USER: user },
 })
 assert.equal(envSession.code, 0, `relay exited ${envSession.code}; stderr=${envSession.err.slice(0, 300)}`)
-assert.match(envSession.out, new RegExp(`distro=${reEsc(distro)}`), `DSH_WSL_DISTRO not honored: ${envSession.out.slice(0, 300)}`)
-assert.match(envSession.out, new RegExp(`\\b${reEsc(user)}\\b`), `DSH_WSL_USER not honored: ${envSession.out.slice(0, 300)}`)
+assert.match(envSession.out, new RegExp(`distro=${escapeRegExp(distro)}`), `DSH_WSL_DISTRO not honored: ${envSession.out.slice(0, 300)}`)
+assert.match(envSession.out, new RegExp(`\\b${escapeRegExp(user)}\\b`), `DSH_WSL_USER not honored: ${envSession.out.slice(0, 300)}`)
 
 console.log('PASS relay: stateful shell (export + cd persist between sends), starts in the session cwd,');
 console.log('PASS relay: distro from the UNC cwd and from DSH_WSL_DISTRO, DSH_WSL_USER honored, clean exit');

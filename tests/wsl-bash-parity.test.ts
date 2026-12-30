@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
+import { parityRows } from './support/bash-parity.ts'
 import { fakeContext, singleTool } from './support/fake-context.ts'
 import { apply, PROBE_CONFIG } from '../src/host/wsl-bash-tool.ts'
 
@@ -20,11 +21,7 @@ function hostToolSource() {
 
 const host = hostToolSource()
 const options = { skip: host === null && 'NOT VERIFIED: @deepseek-ai/dsh-tool-bash is not installed here' }
-const ledger = readFileSync(new URL('../docs/bash-parity.md', import.meta.url), 'utf8')
-const rows = ledger.split('\n').flatMap(line => {
-  const row = /^\|\s*`([^`]+)`\s*\|\s*`([^`]+)`\s*\|.*\|\s*([^|]+?)\s*\|\s*$/.exec(line)
-  return row ? [{ id: row[1]!, kind: row[2]!, verdict: row[3]! }] : []
-})
+const rows = parityRows()
 const api = rows.filter(row => row.kind === 'api')
 const declared = new Set(api.map(row => row.id))
 

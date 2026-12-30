@@ -8,6 +8,7 @@ import { promisify } from 'node:util'
 export const distro = process.env.WSL_COMPAT_DISTRO || 'Ubuntu'
 export const compatRoot = process.env.WSL_COMPAT_ROOT || '/tmp/dsh-wsl-compat'
 export const uncOf = linux => `\\\\wsl.localhost\\${distro}${linux.replaceAll('/', '\\')}`
+export const escapeRegExp = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const run = promisify(execFile)
 export const wsl = (...args) => run('wsl.exe', ['-d', distro, '--', ...args], { timeout: 30_000 })
 

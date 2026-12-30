@@ -4,7 +4,7 @@ import { appendFileSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileS
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { repoRoot } from '../../tests/support/host-closure.mjs'
+import { parityRows } from '../../tests/support/bash-parity.ts'
 import { frame, hostContext, mountSession, observations, oneShot, ownerOf, render, shellExecutor } from './host-services.mjs'
 
 const probes = [
@@ -113,12 +113,18 @@ if (process.argv.includes('--self-test')) {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-parity-selftest-'))
   const failures = []
   try {
-    const file = join(dir, 'spill.txt')
-    writeFileSync(file, 'a\n'.repeat(100))
-    const writer = (async () => {
-      await delay(400)
-      appendFileSync(file, 'b\n'.repeat(100))
-    })()
+    function fixture(name, text) {
+      const file = join(dir, name + '.txt')
+      writeFileSync(file, text)
+      return file
+    }
+    const appendAfter = (ms, file, text) => delay(ms).then(() => appendFileSync(file, text))
+    const side = (path, spillLines) => ({
+      spill: { settled: true, size: statSync(path).size, path }, signature: { spillLines },
+    })
+
+    const file = fixture('spill', 'a\n'.repeat(100))
+    const writer = appendAfter(400, file, 'b\n'.repeat(100))
     const seen = await settleSpill(file)
     await writer
     const truth = statSync(file).size
@@ -128,16 +134,11 @@ if (process.argv.includes('--self-test')) {
       failures.push(`the settle read ${seen.size} of ${truth} bytes — a 400 ms stall slipped through`)
     }
 
-    const shortFile = join(dir, 'short.txt')
-    const longFile = join(dir, 'long.txt')
-    writeFileSync(shortFile, 'x\n'.repeat(3))
-    writeFileSync(longFile, 'x\n'.repeat(9))
-    const sides = [
-      { spill: { settled: true, size: 6, path: shortFile }, signature: { spillLines: 9 } },
-      { spill: { settled: true, size: 18, path: longFile }, signature: { spillLines: 9 } },
-    ]
+    const shortFile = fixture('short', 'x\n'.repeat(3))
+    const longFile = fixture('long', 'x\n'.repeat(9))
+    const sides = [side(shortFile, 9), side(longFile, 9)]
     // A non-converging pair must keep its original signatures.
-    const stalled = await reconcileSpillReads(sides[0], sides[1], 400)
+    const stalled = await reconcileSpillReads(...sides, 400)
     if (stalled.converged === false && sides[0].signature.spillLines === 9) {
       console.log(`self-test: a pair that never agrees is reported unconverged (waited ${stalled.waitedMs} ms)`)
     } else {
@@ -145,17 +146,10 @@ if (process.argv.includes('--self-test')) {
     }
 
     // Recount the host file after a pause longer than the quiet window.
-    const growingFile = join(dir, 'growing.txt')
-    writeFileSync(growingFile, 'x\n'.repeat(3))
-    const lateWriter = (async () => {
-      await delay(1_200)
-      appendFileSync(growingFile, 'x\n'.repeat(6))
-    })()
-    const pair = [
-      { spill: { settled: true, size: 6, path: growingFile }, signature: { spillLines: 3 } },
-      { spill: { settled: true, size: 18, path: longFile }, signature: { spillLines: 9 } },
-    ]
-    const converging = await reconcileSpillReads(pair[0], pair[1], 10_000)
+    const growingFile = fixture('growing', 'x\n'.repeat(3))
+    const lateWriter = appendAfter(1_200, growingFile, 'x\n'.repeat(6))
+    const pair = [side(growingFile, 3), side(longFile, 9)]
+    const converging = await reconcileSpillReads(...pair, 10_000)
     await lateWriter
     if (converging.converged === true && pair[0].signature.spillLines === 9 && pair[1].signature.spillLines === 9) {
       console.log(`self-test: a file that grew after a 1.2 s stall was waited for (${converging.waitedMs} ms)`)
@@ -186,12 +180,7 @@ for (const [name, world] of [['host one-shot', host], ['session', session]]) {
 await session.tool.execute({ command: 'export PARITY_VAR=kept_$(( 6 * 7 ))', description: 'seed' },
   { signal: AbortSignal.timeout(60_000), agent: session.owner })
 
-const rows = readFileSync(join(repoRoot, 'docs', 'bash-parity.md'), 'utf8').split('\n')
-  .flatMap((line) => {
-    const match = /^\|\s*`([^`]+)`\s*\|\s*`([^`]+)`\s*\|.*\|\s*([^|]+?)\s*\|\s*$/.exec(line)
-    return match === null ? [] : [{ id: match[1], kind: match[2], verdict: match[3] }]
-  })
-
+const rows = parityRows()
 for (const probe of probes) {
   const theirs = probe.sessionOnly === true ? { skipped: true } : await ask(host, probe)
   const ours = await ask(session, probe)

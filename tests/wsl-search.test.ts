@@ -8,7 +8,8 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { testEnv } from './support/scratch.ts'
 import { workspaceStore } from './support/workspace-store.ts'
-import { fakeContext, toolRegistry } from './support/fake-context.ts'
+import { fakeContext } from './support/fake-context.ts'
+import { searchConfig as CONFIG, searchRegistry } from './support/search-tools.ts'
 import { ItemRetainer } from '@deepseek-ai/dsh-output-retention'
 import {
   formatGlobOutput, formatGrepOutput, presentGlobResult, presentGrepResult, sampleAcrossTopLevel,
@@ -18,11 +19,6 @@ import {
   globToRegExp, grepSearchMeta, linuxTarget, matchGlob, normalizeSpill, parseGlobRecords,
   parseGrepRecords, renderGlobText, renderGrepText, resolveTarget, retainMatches, retainPaths,
 } from '../src/host/wsl-search.ts'
-
-const CONFIG = {
-  grepMaxMatches: 250, grepMaxLineBytes: 2000, globMaxResults: 100, sampleOverCapGlobResults: false,
-  searchMetaMaxBytes: 65536, rawOutputMaxBytes: 20_000_000, timeoutMs: 30_000, wslPath: 'wsl.exe',
-}
 
 const match = (path: string, lineNumber: number, line: string) => ({ path, lineNumber, line })
 const sample = () => [match('src/a.ts', 3, 'one'), match('src/a.ts', 9, 'two'), match('lib/b.ts', 4, 'three')]
@@ -299,8 +295,7 @@ describe('apply', () => {
 
   // Pass undefined explicitly to test a world row with no config block.
   function registry(config: Parameters<typeof apply>[1], checkDefaults = false) {
-    const { registered, tools, get } = toolRegistry<FakeTool>()
-    const ctx = fakeContext({ tools, spillStore: undefined })
+    const { ctx, registered, get } = searchRegistry<FakeTool>()
     if (checkDefaults) assert.doesNotThrow(() => apply(ctx, config))
     else apply(ctx, config)
     return { get, names: [...registered.keys()] }
