@@ -161,10 +161,14 @@ test('a live shell accepts aliases but never executes in a different workspace',
   try {
     await run('//wsl.localhost/Debian/repo')
     await run('//wsl$/Debian/repo/')
+    await run('//wsl$/debian/repo', 'D:\\Work\\Repo')
+    await run('//wsl$/Debian/repo', 'docs')
     await assert.rejects(run('//wsl$/Debian/repo', '//wsl$/Alpine/repo'), /Alpine.*Debian/)
     await assert.rejects(run('//wsl$/Debian/Repo'), /workspace changed/)
     assert.equal(shells.length, 1)
-    assert.deepEqual(shells[0]!.frames.map(commandOf), [BOOTSTRAP_COMMAND, 'pwd', 'pwd'])
+    assert.deepEqual(shells[0]!.frames.map(commandOf), [
+      BOOTSTRAP_COMMAND, 'pwd', 'pwd', 'cd "/mnt/d/Work/Repo" && { pwd\n}', 'cd "/repo/docs" && { pwd\n}',
+    ])
   } finally { close() }
 })
 

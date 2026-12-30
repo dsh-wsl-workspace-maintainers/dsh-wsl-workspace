@@ -43,11 +43,14 @@ import type { ToolDispatchExecution, ToolExecutionResult } from '@deepseek-ai/ds
 import { resolveLinuxSymlink } from './shared/links.ts'
 import {
   assertShareSpellable,
+  hostDirectory,
   isAbsoluteLinuxPath,
   joinUnc,
   mntToWindowsPath,
   parseWslUnc,
+  sameDistro,
   windowsToMntPath,
+  workspaceKey,
 } from './shared/paths.ts'
 import { pollWatch, directorySignature, fileSignature } from './shared/poll-watch.ts'
 import { getWindowsWorkspace } from './shared/wsl-credentials.ts'
@@ -273,10 +276,8 @@ export class WslFileSystem extends LocalFileSystem {
 
   /** The Linux display path for a resolved Windows-side path. */
   private linuxDisplay(raw: string): string {
-    const unc = parseWslUnc(raw)
-    if (unc !== null) return unc.linuxPath
-    const mnt = windowsToMntPath(raw)
-    if (mnt !== null) return mnt
+    const host = hostDirectory(raw)
+    if (host) return host.linuxPath
     throw new FsError(`wsl-fs: resolved path "${raw}" is outside the WSL execution world`, 'FS_IO_ERROR')
   }
 
@@ -325,7 +326,7 @@ export class WslFileSystem extends LocalFileSystem {
     if (await this.describable(targetKey)) return undefined
     const real = await resolveLinuxSymlink(asSpelled)
     if (real === undefined) return undefined
-    return real.toLowerCase() === asSpelled.toLowerCase() ? undefined : real
+    return workspaceKey(real) === workspaceKey(asSpelled) ? undefined : real
   }
 
   /** Whether this share can describe a Windows-side identity at all. */
@@ -415,8 +416,8 @@ export class WslFileSystem extends LocalFileSystem {
 
   /** Whether a canonical target key is a writable root or sits below one. */
   private underRoot(targetKey: string, root: string): boolean {
-    const key = trimTrailing(canonicalPath(targetKey)).toLowerCase()
-    const base = trimTrailing(canonicalPath(root)).toLowerCase()
+    const key = trimTrailing(workspaceKey(canonicalPath(targetKey)))
+    const base = trimTrailing(workspaceKey(canonicalPath(root)))
     if (base === '' || base === '/' || key === base) return key === base
     return key.startsWith(base.endsWith('/') || base.endsWith('\\') ? base : `${base}\\`)
       || key.startsWith(`${base}/`)
@@ -516,12 +517,7 @@ export class WslFileSystem extends LocalFileSystem {
   }
 
   override processPath(target: FsTarget): string {
-    const key = String(target.targetKey)
-    const unc = parseWslUnc(key)
-    if (unc !== null) return unc.linuxPath
-    const mnt = windowsToMntPath(key)
-    if (mnt !== null) return mnt
-    throw new FsError(`wsl-fs: target "${target.displayPath}" is outside the WSL execution world`, 'FS_IO_ERROR')
+    return this.worldPath(target).linuxPath
   }
 
   override fileUrl(target: FsTarget): string {
@@ -533,20 +529,17 @@ export class WslFileSystem extends LocalFileSystem {
   override contains(parent: FsTarget, child: FsTarget): boolean {
     const parentWorld = this.worldPath(parent)
     const childWorld = this.worldPath(child)
-    if (parentWorld.distro !== childWorld.distro) return false
-    const parentPath = parentWorld.linuxPath
-    const childPath = childWorld.linuxPath
+    if (parentWorld.distro !== childWorld.distro && !sameDistro(parentWorld.distro, childWorld.distro)) return false
+    const parentPath = parentWorld.distro ? parentWorld.linuxPath : parentWorld.linuxPath.toLowerCase()
+    const childPath = childWorld.distro ? childWorld.linuxPath : childWorld.linuxPath.toLowerCase()
     if (childPath === parentPath) return true
     return parentPath === '/' ? true : childPath.startsWith(`${parentPath}/`)
   }
 
   /** One target's (distro, linuxPath) pair for containment; `undefined` distro = Windows world. */
   private worldPath(target: FsTarget): { distro: string | undefined; linuxPath: string } {
-    const key = String(target.targetKey)
-    const unc = parseWslUnc(key)
-    if (unc !== null) return { distro: unc.distro, linuxPath: unc.linuxPath }
-    const mnt = windowsToMntPath(key)
-    if (mnt !== null) return { distro: undefined, linuxPath: mnt }
+    const host = hostDirectory(String(target.targetKey))
+    if (host) return host
     throw new FsError(`wsl-fs: target "${target.displayPath}" is outside the WSL execution world`, 'FS_IO_ERROR')
   }
 

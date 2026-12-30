@@ -39,6 +39,23 @@ test('cwd-blind file tools inherit the calling session distribution', async () =
   ])
 })
 
+test('filesystem containment and reference bindings agree on distro case without folding Linux names', async () => {
+  const { observeReferenceDistro, referenceBinding } = await import('../src/shared/reference-world.ts')
+  const fs = new WslFileSystem(new Context(), { cwd: sessionCwd('Debian'), diffBasisMaxBytes: 1024 })
+  const target = (targetKey: string) => ({ targetKey } as never)
+  const root = target('//wsl$/Debian/Repo')
+  assert.equal(fs.contains(root, target('//wsl.localhost/debian/Repo/docs')), true)
+  assert.equal(fs.contains(root, target('//wsl.localhost/debian/repo/docs')), false)
+  assert.equal(fs.contains(root, target('//wsl.localhost/Alpine/Repo/docs')), false)
+  assert.equal(fs.contains(target('D:/Repo'), target('d:/repo/docs')), true)
+  assert.equal(fs.contains(target('D:/Repo'), target('//wsl$/Debian/mnt/d/Repo/docs')), false)
+  const id = 'case-alias'
+  for (const distro of ['Debian', 'debian']) observeReferenceDistro(distro, id)
+  assert.deepEqual(referenceBinding(id), { status: 'bound', distro: 'Debian' })
+  for (const distro of ['Alpine', 'Debian']) observeReferenceDistro(distro, id)
+  assert.deepEqual(referenceBinding(id), { status: 'ambiguous' })
+})
+
 test('agentless file calls retain the configured distribution fallback', async () => {
   const ctx = referenceWorldRegistry(new Context())
   await ctx.plugin(WslFileSystem, { distro: 'ConfiguredDistro' })

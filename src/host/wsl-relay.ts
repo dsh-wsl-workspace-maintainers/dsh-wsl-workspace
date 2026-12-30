@@ -36,9 +36,9 @@
  */
 
 import { spawn } from 'node:child_process'
-import { isValidWslUsername, parseWslUnc, windowsToMntPath } from '../shared/paths.ts'
-import { workspaceTarget } from '../shared/wsl-credentials.ts'
-import { READINESS_COPY_KEY, bridgeReadiness, readinessReassertion } from '../shared/wsl-env.ts'
+import { hostDirectory, isValidWslUsername, sameDistro } from '../shared/paths.ts'
+import { sessionUsername, workspaceTarget } from '../shared/wsl-credentials.ts'
+import { READINESS_COPY_KEY, bridgeEnv, bridgeReadiness, readinessReassertion, setShellTarget } from '../shared/wsl-env.ts'
 import { defaultDistroSync } from '../shared/wsl.ts'
 
 /** Shell signals whose arrival means this relay should take the shell down. */
@@ -78,28 +78,29 @@ function resolveDistro(uncDistro: string | undefined, storedDistro: string | und
  * very cwd this relay was started in. Measured 2026-10-06 under the real backend: with only
  * the environment consulted, a PTY shell came up as the distribution's default user even
  * when the workspace named another one.
+ * @param distro - the selected launch distribution.
  * @param storedUser - the username stored for this workspace, if any.
  * @returns the username, or undefined for the distribution default user.
  */
-function resolveUser(storedUser: string | undefined): string | undefined {
-  const source = process.env.DSH_WSL_DISTRO
-  const fromEnv = !source || source.toLowerCase() === distro.toLowerCase() ? process.env.DSH_WSL_USER : undefined
-  const user = fromEnv !== undefined && fromEnv !== '' ? fromEnv : storedUser
+function resolveUser(distro: string, storedUser: string | undefined): string | undefined {
+  const user = sessionUsername(distro, process.env) || storedUser
   if (user === undefined || user === '') return undefined
   if (!isValidWslUsername(user)) fail(`persistent shell: refusing the malformed username "${user}"`)
   return user
 }
 
 const cwd = process.cwd()
-const unc = parseWslUnc(cwd)
+const host = hostDirectory(cwd)
 const stored = workspaceTarget(cwd)
-const distro = resolveDistro(unc?.distro, stored.distro)
-const user = resolveUser(stored.distro?.toLowerCase() === distro.toLowerCase() ? stored.username : undefined)
+const distro = resolveDistro(host?.distro, stored.distro)
+const user = resolveUser(distro, sameDistro(stored.distro, distro) ? stored.username : undefined)
 // The PTY's cwd is what `wsl.exe` inherits; it accepts both the UNC form of its
 // own filesystem and a drive path (mapped to `/mnt/<drive>`), so it is handed
 // through unchanged and only the login shell's `cd` needs the Linux spelling.
-const linuxCwd = unc !== null ? unc.linuxPath : windowsToMntPath(cwd) ?? undefined
-const env = bridgeReadiness(process.env)
+const linuxCwd = host?.linuxPath
+const ready = bridgeReadiness(process.env)
+setShellTarget(ready, distro, user)
+const env = bridgeEnv(ready, ['DSH_WSL_DISTRO', 'DSH_WSL_USER'])
 // The login pass can rewrite the readiness contract — a distribution whose profile turns
 // `PROMPT_COMMAND` into an array exports nothing at all to the shell that replaces it — so the
 // bridged copy is put back after the pass and before `exec`. Only when the host bridged a

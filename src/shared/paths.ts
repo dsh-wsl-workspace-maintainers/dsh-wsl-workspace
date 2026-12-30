@@ -190,6 +190,20 @@ export function windowsToMntPath(path: string): string | null {
   return `/mnt/${(match[1] ?? '').toLowerCase()}${rest === '' ? '' : `/${rest}`}`
 }
 
+/** A Windows host directory names a Linux path, and only a WSL share names its distro. */
+export function hostDirectory(path: string): { distro: string | undefined; linuxPath: string } | undefined {
+  const unc = parseWslUnc(path)
+  if (unc) return unc
+  const linuxPath = windowsToMntPath(path)
+  return linuxPath === null ? undefined : { distro: undefined, linuxPath }
+}
+
+/** Tools that also accept an absolute Linux cwd leave its spelling intact. */
+export function linuxDirectory(path: string | undefined): string | undefined {
+  if (!path) return undefined
+  return hostDirectory(path)?.linuxPath ?? (isAbsoluteLinuxPath(path) ? path : undefined)
+}
+
 /**
  * Translate a `/mnt/<drive>/…` path back to its Windows drive path.
  * @param linuxPath - the candidate Linux path.
@@ -248,6 +262,11 @@ export function canonicalWindowsPath(path: string): string | null {
   if (match === null) return null
   const rest = (match[2] ?? '').replace(/[\\/]+/g, '\\').replace(/\\$/, '').toLowerCase()
   return `${(match[1] ?? '').toLowerCase()}:\\${rest}`
+}
+
+/** Distribution names are case-insensitive. An unknown distro cannot identify a workspace. */
+export function sameDistro(left: string | undefined, right: string | undefined): boolean {
+  return !!left && left.toLowerCase() === right?.toLowerCase()
 }
 
 /** Compare aliases without folding Linux path segments or rewriting a stored key. */

@@ -69,7 +69,7 @@ import {
 } from '@deepseek-ai/dsh-tool-fs-search'
 import type { RetainedItems } from '@deepseek-ai/dsh-output-retention'
 import type { SpillRef } from '@deepseek-ai/dsh-spill'
-import { isAbsoluteLinuxPath, parseWslUnc, windowsToMntPath } from '../shared/paths.ts'
+import { linuxDirectory, parseWslUnc, sameDistro, windowsToMntPath } from '../shared/paths.ts'
 import { decodeWslDiagnostic, defaultDistroSync } from '../shared/wsl.ts'
 import { observeReferenceDistro } from '../shared/reference-world.ts'
 import { workspaceTarget } from '../shared/wsl-credentials.ts'
@@ -777,10 +777,7 @@ export interface WslSearchTarget {
  * @returns the target, or undefined when the cwd is not in a WSL world.
  */
 export function resolveTarget(cwd: string | undefined, configured: string | undefined): WslSearchTarget | undefined {
-  if (cwd === undefined || cwd === '') return undefined
-  const unc = parseWslUnc(cwd)
-  const mnt = windowsToMntPath(cwd)
-  const linuxCwd = unc?.linuxPath ?? mnt ?? (isAbsoluteLinuxPath(cwd) ? cwd : undefined)
+  const linuxCwd = linuxDirectory(cwd)
   if (linuxCwd === undefined) return undefined
   const target = workspaceTarget(cwd, configured)
   const distro = target.distro ?? defaultDistroSync()
@@ -803,7 +800,7 @@ export function linuxTarget(path: string | undefined, distro?: string): string {
   if (path === undefined) return ''
   const unc = parseWslUnc(path)
   if (unc !== null) {
-    if (distro && unc.distro.toLowerCase() !== distro.toLowerCase()) {
+    if (distro && !sameDistro(unc.distro, distro)) {
       throw new SearchError(`path names ${unc.distro} but this search runs in ${distro}`, 'SEARCH_FAILED')
     }
     return unc.linuxPath

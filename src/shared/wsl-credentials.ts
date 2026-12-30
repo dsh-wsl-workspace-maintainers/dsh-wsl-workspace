@@ -11,7 +11,7 @@
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { canonicalWindowsPath, canonicalWslUnc, isValidWslUsername, parseWslUnc } from './paths.ts'
+import { canonicalWindowsPath, canonicalWslUnc, isValidWslUsername, parseWslUnc, sameDistro } from './paths.ts'
 
 export { canonicalWslUnc }
 
@@ -90,10 +90,16 @@ function directoryBorn(path: string): number | undefined {
   }
 }
 
-/**
- * Persist the store. One writer, so every exit path leaves the same shape.
- * @param store - the records to write.
- */
+/** Keep old spellings addressable without silently merging different users. */
+function uncKeys(store: WorkspaceStore, key: string): string[] {
+  const target = parseWslUnc(key)
+  if (!target) return []
+  return Object.keys(store).filter(path => {
+    const candidate = parseWslUnc(path)
+    return candidate?.linuxPath === target.linuxPath && sameDistro(candidate.distro, target.distro)
+  })
+}
+
 function hasConflictingAlias(store: WorkspaceStore, key: string): boolean {
   return Object.keys(store).some(path => path !== key && /^[a-z]:[\\/]{2,}/i.test(path) && canonicalWindowsPath(path) === key)
 }
@@ -150,8 +156,18 @@ export function workspaceTarget(cwd: string | undefined, configured?: string) {
   if (unc) return { distro: unc.distro, username: getWorkspaceUsername(path) }
   const stored = getWindowsWorkspace(path)
   const distro = configured?.trim() || stored?.distro || undefined
-  const matches = distro && distro.toLowerCase() === stored?.distro?.toLowerCase()
-  return { distro, username: matches ? stored?.username : undefined }
+  return { distro, username: sameDistro(distro, stored?.distro) ? stored?.username : undefined }
+}
+
+/** An unscoped user is a supported override. A scoped user stays in its own distribution. */
+export function sessionUsername(distro: string, env: NodeJS.ProcessEnv | undefined): string | undefined {
+  const source = env?.DSH_WSL_DISTRO?.trim()
+  return !source || sameDistro(source, distro) ? env?.DSH_WSL_USER : undefined
+}
+
+/** One-shot and persistent Bash skip invalid candidates. The PTY relay rejects them explicitly. */
+export function shellUsername(distro: string, env: NodeJS.ProcessEnv | undefined, stored?: string, configured?: string) {
+  return [sessionUsername(distro, env), stored, configured].find(value => value !== undefined && isValidWslUsername(value))
 }
 
 /**
@@ -162,8 +178,12 @@ export function workspaceTarget(cwd: string | undefined, configured?: string) {
 export function getWorkspaceUsername(uncPath: string): string | undefined {
   const key = canonicalWslUnc(uncPath)
   if (key === null) return undefined
-  const username = readStore()[key]?.username
-  return username === undefined || username === '' ? undefined : username
+  const store = readStore()
+  if (Object.hasOwn(store, uncPath)) return store[uncPath]?.username || undefined
+  if (Object.hasOwn(store, key)) return store[key]?.username || undefined
+  const [match, conflict] = uncKeys(store, key)
+  if (!match || conflict) return undefined
+  return store[match]?.username || undefined
 }
 
 /**
@@ -172,9 +192,12 @@ export function getWorkspaceUsername(uncPath: string): string | undefined {
  * @param username - the username; empty or undefined clears the stored value.
  */
 export function setWorkspaceUsername(uncPath: string, username: string | undefined): void {
-  const key = canonicalWslUnc(uncPath)
-  if (key === null) throw new Error('wsl-workspace: workspace path is not a WSL UNC path')
+  const canonical = canonicalWslUnc(uncPath)
+  if (canonical === null) throw new Error('wsl-workspace: workspace path is not a WSL UNC path')
   const store = readStore()
+  const matches = uncKeys(store, canonical)
+  if (matches.length > 1) throw new Error('wsl-workspace: remove the duplicate UNC alias before updating')
+  const key = matches[0] ?? canonical
   if (username === undefined || username.trim() === '') {
     delete store[key]
   } else {
@@ -182,11 +205,9 @@ export function setWorkspaceUsername(uncPath: string, username: string | undefin
     if (!isValidWslUsername(trimmed)) {
       throw new Error('wsl-workspace: username must match the Linux username pattern [A-Za-z_][A-Za-z0-9_.-]*')
     }
-    store[key] = { username: trimmed }
+    store[key] = { ...store[key], username: trimmed }
   }
-  const path = storePath()
-  mkdirSync(dirname(path), { recursive: true })
-  writeFileSync(path, JSON.stringify(store, null, 2) + '\n', 'utf8')
+  writeStore(store)
 }
 
 /**
@@ -249,16 +270,19 @@ export function unregisterWorkspace(path: string): string | null {
   const key = canonicalWslUnc(path) ?? canonicalWindowsPath(path)
   if (key === null) return null
   const store = readStore()
-  if (hasConflictingAlias(store, key)) {
-    if (path === key || !Object.hasOwn(store, path)) throw new Error('wsl-workspace: remove the duplicate drive alias first')
-    delete store[path]
-    writeStore(store)
-    return path
+  const aliases = uncKeys(store, key)
+  if (aliases.length > 1 && !aliases.includes(path)) {
+    throw new Error('wsl-workspace: remove the duplicate UNC alias by its exact stored path')
   }
-  if (!(key in store)) return null
-  delete store[key]
+  let removed = aliases.length > 1 ? path : aliases[0] ?? key
+  if (aliases.length === 0 && hasConflictingAlias(store, key)) {
+    if (path === key || !Object.hasOwn(store, path)) throw new Error('wsl-workspace: remove the duplicate drive alias first')
+    removed = path
+  }
+  if (!Object.hasOwn(store, removed)) return null
+  delete store[removed]
   writeStore(store)
-  return key
+  return removed
 }
 
 /** Every stored workspace key (canonical UNC and Windows drive paths). */

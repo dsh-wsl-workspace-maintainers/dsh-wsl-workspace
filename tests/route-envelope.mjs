@@ -469,6 +469,17 @@ try {
   const readStoreNow = () => JSON.parse(readFileSync(store, 'utf8'))
 
   plantStore()
+  const alias = '//wsl$/sentineldistro/home/kept/'
+  const updated = await post({ method: 'setUser', params: { path: alias, username: 'updated' } })
+  const records = await post({ method: 'listWorkspaceRecords', params: {} })
+  assert(updated.envelope?.ok && records.envelope?.value?.length === 2
+    && records.envelope.value.some(row => row.path === sentinelKey && row.username === 'updated'),
+    'a UNC alias updates the original record without creating another workspace')
+  const removedAlias = await post({ method: 'removeWorkspace', params: { path: alias } })
+  assert(removedAlias.envelope?.value?.removed === sentinelKey && !readStoreNow()[sentinelKey],
+    'removal through an alias returns the actual stored spelling')
+
+  plantStore()
   // The defect's own half, still asserted: the store's original delete resolves a
   // UNC key and throws on a drive one, so the dialog's old exit cannot clear a
   // `/mnt/<drive>` record. #129's answer is the method below, not a change here.

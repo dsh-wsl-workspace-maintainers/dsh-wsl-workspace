@@ -22,8 +22,8 @@ import z from '@deepseek-ai/schemastery'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { randomUUID } from 'node:crypto'
 
-import { isValidWslUsername, parseWslUnc, windowsToMntPath, workspaceKey } from '../shared/paths.ts'
-import { workspaceTarget } from '../shared/wsl-credentials.ts'
+import { linuxDirectory, parseWslUnc, sameDistro, workspaceKey } from '../shared/paths.ts'
+import { shellUsername, workspaceTarget } from '../shared/wsl-credentials.ts'
 import { defaultDistroSync } from '../shared/wsl.ts'
 import { observeReferenceDistro, ownsReferenceWorld } from '../shared/reference-world.ts'
 import { bridgeEnv } from '../shared/wsl-env.ts'
@@ -126,15 +126,6 @@ const ENV_OVERRIDES: Record<string, string> = {
   GIT_PAGER: 'cat',
 }
 
-/** The Linux form of a session path: UNC, absolute Linux, or a Windows drive path. */
-function linuxOf(path: string | undefined): string | undefined {
-  if (path === undefined || path === '') return undefined
-  const unc = parseWslUnc(path)
-  if (unc !== null) return unc.linuxPath
-  if (path.startsWith('/')) return path
-  return windowsToMntPath(path) ?? undefined
-}
-
 /**
  * The Linux directory a call runs in.
  *
@@ -149,9 +140,10 @@ function linuxOf(path: string | undefined): string | undefined {
  */
 function resolveCwd(args: BashArgs, exec: ToolExecution): string | undefined {
   if (args.workdir === undefined || args.workdir === '') return undefined
-  if (args.workdir.startsWith('/') || parseWslUnc(args.workdir) !== null) return linuxOf(args.workdir)
-  const base = linuxOf(exec.agent?.session?.header?.cwd)
-  if (base === undefined) return linuxOf(args.workdir)
+  const absolute = linuxDirectory(args.workdir)
+  if (absolute !== undefined) return absolute
+  const base = linuxDirectory(exec.agent?.session?.header?.cwd)
+  if (base === undefined) return undefined
   return `${base.replace(/\/+$/, '')}/${args.workdir.replace(/^\.?\/+/, '')}`
 }
 
@@ -160,9 +152,7 @@ function sessionTarget(config: ResolvedConfig, cwd: string | undefined) {
   const workspace = workspaceTarget(cwd, config.distro)
   const ambient = process.env.DSH_WSL_DISTRO?.trim()
   const distro = workspace.distro || ambient || defaultDistroSync()
-  const sameDistro = !ambient || ambient.toLowerCase() === distro?.toLowerCase()
-  const candidates = [sameDistro ? process.env.DSH_WSL_USER : undefined, workspace.username, config.username]
-  const user = candidates.find(value => value !== undefined && isValidWslUsername(value))
+  const user = distro ? shellUsername(distro, process.env, workspace.username, config.username) : undefined
   return { distro, user }
 }
 
@@ -385,7 +375,7 @@ const STREAM_SCHEMA = {
 export function buildSessionSpec(config: ResolvedConfig, headerCwd: string | undefined, sessionId?: string): WslBashSessionSpec | undefined {
   const { distro, user } = sessionTarget(config, headerCwd)
   if (!distro) return undefined
-  const linuxCwd = linuxOf(headerCwd)
+  const linuxCwd = linuxDirectory(headerCwd)
   // One token per session, carried by every process the shell starts. It is what lets a rebuild stop
   // the children that detached themselves from the shell without touching a process the user owns.
   const sessionToken = randomUUID()
@@ -579,7 +569,7 @@ export function apply(ctx: Context, config?: Config): void {
       }
       const requested = args.workdir && parseWslUnc(args.workdir)
       const checkWorkdir = (distro: string) => {
-        if (requested && requested.distro.toLowerCase() !== distro.toLowerCase()) {
+        if (requested && !sameDistro(requested.distro, distro)) {
           throw new Error(`wsl-bash: workdir names ${requested.distro} but this shell runs in ${distro}`)
         }
       }

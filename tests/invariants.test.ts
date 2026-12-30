@@ -12,12 +12,15 @@ import { join } from 'node:path'
 import {
   canonicalWslUnc,
   getWindowsWorkspace,
+  getWorkspaceUsername,
   listWorkspaceKeys,
+  listWorkspaceRecords,
   registerWindowsWorkspace,
   setWorkspaceUsername,
   unregisterWorkspace,
 } from '../src/shared/wsl-credentials.ts'
 import { canonicalWindowsPath } from '../src/shared/paths.ts'
+import { workspaceStore } from './support/workspace-store.ts'
 import { transformPresetForWsl, withoutSubagentDelegation } from '../src/host/variants.ts'
 
 function withIsolatedStore(run: () => void): void {
@@ -55,6 +58,37 @@ test('[invariant] every registered key shape round-trips through removal by any 
     assert.equal(unregisterWorkspace(canonicalWslUnc(unc)!), canonicalWslUnc(unc))
     assert.deepEqual(listWorkspaceKeys(), [])
   })
+})
+
+test('UNC aliases reuse the stored spelling and preserve case in Linux directories', t => {
+  const key = '\\\\wsl.localhost\\Debian\\home\\Repo'
+  const alias = '//wsl$/debian/home//Repo/'
+  const other = key.replace('Repo', 'repo')
+  workspaceStore(t, { [key]: { username: 'first' }, [other]: { username: 'other' } })
+  assert.equal(getWorkspaceUsername(alias), 'first')
+  setWorkspaceUsername(alias, 'second')
+  assert.equal(getWorkspaceUsername(key), 'second')
+  assert.deepEqual(listWorkspaceRecords(), [{ path: key, username: 'second' }, { path: other, username: 'other' }])
+  assert.equal(unregisterWorkspace(alias), key)
+  assert.equal(unregisterWorkspace(key), null)
+  setWorkspaceUsername(key, 'third')
+  setWorkspaceUsername(alias, undefined)
+  assert.deepEqual(listWorkspaceKeys(), [other])
+})
+
+test('colliding UNC registrations stay visible until an exact record is removed', t => {
+  const key = '\\\\wsl.localhost\\Debian\\repo'
+  const other = key.replace('Debian', 'DEBIAN')
+  const alias = '//wsl$/debian/repo'
+  workspaceStore(t, { [key]: { username: 'first' }, [other]: { username: 'second' } })
+  assert.equal(getWorkspaceUsername(alias), undefined)
+  assert.equal(getWorkspaceUsername(other), 'second')
+  assert.throws(() => setWorkspaceUsername(alias, 'third'), /duplicate UNC alias/)
+  assert.throws(() => setWorkspaceUsername(key, undefined), /duplicate UNC alias/)
+  assert.throws(() => unregisterWorkspace(alias), /duplicate UNC alias/)
+  assert.deepEqual(listWorkspaceKeys(), [key, other])
+  assert.equal(unregisterWorkspace(other), other)
+  assert.equal(getWorkspaceUsername(alias), 'first')
 })
 
 test('legacy drive keys remain usable without discarding conflicting registrations', () => {

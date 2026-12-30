@@ -18,9 +18,7 @@
  *      and compared with the registry below. A new provider that decides the world cannot be added
  *      without a row, and a row cannot claim coverage no cell exercises.
  *
- * Two cells are known to disagree with the table. They are registered with the reason and the owning
- * ticket instead of being softened into the expectation: `REGISTERED_GAPS` must redden when the cell
- * starts agreeing, so a paid debt cannot be left declared (bidirectional red arithmetic).
+ * A registered gap must fail when the cell starts agreeing. Both historical gaps have closed.
  *
  * The fixture models a **session**, which is why the drive cells set `DSH_WSL_DISTRO`: the host's own
  * env contributor derives it from the same store (`src/index.ts` `shellEnv.register`), and a session
@@ -163,10 +161,6 @@ const REGISTERED_GAPS = new Map([
   // only be recorded against a cell the table expects to work, and the arithmetic below reddens in both
   // directions — so a new entry has to be earned by a real divergence, not by preference.
 ])
-
-
-
-
 
 /** Run one cell against one provider, with that shape's env in place. */
 async function run(shape, provider) {
@@ -375,13 +369,13 @@ const WORLD_REGISTRY = [
   },
   {
     file: 'src/shell.ts',
-    why: 'the one-shot executor builds a host subprocess spec; tests/smoke.ts drives it under a real '
-      + 'distribution (drive workdir and Linux workdir cells), which is the reading this table cannot take offline',
+    why: 'tests/shell.test.ts captures the one-shot spawn, including the session-first fallback, user and '
+      + 'bridged environment. tests/smoke.ts drives the executor under a real distribution',
   },
   {
     file: 'src/host/wsl-relay.ts',
     why: 'module-level code spawns wsl.exe at load, so importing it here would start a distribution; the '
-      + 'Linux cwd it derives is the same `windowsToMntPath(cwd) ?? parseWslUnc(cwd)` chain the probed providers use, and #86\'s patch made the search twin match it',
+      + 'Linux cwd is derived by hostDirectory and the PTY launch is exercised by relay-real.mjs',
   },
   {
     file: 'src/host/pty-readiness.ts',
@@ -420,7 +414,7 @@ function worldImporters(root = join(repoRoot, 'src')) {
       if (!/\.(ts|tsx)$/.test(name)) continue
       const source = readFileSync(full, 'utf8')
       if (!/from\s+'[^']*shared\/paths(\.ts)?'/.test(source)) continue
-      if (!/parseWslUnc|windowsToMntPath|mntToWindowsPath|isWslUnc|uncToLinux|joinUnc/.test(source)) continue
+      if (!/hostDirectory|linuxDirectory|parseWslUnc|windowsToMntPath|mntToWindowsPath|isWslUnc|uncToLinux|joinUnc/.test(source)) continue
       found.push(full.slice(root.length + 1).replace(/\\/g, '/'))
     }
   }
