@@ -381,8 +381,8 @@ const BASE_UNITS = [
     plants: [
       {
         file: 'src/host/wsl-search.ts',
-        find: '  const linuxCwd = linuxDirectory(cwd)',
-        replace: "  const linuxCwd = windowsToMntPath(cwd ?? '') === null ? linuxDirectory(cwd) : undefined",
+        find: '  const mnt = windowsToMntPath(cwd)',
+        replace: '  const mnt = null as unknown as ReturnType<typeof windowsToMntPath>',
         gates: ['world', ...FAST, 'node'],
         note: 'the drive branch disappears, so a drive cwd names no world',
       },

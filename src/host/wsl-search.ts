@@ -69,7 +69,7 @@ import {
 } from '@deepseek-ai/dsh-tool-fs-search'
 import type { RetainedItems } from '@deepseek-ai/dsh-output-retention'
 import type { SpillRef } from '@deepseek-ai/dsh-spill'
-import { linuxDirectory, parseWslUnc, sameDistro, windowsToMntPath } from '../shared/paths.ts'
+import { isAbsoluteLinuxPath, parseWslUnc, sameDistro, windowsToMntPath } from '../shared/paths.ts'
 import { decodeWslDiagnostic, defaultDistroSync } from '../shared/wsl.ts'
 import { observeReferenceDistro } from '../shared/reference-world.ts'
 import { workspaceTarget } from '../shared/wsl-credentials.ts'
@@ -777,7 +777,10 @@ export interface WslSearchTarget {
  * @returns the target, or undefined when the cwd is not in a WSL world.
  */
 export function resolveTarget(cwd: string | undefined, configured: string | undefined): WslSearchTarget | undefined {
-  const linuxCwd = linuxDirectory(cwd)
+  if (cwd === undefined || cwd === '') return undefined
+  const unc = parseWslUnc(cwd)
+  const mnt = windowsToMntPath(cwd)
+  const linuxCwd = unc?.linuxPath ?? mnt ?? (isAbsoluteLinuxPath(cwd) ? cwd : undefined)
   if (linuxCwd === undefined) return undefined
   const target = workspaceTarget(cwd, configured)
   const distro = target.distro ?? defaultDistroSync()
