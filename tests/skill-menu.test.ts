@@ -68,7 +68,7 @@ test('slash queries refresh edits, additions, removals, user-only labels and ref
   assert.deepEqual(source.lexicon(a), ['alpha', 'beta-two'])
   assert.deepEqual(source.lexicon(b), ['beta'])
   assert.equal(source.openReference(a, { ref: '/beta-two' }), true)
-  assert.deepEqual(opened, [['a', 'dsh-resource://file/session/a/beta-two.md']])
+  assert.deepEqual(opened, [['a', 'dsh-resource://file/session/a//repo/beta-two.md']])
   assert.equal(source.openReference(b, { ref: '/beta-two' }), false)
   assert.equal((await source.candidates(a, query('alpha')))[0]?.description, 'latest')
   assert.equal(state.refreshes, 3)

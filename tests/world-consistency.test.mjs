@@ -338,11 +338,10 @@ test('the client half agrees with the tool half about the same session', async (
   const sessionOf = id => (id === 's1' ? session : undefined)
   const address = path => fileAddressFor('s1', DRIVE_CWD, path)
 
-  // A `/mnt/<drive>` reference is the drive spelling, made workspace-relative so the Files panel and
-  // the chat link are the same address.
+  // The native Files panel and chat must agree on the absolute drive address.
   assert.equal(
     rewriteReferenceAddress(address('/mnt/f/TechEnergy/Code/Scanner/pkg/a.json'), sessionOf),
-    'dsh-resource://file/session/s1/pkg/a.json',
+    'dsh-resource://file/session/s1/F:/TechEnergy/Code/Scanner/pkg/a.json',
   )
   // A path off the mounts can only be served by the distribution's own share — which is what the
   // store's distro is for. An unknown distro leaves the address alone rather than guessing a share.

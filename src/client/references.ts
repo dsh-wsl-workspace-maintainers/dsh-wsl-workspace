@@ -116,11 +116,9 @@ function isAbsolutePath(path: string): boolean {
 }
 
 /**
- * Build the address for a path as a caller holds it, relative to the session's
- * workspace when it lies inside it. Mirrors `fileAddressFor` from
- * `@deepseek-ai/dsh-util-workspace-path`: keeping a translated path inside the
- * workspace makes the address identical to the one the Files panel builds for
- * the same file, so the Sidebar reveals the open tab instead of duplicating it.
+ * Mirror the host Files panel. Desktop needs absolute paths for previews.
+ * Keep the translated drive or UNC root even for files inside the current
+ * checkout, so an existing tab cannot drift when the session changes trees.
  * @param sessionId - the Session the path is read in.
  * @param cwd - that Session's workspace root.
  * @param path - the path to address.
@@ -128,13 +126,9 @@ function isAbsolutePath(path: string): boolean {
  */
 export function fileAddressFor(sessionId: string, cwd: string | undefined, path: string): string {
   const normalized = toPosixSpelling(path)
-  if (!isAbsolutePath(normalized)) return sessionFileAddress(sessionId, normalized)
-  const root = cwd === undefined ? '' : toPosixSpelling(cwd).replace(/\/+$/, '')
-  if (root !== '' && normalized === root) return sessionFileAddress(sessionId, '')
-  if (root !== '' && normalized.startsWith(`${root}/`)) {
-    return sessionFileAddress(sessionId, normalized.slice(root.length + 1))
-  }
-  return sessionFileAddress(sessionId, normalized)
+  if (!cwd || isAbsolutePath(normalized)) return sessionFileAddress(sessionId, normalized)
+  const root = toPosixSpelling(cwd).replace(/\/+$/, '')
+  return sessionFileAddress(sessionId, root + '/' + normalized.replace(/^(?:\.\/)+/, ''))
 }
 
 /**
