@@ -6,9 +6,9 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const preload = new URL('./fake-child-process.mjs', import.meta.url).href
-export function childProbe(entry, work, label, script, options = {}) {
+export function childProbe(entry, work, label, script, options = {}, timeout = 90_000) {
   const env = { ...process.env }
-  const args = []
+  const args = entry.endsWith('.ts') ? ['--experimental-strip-types'] : []
   delete env.DSH_FAKE_CHILD_PROCESS
   if (script) {
     env.DSH_FAKE_CHILD_PROCESS = join(work, label + '.json')
@@ -16,10 +16,10 @@ export function childProbe(entry, work, label, script, options = {}) {
     args.push('--import', preload)
   }
   args.push(fileURLToPath(new URL(entry, import.meta.url)), JSON.stringify(options))
-  const result = spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 90_000, env })
+  const result = spawnSync(process.execPath, args, { encoding: 'utf8', timeout, env })
   const line = result.stdout?.split('\n').find(text => text.startsWith('PROBE:'))
   if (!line || result.status !== 0) {
-    const detail = String(result.error ?? result.stderr ?? '').slice(-500)
+    const detail = String(result.error ?? result.stderr ?? '').slice(-700)
     throw new Error(`${label} probe failed (exit ${result.status}): ${detail}`)
   }
   return JSON.parse(line.slice('PROBE:'.length))

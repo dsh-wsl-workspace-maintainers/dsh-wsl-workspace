@@ -1,304 +1,157 @@
-/**
- * The host-version probe (issue #143).
- *
- * The variant generator decides whether to keep the copied delegation row by comparing the host
- * family release against the release that removed the upstream duplicate-registration defect.
- * That check is only as good as the probe feeding it, and on the one platform this plugin exists
- * for the probe used to answer `undefined`: a DSH Desktop keeps its host inside `app.asar`, and
- * `import.meta.resolve('@deepseek-ai/dsh-tools')` walks the filesystem, not the archive.
- *
- * These arms build real archives rather than stubbing `readArchiveMember`, because the property
- * under test is precisely the container's byte layout: the pickle header, the JSON directory
- * length in its third `uint32`, and the 4-byte-aligned data base every member `offset` is counted
- * from. A stub would pass while the offsets were wrong — which is the failure a packaged host
- * would actually show.
- *
- * The layout written here mirrors an Electron asar exactly; `readArchiveMember` reads it with
- * plain `node:fs`, so no Electron API is involved on either side.
- *
- *   node --experimental-strip-types --test tests/host-version.test.ts
- */
-import { test } from 'node:test'
+// #143 Desktop keeps its host in app.asar, outside the resolver's reach.
+// Use real container bytes so an offset bug changes the delegation decision.
+import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { archiveCandidates, hostFamilyVersion, readArchiveMember } from '../src/host/host-version.ts'
 
-/** The family package whose manifest carries the release. */
-const FAMILY = '@deepseek-ai/dsh-tools'
+const family = '@deepseek-ai/dsh-tools'
+const member = `dsh/node_modules/${family}/package.json`
+const manifest = (version: string | number, name = family) => JSON.stringify({ name, version })
+const latest = '0.2.2-rc.5', stale = '0.2.1-rc.2'
+const desktop = { platform: 'win32', electron: true }
+const missing = () => { throw Object.assign(new Error('Cannot find package'), { code: 'ERR_MODULE_NOT_FOUND' }) }
 
-/**
- * Pad to the 4-byte alignment the archive uses for its data base.
- * @param value - a byte count.
- * @returns the next multiple of four.
- */
-function align4(value: number): number {
-  return Math.ceil(value / 4) * 4
-}
-
-/**
- * Write a minimal but structurally real asar archive.
- *
- * The container is: 16 bytes of pickle header (`uint32` 4, directory size, payload size, JSON
- * length), the JSON directory, 4-byte alignment padding, then member data. `offset` values are
- * counted from the aligned data base, exactly as the real format specifies.
- * @param path - where to write the archive.
- * @param members - archive path to file text.
- * @returns the path written.
- */
-function writeArchive(path: string, members: Record<string, string>): string {
-  // Build the directory tree from the flat member paths.
-  type Dir = { files: Record<string, unknown> }
+function archive(path: string, members: Record<string, string>) {
+  type Entry = Dir | { size: number, offset: string }
+  type Dir = { files: Record<string, Entry> }
   const root: Dir = { files: {} }
   const payloads: Buffer[] = []
-  for (const [memberPath, text] of Object.entries(members)) {
-    const parts = memberPath.split('/')
-    let node = root
-    for (const part of parts.slice(0, -1)) {
-      const existing = node.files[part] as Dir | undefined
-      if (existing === undefined) {
-        const created: Dir = { files: {} }
-        node.files[part] = created
-        node = created
-      } else {
-        node = existing
-      }
+  let offset = 0
+  for (const [name, text] of Object.entries(members)) {
+    const parts = name.split('/')
+    const leaf = parts.pop()!
+    let dir = root
+    for (const part of parts) {
+      const entry: Entry = dir.files[part] ??= { files: {} }
+      if (!('files' in entry)) throw new Error(`expected directory at ${part}`)
+      dir = entry
     }
-    const bytes = Buffer.from(text, 'utf8')
-    node.files[parts[parts.length - 1] as string] = { size: bytes.length, offset: String(payloads.reduce((sum, b) => sum + b.length, 0)) }
+    const bytes = Buffer.from(text)
+    dir.files[leaf] = { size: bytes.length, offset: String(offset) }
     payloads.push(bytes)
+    offset += bytes.length
   }
-  const directory = Buffer.from(JSON.stringify(root), 'utf8')
-  const payload = Buffer.concat(payloads)
-  const header = Buffer.alloc(16)
-  header.writeUInt32LE(4, 0) // pickle size field
-  header.writeUInt32LE(directory.length, 4) // directory size
-  header.writeUInt32LE(directory.length, 8) // payload size field
-  header.writeUInt32LE(directory.length, 12) // JSON length, what the reader uses
-  const prefix = Buffer.concat([header, directory])
-  const padding = Buffer.alloc(align4(prefix.length) - prefix.length)
-  writeFileSync(path, Buffer.concat([prefix, padding, payload]))
+  // Four little-endian pickle fields, then JSON. Offsets start at the aligned data base.
+  const json = Buffer.from(JSON.stringify(root))
+  const header = Buffer.alloc(16 + Math.ceil(json.length / 4) * 4)
+  header.writeUInt32LE(4)
+  for (const field of [4, 8, 12]) header.writeUInt32LE(json.length, field)
+  json.copy(header, 16)
+  writeFileSync(path, Buffer.concat([header, ...payloads]))
   return path
 }
 
-/** A temp directory that is always removed. */
-function withTempDir<T>(run: (dir: string) => T): T {
+function fixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-wsl-host-version-'))
-  try {
-    return run(dir)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const path = (...parts: string[]) => join(dir, ...parts)
+  function resources(text?: string | null, location = 'resources') {
+    const folder = path(location)
+    mkdirSync(folder, { recursive: true })
+    const file = join(folder, 'app.asar')
+    if (text === null) writeFileSync(file, 'not an archive')
+    else if (text !== undefined) archive(file, { [member]: text })
+    return folder
   }
+  function profile(version: string) {
+    const packageDir = path('node_modules', family)
+    mkdirSync(packageDir, { recursive: true })
+    writeFileSync(join(packageDir, 'package.json'), manifest(version))
+    return () => join(packageDir, 'lib', 'index.js')
+  }
+  return { path, resources, profile, execPath: path('DeepSeek Harness.exe') }
 }
 
-/** The manifest text one host release publishes for the family package. */
-function familyManifest(version: string): string {
-  return JSON.stringify({ name: FAMILY, version })
-}
-
-test('readArchiveMember reads a member out of a real archive container', () => {
-  withTempDir((dir) => {
-    const archive = writeArchive(join(dir, 'app.asar'), {
-      [`dsh/node_modules/${FAMILY}/package.json`]: familyManifest('0.2.2-rc.5'),
-      'dsh/node_modules/@deepseek-ai/dsh-tool-subagent/package.json': JSON.stringify({ name: '@deepseek-ai/dsh-tool-subagent', version: '0.2.2-rc.5' }),
-      'dsh/README.md': '# a file that is not a manifest\n',
-    })
-    assert.equal(JSON.parse(readArchiveMember(archive, `dsh/node_modules/${FAMILY}/package.json`) as string).version, '0.2.2-rc.5')
-    assert.equal(readArchiveMember(archive, 'dsh/README.md'), '# a file that is not a manifest\n')
-    // A member the archive does not carry is absent, not a throw.
-    assert.equal(readArchiveMember(archive, 'dsh/node_modules/nope/package.json'), undefined)
-    // A directory row has no bytes to read.
-    assert.equal(readArchiveMember(archive, 'dsh/node_modules'), undefined)
+test('readArchiveMember reads a member out of a real archive container', t => {
+  const { path } = fixture(t)
+  const file = archive(path('app.asar'), {
+    [member]: manifest(latest),
+    'dsh/node_modules/@deepseek-ai/dsh-tool-subagent/package.json': manifest(latest, '@deepseek-ai/dsh-tool-subagent'),
+    'dsh/README.md': '# a file that is not a manifest\n',
   })
+  assert.equal(JSON.parse(readArchiveMember(file, member)!).version, latest)
+  assert.equal(readArchiveMember(file, 'dsh/README.md'), '# a file that is not a manifest\n')
+  for (const absent of ['dsh/node_modules/nope/package.json', 'dsh/node_modules']) {
+    assert.equal(readArchiveMember(file, absent), undefined, `no member bytes at ${absent}`)
+  }
 })
 
-test('readArchiveMember survives a path that is not an archive at all', () => {
-  withTempDir((dir) => {
-    const notAnArchive = join(dir, 'not-an-archive.asar')
-    writeFileSync(notAnArchive, 'this is plainly not an asar container')
-    assert.equal(readArchiveMember(notAnArchive, `dsh/node_modules/${FAMILY}/package.json`), undefined)
-    assert.equal(readArchiveMember(join(dir, 'missing.asar'), `dsh/node_modules/${FAMILY}/package.json`), undefined)
-  })
+test('readArchiveMember survives a path that is not an archive at all', t => {
+  const { path } = fixture(t)
+  writeFileSync(path('not-an-archive.asar'), 'this is plainly not an asar container')
+  for (const file of ['not-an-archive.asar', 'missing.asar']) assert.equal(readArchiveMember(path(file), member), undefined, file)
 })
 
 test('archiveCandidates derives the packaged host locations without duplicates', () => {
-  // Electron's own answer comes first, and the executable derivation repeats it — deduped.
-  assert.deepEqual(
-    archiveCandidates({ resourcesPath: '/app/resources', execPath: '/app/DeepSeek Harness.exe', platform: 'win32' }),
-    [join('/app/resources', 'app.asar')],
-    'the two derivations name the same archive, so it must appear once',
-  )
-  // With only an executable, the resources directory is derived beside it.
-  assert.deepEqual(
-    archiveCandidates({ execPath: '/opt/app/DeepSeek Harness.exe', platform: 'win32' }),
-    [join('/opt/app', 'resources', 'app.asar')],
-  )
-  // A macOS bundle keeps its resources one level up from Contents/MacOS.
-  const mac = archiveCandidates({ execPath: '/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness', platform: 'darwin' })
-  assert.equal(mac[0], join('/Applications/DeepSeek Harness.app/Contents/MacOS', 'resources', 'app.asar'))
-  assert.ok(
-    mac.includes(join('/Applications/DeepSeek Harness.app/Contents', 'Resources', 'app.asar')),
-    `the macOS Resources shape is missing (got ${JSON.stringify(mac)})`,
-  )
-  // A host with neither fact names nothing rather than guessing.
+  const platform = 'win32'
+  assert.deepEqual(archiveCandidates({ resourcesPath: '/app/resources', execPath: '/app/DeepSeek Harness.exe', platform }),
+    [join('/app/resources', 'app.asar')], 'Electron and executable agree, so list the archive once')
+  assert.deepEqual(archiveCandidates({ execPath: '/opt/app/DeepSeek Harness.exe', platform }),
+    [join('/opt/app', 'resources', 'app.asar')])
+  const contents = '/Applications/DeepSeek Harness.app/Contents'
+  const mac = archiveCandidates({ execPath: contents + '/MacOS/DeepSeek Harness', platform: 'darwin' })
+  assert.equal(mac[0], join(contents, 'MacOS', 'resources', 'app.asar'))
+  assert.ok(mac.includes(join(contents, 'Resources', 'app.asar')), `missing macOS Resources in ${JSON.stringify(mac)}`)
   assert.deepEqual(archiveCandidates({}), [])
 })
 
-test('hostFamilyVersion reads a packaged host through its archive when nothing resolves', () => {
-  withTempDir((dir) => {
-    const resources = join(dir, 'resources')
-    mkdirSync(resources, { recursive: true })
-    writeArchive(join(resources, 'app.asar'), {
-      [`dsh/node_modules/${FAMILY}/package.json`]: familyManifest('0.2.2-rc.5'),
-    })
-    // This is the Desktop shape: the resolver throws exactly as it does on a real profile whose
-    // host lives in app.asar, and the archive is the only remaining source.
-    const version = hostFamilyVersion({
-      resolve: () => { throw Object.assign(new Error('Cannot find package'), { code: 'ERR_MODULE_NOT_FOUND' }) },
-      resourcesPath: resources,
-      execPath: join(dir, 'DeepSeek Harness.exe'),
-      platform: 'win32',
-      electron: true,
-    })
-    assert.equal(version, '0.2.2-rc.5')
-  })
+test('hostFamilyVersion reads a packaged host through its archive when nothing resolves', t => {
+  const { resources, execPath } = fixture(t)
+  assert.equal(hostFamilyVersion({ ...desktop, execPath, resourcesPath: resources(manifest(latest)), resolve: missing }), latest)
 })
 
-test('hostFamilyVersion prefers a resolved copy over the archive', () => {
-  withTempDir((dir) => {
-    const packageDir = join(dir, 'node_modules', FAMILY)
-    mkdirSync(packageDir, { recursive: true })
-    writeFileSync(join(packageDir, 'package.json'), familyManifest('0.2.1-rc.2'))
-    const resources = join(dir, 'resources')
-    mkdirSync(resources, { recursive: true })
-    writeArchive(join(resources, 'app.asar'), {
-      [`dsh/node_modules/${FAMILY}/package.json`]: familyManifest('0.2.2-rc.5'),
-    })
-    const version = hostFamilyVersion({
-      resolve: () => join(packageDir, 'lib', 'index.js'),
-      resourcesPath: resources,
-      execPath: join(dir, 'exe'),
-      platform: 'win32',
-    })
-    assert.equal(version, '0.2.1-rc.2', 'a resolvable on-disk closure must win over a stale archive')
-  })
+test('hostFamilyVersion prefers a resolved copy over the archive', t => {
+  const { path, resources, profile } = fixture(t)
+  const resolve = profile(stale)
+  const version = hostFamilyVersion({ resolve, resourcesPath: resources(manifest(latest)), execPath: path('exe'), platform: 'win32' })
+  assert.equal(version, stale, 'a resolvable on-disk closure wins outside Electron')
 })
 
-test('hostFamilyVersion prefers the Electron archive over a profile-local copy', () => {
-  withTempDir((dir) => {
-    const packageDir = join(dir, 'node_modules', FAMILY)
-    mkdirSync(packageDir, { recursive: true })
-    writeFileSync(join(packageDir, 'package.json'), familyManifest('0.2.1-rc.2'))
-    const resources = join(dir, 'resources')
-    mkdirSync(resources, { recursive: true })
-    writeArchive(join(resources, 'app.asar'), {
-      [`dsh/node_modules/${FAMILY}/package.json`]: familyManifest('0.2.2-rc.5'),
-    })
-    const version = hostFamilyVersion({
-      resolve: () => join(packageDir, 'lib', 'index.js'),
-      resourcesPath: resources,
-      execPath: join(dir, 'DeepSeek Harness.exe'),
-      platform: 'win32',
-      electron: true,
-    })
-    assert.equal(version, '0.2.2-rc.5', 'the running Desktop archive must win over a stale profile copy')
-  })
+test('hostFamilyVersion prefers the Electron archive over a profile-local copy', t => {
+  const { resources, profile, execPath } = fixture(t)
+  const resolve = profile(stale)
+  assert.equal(hostFamilyVersion({ ...desktop, execPath, resolve, resourcesPath: resources(manifest(latest)) }),
+    latest, 'the running archive wins over a stale profile copy')
 })
 
-test('hostFamilyVersion fails closed when an Electron archive exists but is unreadable', () => {
-  withTempDir((dir) => {
-    const packageDir = join(dir, 'node_modules', FAMILY)
-    mkdirSync(packageDir, { recursive: true })
-    writeFileSync(join(packageDir, 'package.json'), familyManifest('0.2.2-rc.5'))
-    const resources = join(dir, 'resources')
-    mkdirSync(resources, { recursive: true })
-    writeFileSync(join(resources, 'app.asar'), 'not an archive')
-    const version = hostFamilyVersion({
-      resolve: () => join(packageDir, 'lib', 'index.js'),
-      resourcesPath: resources,
-      execPath: join(dir, 'DeepSeek Harness.exe'),
-      platform: 'win32',
-      electron: true,
-    })
-    assert.equal(version, undefined, 'a profile-local copy must not override an unreadable running archive')
-  })
+test('hostFamilyVersion fails closed when an Electron archive exists but is unreadable', t => {
+  const { resources, profile, execPath } = fixture(t)
+  const resolve = profile(latest)
+  assert.equal(hostFamilyVersion({ ...desktop, execPath, resolve, resourcesPath: resources(null) }),
+    undefined, 'the profile must never override an unreadable running archive')
 })
 
-test('hostFamilyVersion does not fall through a malformed authoritative Electron archive', () => {
-  withTempDir((dir) => {
-    const badResources = join(dir, 'bad-resources')
-    const goodResources = join(dir, 'app', 'resources')
-    mkdirSync(badResources, { recursive: true })
-    mkdirSync(goodResources, { recursive: true })
-    writeFileSync(join(badResources, 'app.asar'), 'not an archive')
-    writeArchive(join(goodResources, 'app.asar'), {
-      [`dsh/node_modules/${FAMILY}/package.json`]: familyManifest('0.2.2-rc.5'),
-    })
-    const version = hostFamilyVersion({
-      resourcesPath: badResources,
-      execPath: join(dir, 'app', 'DeepSeek Harness.exe'),
-      platform: 'win32',
-      electron: true,
-    })
-    assert.equal(version, undefined, 'the first existing archive is authoritative even when malformed')
-  })
+test('hostFamilyVersion does not fall through a malformed authoritative Electron archive', t => {
+  const { path, resources } = fixture(t)
+  const resourcesPath = resources(null, 'bad-resources')
+  resources(manifest(latest), join('app', 'resources'))
+  assert.equal(hostFamilyVersion({ ...desktop, resourcesPath, execPath: path('app', 'DeepSeek Harness.exe') }),
+    undefined, 'the first existing archive is authoritative even when malformed')
 })
 
-test('hostFamilyVersion falls back to resolve on Electron when no archive exists', () => {
-  withTempDir((dir) => {
-    const packageDir = join(dir, 'node_modules', FAMILY)
-    mkdirSync(packageDir, { recursive: true })
-    writeFileSync(join(packageDir, 'package.json'), familyManifest('0.2.2-rc.5'))
-    const resources = join(dir, 'resources')
-    mkdirSync(resources, { recursive: true })
-    const version = hostFamilyVersion({
-      resolve: () => join(packageDir, 'lib', 'index.js'),
-      resourcesPath: resources,
-      execPath: join(dir, 'DeepSeek Harness.exe'),
-      platform: 'win32',
-      electron: true,
-    })
-    assert.equal(version, '0.2.2-rc.5')
-  })
+test('hostFamilyVersion falls back to resolve on Electron when no archive exists', t => {
+  const { resources, profile, execPath } = fixture(t)
+  assert.equal(hostFamilyVersion({ ...desktop, execPath, resolve: profile(latest), resourcesPath: resources() }), latest)
 })
 
-test('hostFamilyVersion returns undefined when neither strategy names the family', () => {
-  withTempDir((dir) => {
-    // A resolver that finds nothing, and no archive anywhere.
-    const version = hostFamilyVersion({
-      resolve: () => { throw Object.assign(new Error('Cannot find package'), { code: 'ERR_MODULE_NOT_FOUND' }) },
-      execPath: join(dir, 'exe'),
-      platform: 'win32',
-    })
-    assert.equal(version, undefined, 'an unidentified host must stay unidentified rather than guess')
-  })
+test('hostFamilyVersion returns undefined when neither strategy names the family', t => {
+  const { path } = fixture(t)
+  assert.equal(hostFamilyVersion({ resolve: missing, execPath: path('exe'), platform: 'win32' }),
+    undefined, 'the probe must never guess a missing host')
 })
 
-test('hostFamilyVersion ignores a non-string archive version', () => {
-  withTempDir((dir) => {
-    const resources = join(dir, 'resources')
-    mkdirSync(resources, { recursive: true })
-    writeArchive(join(resources, 'app.asar'), {
-      [`dsh/node_modules/${FAMILY}/package.json`]: JSON.stringify({ name: FAMILY, version: 123 }),
-    })
-    assert.equal(hostFamilyVersion({ resourcesPath: resources, electron: true }), undefined)
-  })
+test('hostFamilyVersion ignores a non-string archive version', t => {
+  const { resources } = fixture(t)
+  assert.equal(hostFamilyVersion({ resourcesPath: resources(manifest(123)), electron: true }), undefined)
 })
 
-test('hostFamilyVersion ignores an archive whose manifest names another package', () => {
-  withTempDir((dir) => {
-    const resources = join(dir, 'resources')
-    mkdirSync(resources, { recursive: true })
-    writeArchive(join(resources, 'app.asar'), {
-      [`dsh/node_modules/${FAMILY}/package.json`]: JSON.stringify({ name: '@deepseek-ai/dsh-something-else', version: '9.9.9' }),
-    })
-    const version = hostFamilyVersion({
-      resolve: () => { throw new Error('nope') },
-      resourcesPath: resources,
-      execPath: join(dir, 'exe'),
-      platform: 'win32',
-    })
-    assert.equal(version, undefined, 'a manifest that does not name the family is not the family’s release')
-  })
+test('hostFamilyVersion ignores an archive whose manifest names another package', t => {
+  const { path, resources } = fixture(t)
+  const resourcesPath = resources(manifest('9.9.9', '@deepseek-ai/dsh-something-else'))
+  const resolve = () => { throw new Error('nope') }
+  assert.equal(hostFamilyVersion({ resolve, resourcesPath, execPath: path('exe'), platform: 'win32' }),
+    undefined, 'a different package cannot supply the family version')
 })
