@@ -54,6 +54,7 @@ const { resolveTarget } = await import('../src/host/wsl-search.ts')
 const { buildSessionSpec, PROBE_CONFIG } = await import('../src/host/wsl-bash-tool.ts')
 const { backendCwd } = await import('../src/host/wsl-terminal-tool.ts')
 const { WslSkillsProvider } = await import('../src/host/wsl-skills.ts')
+const { worktreeCommand } = await import('../src/host/wsl-worktree-context.ts')
 const { fileAddressFor, isWslWorkspace, distroOfWorkspace, rewriteReferenceAddress } = await import('../src/client/references.ts')
 const { joinUnc } = await import('../src/shared/paths.ts')
 
@@ -91,6 +92,19 @@ function bashOf(cwd, distro = '') {
 /** Search's own seam. */
 function searchOf(cwd, configured) {
   return outcome(resolveTarget(cwd, configured))
+}
+
+// The profile routes only WSL shares. Native drive repositories stay on the
+// host even when a shell session has a configured distribution.
+function worktreeOf(cwd) {
+  if (cwd === undefined) return { kind: 'refused' }
+  try {
+    const args = worktreeCommand(cwd, ['git', 'status'], {})
+    return outcome({ distro: args[args.indexOf('-d') + 1], linuxCwd: args[args.indexOf('--cd') + 1] })
+  } catch (error) {
+    assert.match(error.message, /Missing WSL worktree coordinate/)
+    return { kind: 'refused' }
+  }
 }
 
 /**
@@ -171,6 +185,7 @@ async function run(shape, provider) {
     if (provider === 'search') return searchOf(shape.cwd, shape.configured)
     if (provider === 'bash') return bashOf(shape.cwd, shape.configured)
     if (provider === 'terminal') return terminalOf(shape.cwd)
+    if (provider === 'worktree') return worktreeOf(shape.cwd)
     return await skillsOf(shape.cwd)
   } finally {
     for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key]
@@ -331,11 +346,10 @@ test('the client half agrees with the tool half about the same session', async (
   const sessionOf = id => (id === 's1' ? session : undefined)
   const address = path => fileAddressFor('s1', DRIVE_CWD, path)
 
-  // A `/mnt/<drive>` reference is the drive spelling, made workspace-relative so the Files panel and
-  // the chat link are the same address.
+  // The native Files panel and chat must agree on the absolute drive address.
   assert.equal(
     rewriteReferenceAddress(address('/mnt/f/TechEnergy/Code/Scanner/pkg/a.json'), sessionOf),
-    'dsh-resource://file/session/s1/pkg/a.json',
+    'dsh-resource://file/session/s1/F:/TechEnergy/Code/Scanner/pkg/a.json',
   )
   // A path off the mounts can only be served by the distribution's own share — which is what the
   // store's distro is for. An unknown distro leaves the address alone rather than guessing a share.
@@ -359,8 +373,18 @@ test('the client half agrees with the tool half about the same session', async (
 const WORLD_REGISTRY = [
   { file: 'src/host/wsl-search.ts', probed: 'search' },
   { file: 'src/host/wsl-bash-tool.ts', probed: 'bash' },
+  { file: 'src/host/wsl-terminal-backend.ts', why: 'The PTY backend needs a registered live Agent. tests/wsl-terminal-service.test.ts checks simultaneous owners, explicit directories and cross-distribution rejection.' },
   { file: 'src/host/wsl-terminal-tool.ts', probed: 'terminal' },
   { file: 'src/host/wsl-skills.ts', probed: 'skills' },
+  { file: 'src/host/wsl-worktree-context.ts', probed: 'worktree' },
+  {
+    file: 'src/host/wsl-preview.ts',
+    why: 'Desktop supplies a resolved FsTarget rather than an agent cwd. tests/fs-execution-context.test.ts checks both native and UNC watches and cancellation.',
+  },
+  {
+    file: 'src/host/wsl-skill-watches.ts',
+    why: 'The preset supplies resolved project roots. tests/fs-execution-context.test.ts checks the Cordis registration, local roots and reload.',
+  },
   { file: 'src/client/references.ts', probed: 'client' },
   {
     file: 'src/fs.ts',

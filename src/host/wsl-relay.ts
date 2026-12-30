@@ -18,11 +18,9 @@
  * middle because the login pass is where a distribution can take the prompt contract away:
  * see {@link readinessReassertion}.
  *
- * Resolution mirrors that executor: the UNC cwd names its distribution, else
- * `DSH_WSL_DISTRO` (the per-session fact this plugin publishes, normally absent here
- * because the host scrubs it — see {@link resolveUser}), else the workspace's stored
- * distribution, else the host's default; `DSH_WSL_USER`, else the workspace's stored
- * user, selects `wsl.exe -u`. Every failure is reported on stderr and exits non-zero,
+ * A share or drive registration selects the distribution and user before
+ * ambient fallbacks. A custom worktree directory inherits the nearest
+ * registered root. Every failure is reported on stderr and exits non-zero,
  * so a broken shell surfaces instead of leaving a silent dead terminal.
  *
  * The spawn environment is not simply inherited. WSL imports a Windows variable
@@ -37,7 +35,7 @@
 
 import { spawn } from 'node:child_process'
 import { hostDirectory, isValidWslUsername, sameDistro } from '../shared/paths.ts'
-import { sessionUsername, workspaceTarget } from '../shared/wsl-credentials.ts'
+import { sessionUsername, workspaceTarget, worktreeUsername } from '../shared/wsl-credentials.ts'
 import { READINESS_COPY_KEY, bridgeEnv, bridgeReadiness, readinessReassertion, setShellTarget } from '../shared/wsl-env.ts'
 import { defaultDistroSync } from '../shared/wsl.ts'
 
@@ -56,12 +54,10 @@ function fail(message: string): never {
 }
 
 /** The distribution this shell belongs to. */
-function resolveDistro(uncDistro: string | undefined, storedDistro: string | undefined): string {
-  if (uncDistro !== undefined && uncDistro !== '') return uncDistro
+function resolveDistro(registered: string | undefined): string {
+  if (registered) return registered
   const fromEnv = process.env.DSH_WSL_DISTRO
-  if (fromEnv !== undefined && fromEnv !== '') return fromEnv
-  // A Windows-drive workspace registers its distribution, because its path names none.
-  if (storedDistro !== undefined && storedDistro !== '') return storedDistro
+  if (fromEnv) return fromEnv
   const fallback = defaultDistroSync()
   if (fallback !== undefined && fallback !== '') return fallback
   return fail('persistent shell: the session cwd carries no distribution, DSH_WSL_DISTRO is unset and no WSL default is readable')
@@ -70,20 +66,14 @@ function resolveDistro(uncDistro: string | undefined, storedDistro: string | und
 /**
  * The Linux user this shell runs as, when one is configured and safe for `wsl.exe -u`.
  *
- * The environment is read first because it is the more immediate statement of intent, but it
- * is normally empty: the host builds this child's environment itself, and its
- * `scrubbedParentEnv()` drops every `DSH_*` variable, so the per-session fact the plugin
- * publishes never arrives here. What does survive is the workspace store the dialog writes —
- * the same file the one-shot executor and the session `bash` read — and it is keyed by the
- * very cwd this relay was started in. Measured 2026-10-06 under the real backend: with only
- * the environment consulted, a PTY shell came up as the distribution's default user even
- * when the workspace named another one.
+ * A bound terminal uses its own session, including an explicit default user.
+ * Standalone probes and older presets fall back to a registration at the cwd.
  * @param distro - the selected launch distribution.
  * @param storedUser - the username stored for this workspace, if any.
  * @returns the username, or undefined for the distribution default user.
  */
 function resolveUser(distro: string, storedUser: string | undefined): string | undefined {
-  const user = sessionUsername(distro, process.env) || storedUser
+  const user = storedUser || sessionUsername(distro, process.env)
   if (user === undefined || user === '') return undefined
   if (!isValidWslUsername(user)) fail(`persistent shell: refusing the malformed username "${user}"`)
   return user
@@ -91,14 +81,21 @@ function resolveUser(distro: string, storedUser: string | undefined): string | u
 
 const cwd = process.cwd()
 const host = hostDirectory(cwd)
-const stored = workspaceTarget(cwd)
-const distro = resolveDistro(host?.distro, stored.distro)
+const bound = process.env.DSH_WSL_PTY_BOUND === '1'
+const sessionDistro = process.env.DSH_WSL_DISTRO
+if (bound && (!sessionDistro || (host?.distro && !sameDistro(host.distro, sessionDistro)))) {
+  fail('terminal directory and owner distribution do not agree')
+}
+const stored = bound ? { distro: sessionDistro, username: process.env.DSH_WSL_USER }
+  : host?.distro ? { distro: host.distro, username: worktreeUsername(cwd) } : workspaceTarget(cwd)
+const distro = resolveDistro(stored.distro)
 const user = resolveUser(distro, sameDistro(stored.distro, distro) ? stored.username : undefined)
 // The PTY's cwd is what `wsl.exe` inherits; it accepts both the UNC form of its
 // own filesystem and a drive path (mapped to `/mnt/<drive>`), so it is handed
 // through unchanged and only the login shell's `cd` needs the Linux spelling.
 const linuxCwd = host?.linuxPath
 const ready = bridgeReadiness(process.env)
+delete ready.DSH_WSL_PTY_BOUND
 setShellTarget(ready, distro, user)
 const env = bridgeEnv(ready, ['DSH_WSL_DISTRO', 'DSH_WSL_USER'])
 // The login pass can rewrite the readiness contract — a distribution whose profile turns

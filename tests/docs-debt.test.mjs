@@ -11,10 +11,8 @@
  *     and lets the claim above it report a green nobody earned. This is the shape that actually bit
  *     once — an indentation-anchored regex matched a nested object and a declared red was reported
  *     as already paid.
- *  3. **Both directions of the red arithmetic exist.** A registry whose declared reds are all really
- *     green today cannot be distinguished from one whose debt was paid and left declared, so the
- *     count is asserted to be non-zero *and* the runner's two failure conditions are exercised by
- *     construction: `owed` is a claim that fails, `retired` is one that passes.
+ *  3. Synthetic results keep the debt accounting covered after the final discrepancy is fixed.
+ *     A declared problem that starts passing must still fail the gate until its declaration is retired.
  *
  * Run with `node --test --experimental-strip-types tests/docs-debt.test.mjs`.
  */
@@ -23,7 +21,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { subjectExists } from './parity/derive.mjs'
 import {
-  APPLICABLE_CLAIMS, APPLICABLE_WATCHED_CONSTANTS, CLAIMS, DECLARED_RED_CLAIMS, GREEN_CLAIMS,
+  classifyClaims, APPLICABLE_CLAIMS, APPLICABLE_WATCHED_CONSTANTS, CLAIMS, DECLARED_RED_CLAIMS, GREEN_CLAIMS,
   INAPPLICABLE_CLAIMS, WATCHED_CONSTANTS,
 } from './parity/claims.mjs'
 
@@ -111,11 +109,10 @@ test('the completeness half is populated', () => {
   }
 })
 
-test('both halves of the registry are populated', () => {
+test('the registry retains the required checks', () => {
   assert.ok(GREEN_CLAIMS.length >= 8,
     `${GREEN_CLAIMS.length} claim(s) must hold; an empty set reports the same green as one that all hold`)
-  assert.ok(DECLARED_RED_CLAIMS.length >= 1,
-    'no declared red is registered, so the runner\'s owed/retired arithmetic is never exercised')
+  assert.equal(GREEN_CLAIMS.length + DECLARED_RED_CLAIMS.length, CHECKED.length)
 })
 
 test('a constant that is not there throws instead of resolving to nothing', () => {
@@ -172,15 +169,24 @@ test('a claim whose subject is absent here is neither passing nor failing', () =
   }
 })
 
-test('the four outcomes a claim can have are all reachable from this registry', async () => {
-  // An earlier version of this file asserted `declared.every(c => c.debt !== null)` and
-  // `GREEN_CLAIMS.every(c => c.debt === null)` and `declared.length + GREEN.length === CLAIMS.length`.
-  // All three hold for *any* `CLAIMS` array, because those two exports are filters of it — a test
-  // that cannot fail is worse than no test, since it reads as coverage. What actually makes the
-  // outcomes reachable is that a real debt exists and is really failing, so that is what is checked:
-  // evaluating every declared red here must either fail (the debt is still owed) or throw (the gate
-  // cannot read its subject). Both are non-green; neither is silently green.
-  assert.ok(DECLARED_RED_CLAIMS.length >= 1, 'no declared red exists, so `owed` and `retired` are unreachable')
+test('owed, retired, unevaluable and newly failing claims remain distinct without real defects', () => {
+  const rows = [
+    { declared: true, evaluated: true, ok: false },
+    { declared: true, evaluated: true, ok: true },
+    { declared: true, evaluated: false, ok: false },
+    { declared: false, evaluated: true, ok: false },
+    { declared: false, evaluated: true, ok: true },
+    { declared: false, evaluated: false, ok: false },
+  ]
+  const { owed, paid, unevaluable, regressions } = classifyClaims(rows)
+  assert.deepEqual(owed, [rows[0]])
+  assert.deepEqual(paid, [rows[1]])
+  assert.deepEqual(unevaluable, [rows[2], rows[5]])
+  assert.deepEqual(regressions, [rows[3]])
+})
+
+test('the help describes background mode and any remaining debt still fails its check', async () => {
+  for (const lang of [zh, en]) assert.match(lang['help.usage.body'], /run_in_background: true/)
   for (const claim of DECLARED_RED_CLAIMS) {
     let verdict
     try {

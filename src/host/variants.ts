@@ -108,6 +108,7 @@ function persistentShellRows(
   bashPath: string,
   terminalToolPath: string,
   terminalServicePath: string | undefined,
+  terminalBackendPath: string | undefined,
   mode: 'session' | 'pty',
 ): string[] {
   if (mode === 'session') {
@@ -143,7 +144,7 @@ function persistentShellRows(
       '        - id: pty',
       `          name: '${(terminalServicePath ?? '@deepseek-ai/dsh-terminal').replace(/'/g, "''")}'`,
       '        - id: terminal-wsl',
-      "          name: '@deepseek-ai/dsh-terminal-bash'",
+      `          name: '${(terminalBackendPath ?? '@deepseek-ai/dsh-terminal-bash').replace(/'/g, "''")}'`,
       '          config:',
       '            backendType: wsl',
       '            shellDialect: bash',
@@ -171,7 +172,7 @@ function persistentShellRows(
     '        - id: pty',
     "          name: '@deepseek-ai/dsh-terminal'",
     '        - id: terminal-wsl',
-    "          name: '@deepseek-ai/dsh-terminal-bash'",
+    `          name: '${(terminalBackendPath ?? '@deepseek-ai/dsh-terminal-bash').replace(/'/g, "''")}'`,
     '          config:',
     '            backendType: wsl',
     '            shellDialect: bash',
@@ -232,7 +233,7 @@ function wslWorldGroup(
   shellPath: string,
   fsPath: string,
   includeEditor: boolean,
-  persistent?: { relayPath: string; nodePath: string; sandboxPath: string; bashPath: string; terminalTool: string; terminalService?: string; mode: 'session' | 'pty' },
+  persistent?: { relayPath: string; nodePath: string; sandboxPath: string; bashPath: string; terminalTool: string; terminalService?: string; terminalBackend?: string; mode: 'session' | 'pty' },
   searchPath?: string,
   jobsPath?: string,
   sawJobs = false,
@@ -331,7 +332,7 @@ function wslWorldGroup(
           '        maxOutputChars: 16000',
         ]
       : []),
-    ...(persistent === undefined ? [] : persistentShellRows(persistent.relayPath, persistent.nodePath, persistent.bashPath, persistent.terminalTool, persistent.terminalService, persistent.mode)),
+    ...(persistent === undefined ? [] : persistentShellRows(persistent.relayPath, persistent.nodePath, persistent.bashPath, persistent.terminalTool, persistent.terminalService, persistent.terminalBackend, persistent.mode)),
     '',
   ].join('\n')
 }
@@ -648,7 +649,7 @@ export function transformPresetForWsl(
   source: string,
   shellPath: string,
   fsPath: string,
-  persistent?: { relayPath: string; nodePath: string; sandboxPath: string; bashPath: string; terminalTool: string; terminalService?: string; mode: 'session' | 'pty' },
+  persistent?: { relayPath: string; nodePath: string; sandboxPath: string; bashPath: string; terminalTool: string; terminalService?: string; terminalBackend?: string; mode: 'session' | 'pty' },
   searchPath?: string,
   jobsPath?: string,
   imagePath?: string,

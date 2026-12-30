@@ -50,6 +50,7 @@ export default defineConfig([
       'wsl-terminal-tool': 'src/host/wsl-terminal-tool.ts',
       // The door's isolated terminal registry, whose owner-activity fence would otherwise
       // make a WSL session's permission mode unswitchable (issue #70).
+      'wsl-terminal-backend': 'src/host/wsl-terminal-backend.ts',
       'wsl-terminal-service': 'src/host/wsl-terminal-service.ts',
       // And the world's own image read, mounted beside the `tool-fs` row whose `read_image`
       // registration cannot reach this realm (issue #54).
@@ -57,6 +58,9 @@ export default defineConfig([
       // And the world's own subprocess runtime (issue #146), opt-in: it executes a tool's program
       // inside the distribution and delegates terminal allocation back to the host runtime.
       'wsl-subprocess': 'src/host/wsl-subprocess.ts',
+      'wsl-worktree-router': 'src/host/wsl-worktree-router.ts',
+      'wsl-worktree': 'src/host/wsl-worktree.ts',
+      'wsl-forge-panel': 'src/host/wsl-forge-panel.ts',
     },
     outDir: 'lib',
     format: ['esm'],
@@ -79,6 +83,9 @@ export default defineConfig([
     clean: false,
     sourcemap: true,
     external: CLIENT_EXTERNALS,
+    // The isolated release build links node_modules into its temporary copy.
+    // Use logical dependency paths in comments and maps in both builds.
+    inputOptions: { resolve: { symlinks: false } },
     define: {
       'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV ?? 'production'),
       'import.meta.env.MODE': JSON.stringify(process.env.NODE_ENV ?? 'production'),

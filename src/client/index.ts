@@ -27,6 +27,8 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { ClientContext } from '@deepseek-ai/dsh-client-runtime/client'
 import { referenceSession as referenceSessionApi, check as checkApi, describe as describeApi, listDir as listDirApi, listDistros as listDistrosApi, listWorkspaceRecords as listWorkspaceRecordsApi, registerWindows as registerWindowsApi, removeWorkspace as removeWorkspaceApi, setWorkspaceUser as setWorkspaceUserApi, variantStatus as variantStatusApi, type WslVariantOutcome, type WslWorkspaceRecord } from './api.ts'
 import { hasOptedOut, optOutSession } from './session-optout.ts'
+import { panelWake } from './panel-wake.ts'
+import { skillMenu } from './skill-menu.ts'
 import { waitForReferenceReady } from './reference-ready.ts'
 import { traceReference } from '../shared/reference-trace.ts'
 import { AddWslWorkspace, type AddWslWorkspaceInjected } from './AddWslWorkspace.tsx'
@@ -48,11 +50,18 @@ interface WslSessionSummary {
   blank: boolean
   cwd?: string
   /** The host's own retention marker: `mainView > 0` is the session on screen. */
-  retainedBy?: { mainView?: number }
+  retainedBy?: { mainView?: number; forgeReview?: number }
   /** v0.1.1-rc.2 direct field */
   agentPreset?: string
   /** v0.1.2-rc.1+ projection value */
   projectionValues?: Readonly<{ agentPreset?: string | null }>
+}
+
+interface WslSessionRequest {
+  workspaceId?: string
+  sessionId?: string
+  agentPreset?: string
+  cwd?: string
 }
 
 /**
@@ -62,6 +71,7 @@ interface WslSessionSummary {
  * the documented boundary for a third-party plugin.
  */
 interface WslSessionsFace {
+  create?(options?: WslSessionRequest): Promise<string>
   list: {
     getSnapshot(): {
       ids: string[]
@@ -84,7 +94,8 @@ interface WslWorkspacesFace {
    */
   list?: {
     getSnapshot(): {
-      items: readonly { workspaceId: string; path: string }[]
+      items: readonly { workspaceId: string; path: string; sessionIds?: readonly string[] }[]
+      archivedSessionIds?: readonly string[]
       /** The host's own promise that the workspace list has been fetched. */
       baselinesReady?: boolean
     }
@@ -336,6 +347,37 @@ export function apply(ctx: ClientContext): void {
   const noticeCreated = (): void => {
     raiseWslNotice('info', t('exit.toast'), t('exit.toast.body'))
   }
+
+  // The workspace controller reopens an existing blank with sessions.create.
+  // Omitting the preset resets it to the Host default *before* Forge retains it,
+  // indistinguishable from a manual exit once that projection reaches the picker.
+  ctx.effect(() => {
+    const original = sessions.create
+    const own = Object.getOwnPropertyDescriptor(sessions, 'create')
+    if (typeof original !== 'function' || (own ? !own.configurable || !('value' in own) : !Object.isExtensible(sessions))) return () => {}
+    function create(this: WslSessionsFace, ...args: [WslSessionRequest?]): Promise<string> {
+      const request = args[0]
+      if (request?.sessionId && request.workspaceId && request.agentPreset === undefined && request.cwd === undefined) {
+        const summary = sessions.list.getSnapshot().byId[request.sessionId]
+        const state = workspaces.list?.getSnapshot()
+        const item = state?.items.find(view => view.workspaceId === request.workspaceId)
+        if (summary?.blank && summary.cwd && item?.path === summary.cwd && item.sessionIds?.includes(request.sessionId)
+          && !state?.archivedSessionIds?.includes(request.sessionId) && isWslWorkspace(summary.cwd, wslWindowsPaths)) {
+          const preset = getAgentPreset(summary)
+          if (preset?.startsWith('wsl-') && (!referenceRosterReady || referenceVariants.has(preset))) {
+            args[0] = { ...request, agentPreset: preset }
+          }
+        }
+      }
+      return Reflect.apply(original!, this, args) as Promise<string>
+    }
+    Object.defineProperty(sessions, 'create', { configurable: true, writable: true, value: create })
+    return () => {
+      if (Object.getOwnPropertyDescriptor(sessions, 'create')?.value !== create) return
+      if (own) Object.defineProperty(sessions, 'create', own)
+      else delete sessions.create
+    }
+  }, 'dsh-wsl-workspace: preserve a reused blank session preset')
 
   /** Is this a WSL workspace's row, from the host's own path for it? */
   const registeredWslPath = (workspaceId: string): string | undefined => {
@@ -668,7 +710,7 @@ export function apply(ctx: ClientContext): void {
         const cwd = workspaceKey(requestedCwd)
         const last = lastPreset.get(id)
         const previous = last?.cwd === cwd ? last.preset : undefined
-        const decision = bindingDecision(current, previous, (summary.retainedBy?.mainView ?? 0) > 0, defaultPreset, variants)
+        const decision = bindingDecision(current, previous, (summary.retainedBy?.mainView ?? 0) > 0 || (summary.retainedBy?.forgeReview ?? 0) > 0, defaultPreset, variants)
         lastPreset.set(id, { cwd, preset: current ?? '' })
         if (decision === undefined) continue
         if (decision === 'exit') {
@@ -737,8 +779,39 @@ export function apply(ctx: ClientContext): void {
     }
   }, 'dsh-wsl-workspace: WSL mode-variant binding')
 
+  for (const [service, kind] of [['remote.forgePanel', 'forge'], ['remote.workspace', 'workspace']] as const) {
+    ctx.inject([service], (scope: ClientContext) => {
+      scope.effect(() => panelWake(scope.get(service) as object, kind, {
+        events: window,
+        path: isWslUnc,
+        session: id => {
+          const cwd = sessions.list.getSnapshot().byId[id]?.cwd
+          return !!cwd && isWslUnc(cwd)
+        },
+      }), 'dsh-wsl-workspace: defer passive WSL panel reads')
+    })
+  }
+
+  ctx.inject(['inputTriggers'], (scope: ClientContext) => {
+    const menu = skillMenu({
+      get: key => scope.get(key),
+      userOnly: () => (scope.locale.bind('skill' as never) as unknown as (key: string) => string)('menu.userOnly'),
+      workspace: id => {
+        const summary = sessions.list.getSnapshot().byId[id]
+        if (!summary?.cwd || !isWslWorkspace(summary.cwd, wslWindowsPaths)) return
+        const preset = getAgentPreset(summary)
+        if (!preset || (preset !== LEGACY_WSL_PRESET_ID && !referenceVariants.has(preset))) return
+        return { cwd: summary.cwd, preset }
+      },
+    })
+    scope.on('internal/status', menu.sync)
+    scope.effect(() => {
+      menu.sync()
+      return menu.dispose
+    }, 'dsh-wsl-workspace: WSL skill menu')
+  })
+
   // File-reference path translation (issue #49).
-  //
   // A WSL session's file references carry absolute LINUX paths, and the host
   // resolves such a path with `node:path.resolve(cwd, path)` — where a POSIX
   // absolute path is root-relative, so `/mnt/d/x` lands on the workspace drive

@@ -969,7 +969,7 @@ async function waitForSubprocess(ctx: Context): Promise<SubprocessProbeFace | un
   return undefined
 }
 
-type VariantPaths = { shell: string; fs: string; relay: string; node: string; sandbox: string; search: string; jobs: string; bashTool: string; terminalTool: string; terminalService: string; image: string; subprocess: string; shellMode: 'session' | 'pty' }
+type VariantPaths = { shell: string; fs: string; relay: string; node: string; sandbox: string; search: string; jobs: string; bashTool: string; terminalTool: string; terminalService: string; terminalBackend: string; image: string; subprocess: string; shellMode: 'session' | 'pty' }
 
 type PreparedVariant = {
   id: string
@@ -1202,6 +1202,7 @@ function prepareVariant(
     bashPath: paths.bashTool,
     terminalTool: paths.terminalTool,
     terminalService: paths.terminalService,
+    terminalBackend: paths.terminalBackend,
     mode: paths.shellMode,
   } : undefined, paths.search, paths.jobs, paths.image, {
     dropSubagentDelegation: dropDelegationInText,
@@ -1233,6 +1234,7 @@ function registerPresetVariants(ctx: Context): void {
   // The door's terminal registry: a subclass that disables the host PTY fence only in
   // this isolated realm, so a WSL session can still switch permission modes (issue #70).
   const terminalServicePath = join(packageRoot, 'lib', 'wsl-terminal-service.js').replace(/\\/g, '/')
+  const terminalBackendPath = join(packageRoot, 'lib', 'wsl-terminal-backend.js').replace(/\\/g, '/')
   const sandboxPath = join(packageRoot, 'lib', 'wsl-sandbox.js').replace(/\\/g, '/')
   // The in-distribution `grep`/`glob` twin that replaces the host search suite.
   const searchPath = join(packageRoot, 'lib', 'wsl-search.js').replace(/\\/g, '/')
@@ -1352,6 +1354,7 @@ function registerPresetVariants(ctx: Context): void {
           bashTool: bashToolPath,
           terminalTool: terminalToolPath,
           terminalService: terminalServicePath,
+          terminalBackend: terminalBackendPath,
           image: imagePath,
           subprocess: subprocessPath,
           shellMode,
@@ -1430,11 +1433,7 @@ export function apply(ctx: Context, config: Config): void {
   // Windows sandbox cannot start at all. Refuse that one shape in words instead of letting the worker
   // die with a Win32 code. See `src/host/wsl-run-code-guard.ts` for the measurements behind it.
   applyRunCodeGuard(ctx)
-  // Issue #146/#153: the host worktree runtime runs Windows git from its own scope, so a worktree
-  // created under a WSL workspace records UNC metadata the distribution's git cannot read. Refuse
-  // that shape and point at `git worktree add` inside the distribution. See
-  // `src/host/wsl-worktree-guard.ts`; remove this guard when the host resolves worktrees through the
-  // session's execution world.
+  // Refuse UNC tool creation unless automatic routing or a legacy adapter is active.
   applyWorktreeGuard(ctx)
 
   registerPresetVariants(ctx)

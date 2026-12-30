@@ -151,9 +151,10 @@
         ]
       },
       "contract": {
-        "services": 22,
+        "services": 27,
         "worlds": 10,
-        "collisions": 0
+        "collisions": 0,
+        "head": "ef1e465"
       },
       "drills": {
         "head": "78af098",

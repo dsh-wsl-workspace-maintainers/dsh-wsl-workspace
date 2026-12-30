@@ -25,11 +25,12 @@
  * @module dsh-wsl-workspace/host/wsl-terminal-tool
  */
 
+import { sessionDirectory } from '../shared/session-directory.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 
-import { hostDirectory, joinUnc } from '../shared/paths.ts'
+import { joinUnc, parseWslUnc, sameDistro, windowsToMntPath } from '../shared/paths.ts'
 import { getWindowsWorkspace } from '../shared/wsl-credentials.ts'
 
 /** The tool name this plugin registers. */
@@ -165,15 +166,20 @@ const READ_LINES = 40
  * @param sessionCwd - the session workspace path.
  * @returns the backend cwd, or undefined to let the backend use the session workspace.
  */
-export function backendCwd(requested: string | undefined, sessionCwd: string | undefined): string | undefined {
+export function backendCwd(requested: string | undefined, sessionCwd: string | undefined, root = sessionCwd): string | undefined {
   if (requested === undefined || requested === '') return sessionCwd
-  if (hostDirectory(requested)) return requested
-  const host = hostDirectory(sessionCwd ?? '')
-  const distro = host?.distro ?? getWindowsWorkspace(sessionCwd ?? '')?.distro
+  const unc = sessionCwd === undefined ? null : parseWslUnc(sessionCwd)
+  const stored = unc === null && root !== undefined ? getWindowsWorkspace(root) : undefined
+  const distro = unc !== null ? unc.distro : stored?.distro
+  const explicit = parseWslUnc(requested)
+  if (explicit && distro && !sameDistro(explicit.distro, distro)) {
+    throw new Error('wsl_terminal: cwd names ' + explicit.distro + ' but this session runs in ' + distro)
+  }
+  if (explicit || windowsToMntPath(requested)) return requested
   if (distro === undefined || distro === '') {
     throw new Error(`wsl_terminal: "${requested}" is a Linux path but this session's workspace names no distribution (not a WSL UNC path, and no stored /mnt/<drive> registration), so it cannot be translated — pass an absolute WSL path (\\\\wsl.localhost\\<distro>\\…) or a Windows drive path`)
   }
-  const linuxCwd = host?.linuxPath ?? '/'
+  const linuxCwd = unc !== null ? unc.linuxPath : windowsToMntPath(sessionCwd ?? '') ?? '/'
   const tail = requested.replace(/^\/+/, '')
   return joinUnc(distro, requested.startsWith('/') ? requested : `${linuxCwd.replace(/\/+$/, '')}/${tail}`)
 }
@@ -327,7 +333,7 @@ export function apply(ctx: Context, config?: Config): void {
       const action = args.action
 
       if (action === 'open') {
-        const cwd = backendCwd(args.cwd, owner.session?.header?.cwd)
+        const cwd = backendCwd(args.cwd, sessionDirectory(ctx, owner.session), owner.session?.header?.cwd)
         const spawned = await terminals.spawn(owner, {
           // The door's own backend type, registered by the world row that names this plugin's
           // relay. The session `bash` tool never touches a PTY, so this type exists only here.
@@ -352,7 +358,7 @@ export function apply(ctx: Context, config?: Config): void {
       // reached for the keyboard has already decided it wants one, and an extra round trip
       // is exactly the "extra workload" this door exists to remove.
       if (current === undefined && action === 'send') {
-        const cwd = backendCwd(args.cwd, owner.session?.header?.cwd)
+        const cwd = backendCwd(args.cwd, sessionDirectory(ctx, owner.session), owner.session?.header?.cwd)
         current = await terminals.spawn(owner, { type: 'wsl', ...cwd === undefined ? {} : { cwd } }, exec.signal)
       }
       if (current === undefined) {

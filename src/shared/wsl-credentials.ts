@@ -154,12 +154,14 @@ function liveStore(): { store: WorkspaceStore; dropped: string[] } {
 /**
  * A UNC workspace names its own distribution. On a drive, a tool may override
  * the registered distribution, but the registered user belongs to that distro.
- * Leave session and system defaults to the caller.
+ * Prefer an exact UNC registration over a matching host environment.
  */
 export function workspaceTarget(cwd: string | undefined, configured?: string) {
   const path = cwd ?? ''
   const unc = parseWslUnc(path)
-  if (unc) return { distro: unc.distro, username: getWorkspaceUsername(path) }
+  if (unc) {
+    return { distro: unc.distro, username: getWorkspaceUsername(path) ?? ambientUser(unc.distro) }
+  }
   const stored = getWindowsWorkspace(path)
   const distro = configured?.trim() || stored?.distro || undefined
   return { distro, username: sameDistro(distro, stored?.distro) ? stored?.username : undefined }
@@ -169,6 +171,11 @@ export function workspaceTarget(cwd: string | undefined, configured?: string) {
 export function sessionUsername(distro: string, env: NodeJS.ProcessEnv | undefined): string | undefined {
   const source = env?.DSH_WSL_DISTRO?.trim()
   return !source || sameDistro(source, distro) ? env?.DSH_WSL_USER : undefined
+}
+
+function ambientUser(distro: string) {
+  const user = sessionUsername(distro, process.env)
+  return user && isValidWslUsername(user) ? user : undefined
 }
 
 /** One-shot and persistent Bash skip invalid candidates. The PTY relay rejects them explicitly. */
@@ -182,14 +189,41 @@ export function shellUsername(distro: string, env: NodeJS.ProcessEnv | undefined
  * @returns the username, or undefined when none is stored.
  */
 export function getWorkspaceUsername(uncPath: string): string | undefined {
-  const key = canonicalWslUnc(uncPath)
-  if (key === null) return undefined
+  return uncUsername(uncPath, false)
+}
+
+/**
+ * Native Git, Forge and deferred cleanup receive a path without a session.
+ * Use the deepest registered ancestor, including for a custom checkout pool.
+ * Never case-fold Linux segments or guess the user of overlapping aliases.
+ */
+export function worktreeUsername(path: string): string | undefined {
+  const unc = parseWslUnc(path)
+  if (!unc) return undefined
+  return uncUsername(path, true) ?? ambientUser(unc.distro)
+}
+
+function uncUsername(path: string, inherit: boolean): string | undefined {
+  const target = parseWslUnc(path)
+  if (!target) return undefined
   const store = readStore()
-  if (Object.hasOwn(store, uncPath)) return store[uncPath]?.username || undefined
-  if (Object.hasOwn(store, key)) return store[key]?.username || undefined
-  const [match, conflict] = uncKeys(store, key)
-  if (!match || conflict) return undefined
-  return store[match]?.username || undefined
+  let depth = -1
+  let username: string | undefined
+  let conflict = false
+  for (const [key, entry] of Object.entries(store)) {
+    const candidate = parseWslUnc(key)
+    if (!candidate || !sameDistro(candidate.distro, target.distro)) continue
+    const root = candidate.linuxPath
+    if (root.length < depth) continue
+    if (root !== target.linuxPath && (!inherit || !target.linuxPath.startsWith(root === '/' ? '/' : root + '/'))) continue
+    const user = entry.username || undefined
+    conflict = root.length === depth && (conflict || username !== user)
+    depth = root.length
+    username = user
+  }
+  if (conflict) throw new Error('wsl-workspace: remove the duplicate UNC alias before running commands')
+  if (username && !isValidWslUsername(username)) throw new Error('Invalid worktree user')
+  return username
 }
 
 /**

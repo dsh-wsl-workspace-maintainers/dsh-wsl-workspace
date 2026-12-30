@@ -147,8 +147,12 @@ function bashTool(host: WslBashSpawnHost) {
   const tools = { register(tool: { execute: typeof execute }) { execute = tool.execute } }
   let dispose!: () => void
   const ctx = { effect: (fn: () => () => void) => { dispose = fn() } }
-  applyBash(fakeContext({ ...host, tools }))
-  return { execute, ctx, close: () => dispose?.() }
+  const events = new Map<string, (...args: unknown[]) => void>()
+  const scope = Object.assign(fakeContext({ ...host, tools }), {
+    on(name: string, handler: (...args: unknown[]) => void) { events.set(name, handler) },
+  })
+  applyBash(scope)
+  return { execute, ctx, close: () => dispose?.(), events }
 }
 
 test('a live shell accepts aliases but never executes in a different workspace', async () => {
@@ -167,8 +171,25 @@ test('a live shell accepts aliases but never executes in a different workspace',
     await assert.rejects(run('//wsl$/Debian/Repo'), /workspace changed/)
     assert.equal(shells.length, 1)
     assert.deepEqual(shells[0]!.frames.map(commandOf), [
-      BOOTSTRAP_COMMAND, 'pwd', 'pwd', 'cd "/mnt/d/Work/Repo" && { pwd\n}', 'cd "/repo/docs" && { pwd\n}',
+      BOOTSTRAP_COMMAND, 'pwd', 'pwd', "cd -- '/mnt/d/Work/Repo' && { pwd\n}", "cd -- '/repo/docs' && { pwd\n}",
     ])
+  } finally { close() }
+})
+
+test('replacing a checkout at the same path never reuses the removed shell directory', async () => {
+  const { host, shells } = fakeHost(() => BOOT)
+  const { execute, ctx, close, events } = bashTool(host)
+  const session = { id: 'review', header: { cwd: '//wsl$/Debian/repo/trees/review' } }
+  const run = () => execute({ command: 'pwd', description: 'check restored directory' }, { agent: { id: 'owner', ctx, session } })
+  try {
+    await run()
+    events.get('workspace/session-archived')?.({ sessionId: 'other' })
+    await run()
+    assert.equal(shells.length, 1)
+    events.get('workspace/session-archived')?.({ sessionId: session.id })
+    await run()
+    assert.equal(shells[0]!.terminated, true)
+    assert.equal(shells.filter(shell => shell.frames.length > 0).length, 2)
   } finally { close() }
 })
 

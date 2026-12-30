@@ -5,3 +5,5 @@
 - insert:
     - id: wsl-workspace
       name: 'dsh-wsl-workspace'
+    - id: wsl-worktree-router
+      name: 'dsh-wsl-workspace/worktree-router'

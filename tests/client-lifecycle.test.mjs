@@ -40,7 +40,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
  */
 const TEST_DEADLINE_MS = 60
 
-function fixture({ legacy = false, late = false, startService = legacy ? 'legacy' : 'ui', sidebarRight = false, records = [], workspaceList, roster, variantStatus = 'absent', apiHttpStatus = null, apiHangs = false, referenceBindings } = {}) {
+function fixture({ sessionCreate, legacy = false, late = false, startService = legacy ? 'legacy' : 'ui', sidebarRight = false, records = [], workspaceList, roster, variantStatus = 'absent', apiHttpStatus = null, apiHangs = false, referenceBindings } = {}) {
   let plugin, dialog, tick;
   const subscribers = new Set();
   // The host's `variantStatus` answer, mutable so a test can move it between two reads: a generation
@@ -68,6 +68,7 @@ function fixture({ legacy = false, late = false, startService = legacy ? 'legacy
     .flatMap(id => [{ id, isDefault: id === 'standard' }, { id: `wsl-${id}` }]);
   const services = {
     sessions: {
+      ...(sessionCreate ? { create: sessionCreate } : {}),
       list: { getSnapshot: () => state, subscribe: fn => { subscribers.add(fn); return () => subscribers.delete(fn); } },
     },
     workspaces: {
@@ -444,8 +445,8 @@ test('a non-2xx answer names its status instead of reporting a parse failure', a
 const addressFor = (sessionId, cwd, path) => {
   const normalized = path.replace(/\\/g, '/');
   const root = cwd.replace(/\\/g, '/').replace(/\/+$/, '');
-  const relative = root !== '' && normalized.startsWith(`${root}/`) ? normalized.slice(root.length + 1) : normalized;
-  return `dsh-resource://file/session/${sessionId}/${relative}`;
+  const absolute = root && !/^(?:[a-z]:)?\//i.test(normalized) ? root + '/' + normalized.replace(/^(?:\.\/)+/, '') : normalized;
+  return `dsh-resource://file/session/${sessionId}/${absolute}`;
 };
 
 test('current: a WSL reference is translated to the file the model named', async () => {
@@ -457,13 +458,11 @@ test('current: a WSL reference is translated to the file the model named', async
   f.services.sidebarRight.openResource(drvfs);
   assert.deepEqual(f.opened, [['openResource', 'dsh-resource://file/session/s1/D:/AORUS/Documents/pkg/package.json', undefined]]);
   f.opened.length = 0;
-  // An in-distribution path becomes the workspace-relative address, which the
-  // host resolves against the same cwd — the shape the issue reports for a
-  // workspace registered inside the distribution.
+  // Desktop needs the full path for an in-workspace file too.
   const inside = addressFor('s1', cwd, '/tmp/fixture/VERSION');
   f.services.sidebarRight.openResource(inside);
   await flush();
-  assert.deepEqual(f.opened, [['openResource', 'dsh-resource://file/session/s1/VERSION', undefined]]);
+  assert.deepEqual(f.opened, [['openResource', 'dsh-resource://file/session/s1///wsl.localhost/Ubuntu/tmp/fixture/VERSION', undefined]]);
   f.dispose();
 });
 
@@ -507,7 +506,7 @@ test('current: a drive workspace is translated from the registered distribution'
   f.summary.cwd = cwd;
   await flush();
   f.services.sidebarRight.openResource(addressFor('s1', cwd, '/mnt/d/AORUS/Documents/deepseek-harness/default-workspace/pkg/a.json'));
-  assert.deepEqual(f.opened, [['openResource', 'dsh-resource://file/session/s1/pkg/a.json', undefined]]);
+  assert.deepEqual(f.opened, [['openResource', 'dsh-resource://file/session/s1/D:/AORUS/Documents/deepseek-harness/default-workspace/pkg/a.json', undefined]]);
   f.opened.length = 0;
   // `/etc/hosts` is on no drive mount: only the distribution's share can serve
   // it, and the record above is where that distribution comes from.
@@ -568,7 +567,7 @@ test('a release without a right Sidebar loads, and the hook simply does not inst
   // must still mount (the W action and the variant binding are its other jobs).
   const f = fixture({ legacy: false, sidebarRight: false });
   await flush();
-  assert.equal(f.pending.length, 1);
+  assert.deepEqual(f.pending.flatMap(entry => entry.deps).sort(), ['inputTriggers', 'remote.forgePanel', 'remote.workspace', 'sidebarRight']);
   assert.equal(f.services.sidebarRight, undefined);
   assert.deepEqual(f.selected(), ['wsl-standard']);
   f.dispose();
@@ -740,7 +739,7 @@ for (const legacy of [false, true]) {
     await flush();
     const options = { line: 7, column: 2, reveal: true };
     f.services.sidebarRight.openResource(addressFor('s1', f.summary.cwd, '/mnt/d/projects/demo/report.md'), options);
-    assert.deepEqual(f.opened, [['openResource', 'dsh-resource://file/session/s1/report.md', options]]);
+    assert.deepEqual(f.opened, [['openResource', 'dsh-resource://file/session/s1/D:/projects/demo/report.md', options]]);
     assert.deepEqual(f.selected(), [], 'reference handling must not recompose the session');
     f.dispose();
   });
@@ -752,7 +751,7 @@ test('references keep the source session, not the visible or target session', as
   f.state.byId.source = { blank: false, cwd: 'D:\\projects\\demo', projectionValues: { agentPreset: 'wsl-standard' } };
   const address = addressFor('source', '', '/mnt/d/projects/demo/report.md');
   f.services.sidebarRight.openResourceIn('s1', address, { line: 12 });
-  assert.deepEqual(f.opened, [['openResourceIn', 's1', 'dsh-resource://file/session/source/report.md', { line: 12 }]]);
+  assert.deepEqual(f.opened, [['openResourceIn', 's1', 'dsh-resource://file/session/source/D:/projects/demo/report.md', { line: 12 }]]);
   f.opened.length = 0;
   // The visible UNC session's Ubuntu must never supply the source's distro.
   const internal = addressFor('source', '', '/home/user/report.md');
@@ -802,7 +801,7 @@ test('reference world requires the source preset in the healthy host roster, not
   }
   f.setPreset('wsl-standard');
   f.services.sidebarRight.openResource(address);
-  assert.equal(f.opened.at(-1)[1], 'dsh-resource://file/session/s1/report.md');
+  assert.equal(f.opened.at(-1)[1], 'dsh-resource://file/session/s1/D:/projects/demo/report.md');
   f.summary.cwd = '/projects/demo';
   f.services.sidebarRight.openResource(address);
   assert.equal(f.opened.at(-1)[1], address, 'a native POSIX workspace is not a Windows-host boundary');
@@ -822,7 +821,7 @@ test('[invariant] link translation follows the source execution world, never wor
   // Registration decides which mode a new session inherits, never which world an existing session runs.
   const cwd = 'D:\\projects\\demo';
   const address = () => addressFor('s1', cwd, '/mnt/d/projects/demo/report.md');
-  const translated = 'dsh-resource://file/session/s1/report.md';
+  const translated = 'dsh-resource://file/session/s1/D:/projects/demo/report.md';
   for (const records of [
     [],
     [{ path: 'd:\\projects\\demo', distro: 'Ubuntu', username: 'me' }],
@@ -878,7 +877,8 @@ test('a real ordinary file has one address for metadata, contents, native and Li
     const paths = f.opened.map(call => {
       const parsed = parseSessionFileAddress(call[call[0] === 'openResource' ? 1 : 2]);
       assert.equal(parsed.sessionId, 's1');
-      const absolute = path.win32.resolve(nativeCwd, parsed.path);
+      assert.ok(path.win32.isAbsolute(parsed.path), 'Desktop rejects relative paths in document previews');
+      const absolute = path.win32.resolve(nativeCwd, 'another-tree', parsed.path);
       return process.platform === 'win32' ? absolute : absolute.replace(/^([A-Za-z]):/, (_, drive) => `/mnt/${drive.toLowerCase()}`).replaceAll('\\', '/');
     });
     assert.equal(paths[0], paths[1]);
@@ -1076,7 +1076,7 @@ test('same-instance comparison: recorded preset, not session age, controls Linux
       const finalAddress = f.opened[0][2];
       const expectedPath = path === internal
         ? `//wsl.localhost/Ubuntu-20.04${internal}`
-        : 'report.md';
+        : 'D:/projects/demo/report.md';
       assert.equal(finalAddress, wsl ? fileAddressFor(id, cwd, expectedPath) : original);
       const final = parseSessionFileAddress(finalAddress);
       assert.equal(final.sessionId, id, 'visible/target session must never become source');
@@ -1096,5 +1096,56 @@ test('same-instance comparison: recorded preset, not session age, controls Linux
   }
   assert.ok(!f.calls.some(call => call[0] === 'referenceSession' && ['fresh-standard', 'historical-standard'].includes(call[1])),
     'native mode must not acquire a WSL binding simply because a link looks Linux');
+  f.dispose();
+});
+
+test('reopening a WSL blank for review preserves its mode before it is retained', async () => {
+  const requests = [];
+  const original = function (input) { requests.push([this, input]); return Promise.resolve(input.sessionId); };
+  const f = fixture({ sessionCreate: original });
+  const sessions = f.services.sessions;
+  const item = { workspaceId: 'w1', path: f.summary.cwd, sessionIds: ['s1'] };
+  const archivedSessionIds = [];
+  f.services.workspaces.list = { getSnapshot: () => ({ items: [item], archivedSessionIds }) };
+  await flush();
+  f.onScreen();
+  f.emit();
+  const request = Object.freeze({ workspaceId: 'w1', sessionId: 's1' });
+  assert.equal(await sessions.create(request), 's1');
+  assert.equal(requests[0][0], sessions);
+  assert.equal(requests[0][1].agentPreset, 'wsl-standard');
+  const passesThrough = async input => {
+    await sessions.create(input);
+    assert.equal(requests.at(-1)[1], input);
+  };
+  await passesThrough({ ...request, agentPreset: 'standard' });
+  await passesThrough({ ...request, workspaceId: 'w2' });
+  await passesThrough({ workspaceId: 'w1' });
+  archivedSessionIds.push('s1');
+  await passesThrough(request);
+  archivedSessionIds.pop();
+  f.summary.blank = false;
+  await passesThrough(request);
+  f.summary.blank = true;
+  item.path = f.summary.cwd = 'D:/native';
+  await passesThrough(request);
+  f.dispose();
+  assert.equal(sessions.create, original);
+  f.reapply();
+  const other = sessions.create = () => Promise.resolve('other');
+  f.dispose();
+  assert.equal(sessions.create, other);
+});
+
+test('an explicit plain choice inside review chat is respected', async () => {
+  const f = fixture();
+  await flush();
+  f.summary.retainedBy = { forgeReview: 1 };
+  f.emit();
+  f.setPreset('standard');
+  f.emit();
+  f.emit();
+  await flush();
+  assert.deepEqual(f.selected(), ['wsl-standard']);
   f.dispose();
 });
