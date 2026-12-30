@@ -1,7 +1,7 @@
 // #101 release probe. Windows + WSL, pinned host, built lib. Exercise the
 // generated session world through its real registry. A slow or unmeasured
 // cell fails unless the specific ownership refusal below is observed.
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url'
 import { repoRoot, hostModule, inactiveDetail } from './host-closure.mjs'
 import { fileSuite, imageRoute, png, profileBootFile } from './image-profile.mjs'
 import {
-  detachedSession, libPath, message as outOf, overlay, profileDir,
+  composition, detachedSession, libPath, message as outOf, overlay, profileDir,
   sessionWorld, snapshot, webConfig, within, worldRows,
 } from './profile-fixture.mjs'
 import { finish } from './report.mjs'
@@ -45,22 +45,9 @@ const DECLARED_NOT_MEASURED = new Map([
 const inside = (id, ms) => ms <= (CEILING_MS[id] ?? 30_000)
 
 async function main() {
-  // Read only the pinned composition, stopping at the enclosing indentation.
   const presetFile = join(repoRoot, 'ci', 'deps', 'node_modules', '@deepseek-ai', 'dsh-web-app', 'presets', 'standard.patch.yml')
-  const lines = readFileSync(presetFile, 'utf8').split('\n')
-  const indentOf = line => line.match(/^ */)[0].length
-  const at = lines.findIndex(line => /^ +plugins: *$/.test(line))
-  if (at < 0) throw new Error('the shipped standard preset carries no plugins: block')
-  const base = indentOf(lines[at])
-  const body = []
-  for (const line of lines.slice(at + 1)) {
-    if (line.trim() !== '' && indentOf(line) <= base - 2) break
-    body.push(line.slice(Math.min(base + 2, line.length)))
-  }
-  const variant = await sessionWorld(body.join('\n'), libPath('wsl-image-tool.js'))
-  const bootFile = profileBootFile(candidate => {
-    try { readFileSync(candidate); return true } catch { return false }
-  })
+  const variant = await sessionWorld(composition(presetFile), libPath('wsl-image-tool.js'))
+  const bootFile = profileBootFile(existsSync)
   const { runProfile } = await import(pathToFileURL(bootFile).href)
   const { createLaunchEnvironmentSnapshot } = (await hostModule('@deepseek-ai/dsh-launch-environment')).namespace
   // Load the actual local spawner, not the abstract vocabulary. #56 needs
