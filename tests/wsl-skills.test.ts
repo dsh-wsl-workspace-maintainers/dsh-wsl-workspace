@@ -1,11 +1,11 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
+import { setTimeout as delay } from 'node:timers/promises'
 import { WslSkillsProvider, type WslSkillIo } from '../src/host/wsl-skills.ts'
 
 const home = '/home/fixture'
 const workspace = home + '/repro-ws-root'
 const unc = (linux: string) => '\\\\wsl.localhost\\Ubuntu' + linux.replaceAll('/', '\\')
-const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 const md = (name: string, description: string, extra = '') =>
   `---\nname: ${name}\ndescription: ${description}\n${extra}---\n\nBody of ${name}.\n`
 const folder = 'proj/.dsh/skills'
@@ -120,7 +120,11 @@ function fixture(t: TestContext, options: Options = {}) {
   }, io, options.poll, options.discovery)
   const list = (cwd = unc(workspace)) => provider.list({ cwd })
   const names = async (cwd?: string) => (await list(cwd)).map(skill => skill.name)
-  return { provider, calls, warnings, life, dir, file, link, list, names }
+  async function afterPoll(ms: number, expected: number, reason?: string) {
+    await delay(ms)
+    assert.equal(calls.invalidations, expected, reason)
+  }
+  return { provider, calls, warnings, life, dir, file, link, list, names, afterPoll }
 }
 
 const drive = 'D:\\ProgramData\\dsh-wsl-workspace'
@@ -234,8 +238,7 @@ test('serves a completed lookup from cache until its watcher invalidates it', as
   assert.deepEqual(await f.names(), ['brainstorming'])
   assert.equal(f.calls.lists, reads)
   f.file('proj-a/.dsh/skills/late.md', md('late', 'Added after caching'))
-  await delay(60)
-  assert.equal(f.calls.invalidations, 1)
+  await f.afterPoll(60, 1)
   const after = await f.names()
   assert.ok(f.calls.lists > reads)
   assert.deepEqual(after.sort(), ['brainstorming', 'late'])
@@ -334,25 +337,20 @@ function watched(t: TestContext, options: Options = {}) {
 test('re-checks a served scan root and invalidates when a skill appears', async t => {
   const f = watched(t)
   assert.deepEqual(await f.names(), ['first'])
-  await delay(40)
-  assert.equal(f.calls.invalidations, 0)
+  await f.afterPoll(40, 0)
   f.file(folder + '/second.md', md('second', 'Added while the session runs'))
-  await delay(60)
-  assert.equal(f.calls.invalidations, 1)
+  await f.afterPoll(60, 1)
   assert.deepEqual((await f.names()).sort(), ['first', 'second'])
-  await delay(40)
-  assert.equal(f.calls.invalidations, 1)
+  await f.afterPoll(40, 1)
   f.file(folder + '/third.md', md('third', 'Third skill'))
-  await delay(60)
-  assert.equal(f.calls.invalidations, 2)
+  await f.afterPoll(60, 2)
 })
 test('stops watching when the registration is disposed', async t => {
   const f = watched(t)
   await f.list()
   f.life.abort()
   f.file(folder + '/late.md', md('late', 'Too late'))
-  await delay(50)
-  assert.equal(f.calls.invalidations, 0)
+  await f.afterPoll(50, 0)
 })
 test('does not poll a stopped distribution, and resumes when it runs again (issue #130)', async t => {
   let running = false
@@ -364,8 +362,7 @@ test('does not poll a stopped distribution, and resumes when it runs again (issu
   assert.equal(f.calls.reads, initial, 'no 9P read while stopped')
   assert.equal(f.calls.invalidations, 0)
   running = true
-  await delay(80)
-  assert.equal(f.calls.invalidations, 1, 'the first poll after it runs sees the change')
+  await f.afterPoll(80, 1, 'the first poll after it runs sees the change')
   assert.equal(f.calls.reads > initial, true)
 })
 for (const [title, discovery, expected] of [
@@ -376,8 +373,7 @@ for (const [title, discovery, expected] of [
   f.dir('')
   assert.deepEqual(await f.list(), [])
   f.file('late-project/.dsh/skills/late.md', md('late', 'A project added mid-session'))
-  await delay(60)
-  assert.equal(f.calls.invalidations, expected, `discovery every ${discovery} ms, cheap polls only check known roots`)
+  await f.afterPoll(60, expected, `discovery every ${discovery} ms, cheap polls only check known roots`)
   if (expected) assert.deepEqual(await f.names(), ['late'])
 })
 test('invalidates when an existing skill file is edited, without a directory change', async t => {
@@ -386,14 +382,11 @@ test('invalidates when an existing skill file is edited, without a directory cha
   const descriptions = async () => (await f.list()).map(s => s.description)
   write('Original description')
   assert.deepEqual(await descriptions(), ['Original description'])
-  await delay(40)
-  assert.equal(f.calls.invalidations, 0, 'an unchanged catalog stays quiet')
+  await f.afterPoll(40, 0, 'an unchanged catalog stays quiet')
   write('Edited description')
-  await delay(60)
-  assert.equal(f.calls.invalidations, 1, 'an edited skill file invalidates the catalog')
+  await f.afterPoll(60, 1, 'an edited skill file invalidates the catalog')
   assert.deepEqual(await descriptions(), ['Edited description'])
-  await delay(40)
-  assert.equal(f.calls.invalidations, 1)
+  await f.afterPoll(40, 1)
 })
 test('a slow poll never stacks up behind itself', async t => {
   const gate = Promise.withResolvers<void>()
@@ -450,30 +443,29 @@ test('skill root budget warns only past 64 roots, once per provider across repea
   await cut.list(unc(other))
   assert.equal(cut.warnings.length, 1, 'provider deduplicates deterministic budget warnings across walks')
 })
-test('directory visit budget warns at 4097 directories but not on an exact 4096-directory fit', async t => {
-  async function scan(count: number) {
-    const f = fixture(t, { warnings: true })
-    for (let i = 0; i < count; i++) f.dir('d' + i)
-    await f.list()
-    return f.warnings
+// Test both sides of the boundary on independent providers. The root
+// itself costs one visit, but never consumes a link resolution.
+async function warningsAt(t: TestContext, count: number, kind: 'directory' | 'link') {
+  const f = fixture(t, { warnings: true, fallback: kind === 'link' })
+  for (let i = 0; i < count; i++) {
+    if (kind === 'directory') f.dir('d' + i)
+    else {
+      f.dir('/srv/targets/t' + i)
+      f.link('link' + i, '/srv/targets/t' + i)
+    }
   }
-  assert.deepEqual(await scan(4095), [], '4095 children plus root exactly fit 4096 visits')
-  const cut = await scan(4097)
+  await f.list()
+  return f.warnings
+}
+test('directory visit budget warns at 4097 directories but not on an exact 4096-directory fit', async t => {
+  assert.deepEqual(await warningsAt(t, 4095, 'directory'), [], '4095 children plus root exactly fit 4096 visits')
+  const cut = await warningsAt(t, 4097, 'directory')
   assert.equal(cut.length, 1)
   assert.match(cut[0] ?? '', /4096/)
 })
 test('symlink resolution budget warns at 33 links and not at 32, and depth cap never warns', async t => {
-  async function scan(count: number) {
-    const f = fixture(t, { warnings: true, fallback: true })
-    for (let i = 0; i < count; i++) {
-      f.dir('/srv/targets/t' + i)
-      f.link('link' + i, '/srv/targets/t' + i)
-    }
-    await f.list()
-    return f.warnings
-  }
-  assert.deepEqual(await scan(32), [], '32 links fit the resolution budget exactly')
-  const cut = await scan(33)
+  assert.deepEqual(await warningsAt(t, 32, 'link'), [], '32 links fit the resolution budget exactly')
+  const cut = await warningsAt(t, 33, 'link')
   assert.equal(cut.length, 1)
   assert.match(cut[0] ?? '', /32/)
   const deep = fixture(t, { warnings: true })

@@ -2,11 +2,11 @@
 // registry in one distribution. Each command must produce evidence beyond
 // an exit code. The last four compare against a direct run on the same host.
 // This measures neither Desktop UI behaviour nor another distribution's 9P.
-import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
-import { repoRoot } from './host-closure.mjs'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { setTimeout as delay } from 'node:timers/promises'
 import { sessionPackages, toolPackages } from './profile-fixture.mjs'
-import { shellProfile, DISTRO } from './shell-profile.mjs'
+import { probeShell, DISTRO } from './shell-profile.mjs'
 
 const scenario = (shape, name, command, evidence) => ({ shape, name, command, ...evidence })
 const CENSUS = [
@@ -124,62 +124,42 @@ function judge(row, text) {
   return { ok: found && !poisoned.length, evidence }
 }
 
-const rows = []
+const runDirect = promisify(execFile)
+const thrown = error => `threw: ${String(error?.message ?? error).slice(0, 200)}`
 
-try {
+await probeShell('w51c', '.w51c-', [
+  ['shell-env', '@deepseek-ai/dsh-shell-env'],
+  ...sessionPackages, ...toolPackages,
+], async (ctx, rows) => {
   // Mount the session tool last. The host one-shot tool claims the same name.
-  const { ctx, shutdown } = await shellProfile('w51c', '.w51c-', [
-    ['shell-env', '@deepseek-ai/dsh-shell-env'],
-    ...sessionPackages, ...toolPackages,
-  ])
-  const sessionTool = await import(pathToFileURL(join(repoRoot, 'lib', 'wsl-bash-tool.js')).href)
+  const sessionTool = await import('../../lib/wsl-bash-tool.js')
   const previous = ctx.tools?.get?.('bash')
   await ctx.plugin(sessionTool.default ?? sessionTool, {
-    ...(sessionTool.PROBE_CONFIG ?? {}),
-    maxOutputBytes: 64 * 1024,
-    distro: DISTRO,
-    username: 'root',
+    ...sessionTool.PROBE_CONFIG, maxOutputBytes: 64 * 1024, distro: DISTRO, username: 'root',
   })
-  await new Promise(resolve => setTimeout(resolve, 50))
-
+  await delay(50)
   const tool = ctx.tools.get('bash')
-  if (tool == null) {
-    console.log(JSON.stringify({ verdict: 'NOT-MEASURED', reason: 'the registry offered no bash tool' }))
-    process.exit(2)
-  }
+  if (tool == null) return { reason: 'the registry offered no bash tool' }
+
   // Establish provenance independently of every command below.
+  const provenance = { shape: 'PROVENANCE — is this really WSL?', ms: 0 }
   try {
-    const probe = await tool.execute(
-      {
-        command: 'printf "UNAME=%s\nHOME_IS_ROOT=%s\n" "$(uname -s)" "$( [ -f /etc/lsb-release ] && echo yes || echo no )"; cat /proc/sys/kernel/ostype 2>/dev/null',
-        description: 'census: provenance',
-      },
-      { signal: new AbortController().signal },
-    )
+    const probe = await tool.execute({
+      command: 'printf "UNAME=%s\nHOME_IS_ROOT=%s\n" "$(uname -s)" "$( [ -f /etc/lsb-release ] && echo yes || echo no )"; cat /proc/sys/kernel/ostype 2>/dev/null',
+      description: 'census: provenance',
+    }, { signal: new AbortController().signal })
     const text = JSON.stringify(probe ?? '')
-    const inWsl = text.includes('Linux') && text.includes('HOME_IS_ROOT')
     rows.push({
-      shape: 'PROVENANCE — is this really WSL?',
-      name: 'uname / /etc/lsb-release / /proc/sys/kernel/ostype',
-      ok: inWsl,
-      ms: 0,
-      evidence: text.slice(0, 220),
+      ...provenance, name: 'uname / /etc/lsb-release / /proc/sys/kernel/ostype',
+      ok: text.includes('Linux') && text.includes('HOME_IS_ROOT'), evidence: text.slice(0, 220),
     })
   } catch (error) {
-    rows.push({
-      shape: 'PROVENANCE — is this really WSL?',
-      name: 'uname',
-      ok: false,
-      ms: 0,
-      evidence: `threw: ${String(error?.message ?? error).slice(0, 200)}`,
-    })
+    rows.push({ ...provenance, name: 'uname', ok: false, evidence: thrown(error) })
   }
 
-  const hostModule = m => m.default ?? m
   const sessionName = sessionTool.TOOL_NAME ?? 'bash'
-  const hostOneShot = hostModule(await import(
-    pathToFileURL(join(repoRoot, 'ci', 'deps', 'node_modules', '@deepseek-ai', 'dsh-tool-bash', 'lib', 'index.js')).href,
-  ))
+  const pinned = await import('../../ci/deps/node_modules/@deepseek-ai/dsh-tool-bash/lib/index.js')
+  const hostOneShot = pinned.default ?? pinned
   const isSession = sessionName === 'bash' && tool.name === sessionName && tool !== previous
   rows.push({
     shape: 'WHICH SHELL ANSWERED',
@@ -192,89 +172,63 @@ try {
       + (tool === previous ? ' (the same entry was already registered before the session plugin)' : ''),
   })
 
+  function record({ shape, name, note }, started, { ok, evidence }, label = shape) {
+    const ms = Date.now() - started
+    rows.push({ shape, name, ok, ms, evidence, note })
+    process.stdout.write(`${ok ? 'ok  ' : 'FAIL'}  ${String(ms).padStart(6)}ms  ${label}\n`)
+  }
+  function execute(command, name, signal, timeoutMs) {
+    const args = { command, description: `census: ${name}` }
+    if (timeoutMs !== undefined) args.timeoutMs = timeoutMs
+    return tool.execute(args, { signal, agent: undefined })
+  }
   for (const row of CENSUS) {
     const started = Date.now()
     const controller = new AbortController()
-    const budget = row.noAbort ? (row.timeoutMs ?? 30_000) * 4 : (row.timeoutMs ?? 30_000)
+    const budget = (row.timeoutMs ?? 30_000) * (row.noAbort ? 4 : 1)
     const timer = setTimeout(() => controller.abort(new Error('probe budget exhausted')), budget)
-    let answer
-    let failure = null
+    let answer, failure
     try {
-      answer = await tool.execute(
-        {
-          command: row.command,
-          description: `census: ${row.name}`,
-          ...(row.timeoutMs === undefined ? {} : { timeoutMs: row.timeoutMs }),
-        },
-        { signal: controller.signal, agent: undefined },
-      )
+      answer = await execute(row.command, row.name, controller.signal, row.timeoutMs)
     } catch (error) {
       failure = String(error?.message ?? error)
     } finally {
       clearTimeout(timer)
     }
-    const elapsed = Date.now() - started
-    const { ok, evidence } = judge(row, failure ?? JSON.stringify(answer ?? ''))
-    rows.push({ shape: row.shape, name: row.name, ok, ms: elapsed, evidence, note: row.note })
-    process.stdout.write(`${ok ? 'ok  ' : 'FAIL'}  ${String(elapsed).padStart(6)}ms  ${row.shape}\n`)
+    record(row, started, judge(row, failure ?? JSON.stringify(answer ?? '')))
   }
 
-  const { execFile: execFileCallback } = await import('node:child_process')
-  const { promisify } = await import('node:util')
-  const runDirect = promisify(execFileCallback)
   for (const [index, probe] of COMPLEX.entries()) {
-    const startedAt = Date.now()
-    let ok = false
-    let evidence = ''
+    const started = Date.now()
+    const row = { shape: 'a real development command, answered', name: probe.name }
+    let result
     // Both paths execute one script. A second shell around -c can expand $? early.
     const script = `/tmp/w51c-complex-${process.pid}-${index}.sh`
     try {
       const quoted = probe.command.replace(/'/g, `'\\''`)
-      const staged = await tool.execute({ command: `printf '%s\\n' '${quoted}' > ${script}`, description: `census: stage ${probe.name}` },
-        { signal: AbortSignal.timeout(30_000), agent: undefined })
+      const staged = await execute(`printf '%s\\n' '${quoted}' > ${script}`, `stage ${probe.name}`, AbortSignal.timeout(30_000))
       // A failed redirect must never let a stale root-owned script satisfy a row.
       if (staged?.exitCode !== 0) throw new Error(`staging ${script} failed with exit ${String(staged?.exitCode)}`)
-      const viaSession = await tool.execute({ command: `bash ${script}`, description: `census: ${probe.name}` },
-        { signal: AbortSignal.timeout(60_000), agent: undefined })
+      const viaSession = await execute(`bash ${script}`, probe.name, AbortSignal.timeout(60_000))
       const direct = await runDirect('wsl.exe', ['-d', DISTRO, '-u', 'root', '--', 'bash', script],
         { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 60_000 })
       // CollectedOutput is an object on newer hosts.
       const raw = viaSession?.stdout
       const answered = (typeof raw === 'string' ? raw : (raw?.text ?? '')).trim()
       const expected = String(direct.stdout ?? '').trim()
-      ok = answered === expected && Number(viaSession?.exitCode) === 0
-      evidence = ok
+      const ok = answered === expected && Number(viaSession?.exitCode) === 0
+      const evidence = ok
         ? `byte-identical to a direct run (${answered.split('\n').length} line(s), exit ${viaSession?.exitCode})`
         : `the session answered ${JSON.stringify(answered.slice(0, 140))} (exit ${viaSession?.exitCode}) where a `
           + `direct run of the same line answered ${JSON.stringify(expected.slice(0, 140))} (exit 0)`
+      result = { ok, evidence }
     } catch (error) {
-      evidence = `threw: ${String(error?.message ?? error).slice(0, 200)}`
+      result = { ok: false, evidence: thrown(error) }
     }
-    rows.push({
-      shape: 'a real development command, answered',
-      name: probe.name,
-      ok,
-      ms: Date.now() - startedAt,
-      evidence,
-    })
-    process.stdout.write(`${ok ? 'ok  ' : 'FAIL'}  ${String(Date.now() - startedAt).padStart(6)}ms  real command: ${probe.name}\n`)
+    record(row, started, result, `real command: ${probe.name}`)
   }
 
-  await (typeof shutdown === 'function' ? shutdown() : undefined)
-
-  const failed = rows.filter(row => !row.ok)
-  console.log(JSON.stringify({
-    verdict: failed.length === 0 ? 'CENSUS-CLEAN' : 'CENSUS-FOUND-GAPS',
-    distro: DISTRO,
-    passed: rows.length - failed.length,
-    total: rows.length,
-    rows,
-  }, null, 2))
-  process.exit(failed.length === 0 ? 0 : 1)
-} catch (error) {
-  console.log(JSON.stringify({
-    verdict: 'NOT-MEASURED',
-    message: String(error?.stack ?? error).slice(0, 900),
-  }))
-  process.exit(2)
-}
+  const passed = rows.filter(row => row.ok).length
+  const total = rows.length
+  return { verdict: passed === total ? 'CENSUS-CLEAN' : 'CENSUS-FOUND-GAPS', passed, total }
+})
