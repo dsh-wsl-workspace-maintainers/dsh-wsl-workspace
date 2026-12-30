@@ -1,11 +1,10 @@
 #!/usr/bin/env node
 // Proxy for a cold start using only package.json#files. --keep retains the
 // exact tree a reader would get. Evidence order follows the manifest.
-import { cpSync, mkdtempSync, rmSync, statSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { cpSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import ts from 'typescript'
-import { files, flag, json, numbered, read, root } from './gate-files.mjs'
+import { files, flag, json, numbered, read, root, temporaryDirectory } from './gate-files.mjs'
 import { inspectSource } from './source-tree.mjs'
 
 const QUESTIONS = [
@@ -107,7 +106,7 @@ function dispatch(packDir) {
   return tableOk
 }
 
-const packDir = mkdtempSync(join(tmpdir(), 'wsl-ws-pack-'))
+const { path: packDir, remove } = temporaryDirectory('wsl-ws-pack-')
 try {
   const documented = evidence(packDir)
   const matches = dispatch(packDir)
@@ -115,5 +114,5 @@ try {
   if (!documented || !matches) process.exitCode = 1
 } finally {
   if (flag('--keep')) console.log('kept: ' + packDir)
-  else rmSync(packDir, { recursive: true, force: true })
+  else remove()
 }

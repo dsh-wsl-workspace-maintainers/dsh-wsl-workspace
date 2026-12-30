@@ -2,10 +2,9 @@
 // too, but gzip/tar headers may differ without changing published content.
 // Pack the committed lib first. A prepack rebuild can hide a stale bundle.
 import { runNpm } from './run-npm.mjs'
-import { root } from './gate-files.mjs'
+import { root, temporaryDirectory } from './gate-files.mjs'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 
@@ -45,42 +44,38 @@ const modes = [
   ['release-path (prepack rebuild)', []],
   ['repeat release-path', []],
 ]
-const scratch = mkdtempSync(join(tmpdir(), 'dsh-artifact-identity-'))
-try {
-  const packs = []
-  for (const [label, args] of modes) {
-    const dir = join(scratch, label.replace(/[^a-z-]/g, '_'))
-    mkdirSync(dir)
-    const run = runNpm(['pack', '--pack-destination', dir, ...args], root)
-    const tarball = readdirSync(dir).find(name => name.endsWith('.tgz'))
-    if (!tarball || run.status !== 0) {
-      const why = tarball ? `pack failed (exit ${run.status})` : 'produced no tarball'
-      console.error(`artifact-identity: ${label} ${why} — ${run.error ?? ((run.stdout ?? '') + (run.stderr ?? ''))}`)
-      process.exitCode = 1
-      continue
-    }
-    const bytes = readFileSync(join(dir, tarball))
-    const members = tarMembers(bytes)
-    if (!members.length) {
-      console.error(`artifact-identity: ${label}: ${tarball} contained no members`)
-      process.exitCode = 1
-      continue
-    }
-    const tgz = digest(bytes), content = digest(members.join('\n'))
-    packs.push({ tgz, content })
-    console.log(`artifact-identity: ${label} -> ${tarball} tgz=${tgz.slice(0, 16)}… members=${content.slice(0, 16)}…`)
-  }
-  if (packs.length !== 3) process.exitCode = 1
-  if (new Set(packs.map(pack => pack.content)).size !== 1) {
-    console.error('artifact-identity: RED — extracted member contents differ between pack modes (committed lib is not what the release path ships)')
+using scratch = temporaryDirectory('dsh-artifact-identity-')
+const packs = []
+for (const [label, args] of modes) {
+  const dir = join(scratch.path, label.replace(/[^a-z-]/g, '_'))
+  mkdirSync(dir)
+  const run = runNpm(['pack', '--pack-destination', dir, ...args], root)
+  const tarball = readdirSync(dir).find(name => name.endsWith('.tgz'))
+  if (!tarball || run.status !== 0) {
+    const why = tarball ? `pack failed (exit ${run.status})` : 'produced no tarball'
+    console.error(`artifact-identity: ${label} ${why} — ${run.error ?? ((run.stdout ?? '') + (run.stderr ?? ''))}`)
     process.exitCode = 1
+    continue
   }
-  if (!process.exitCode) {
-    console.log(packs.every(pack => pack.tgz === packs[0].tgz)
-      ? 'artifact-identity: tarballs are byte-identical (full TESTING.md contract satisfied)'
-      : 'artifact-identity: member contents identical; tarball bytes differ (header-level drift only)')
-    console.log('artifact-identity: OK')
+  const bytes = readFileSync(join(dir, tarball))
+  const members = tarMembers(bytes)
+  if (!members.length) {
+    console.error(`artifact-identity: ${label}: ${tarball} contained no members`)
+    process.exitCode = 1
+    continue
   }
-} finally {
-  rmSync(scratch, { recursive: true, force: true })
+  const tgz = digest(bytes), content = digest(members.join('\n'))
+  packs.push({ tgz, content })
+  console.log(`artifact-identity: ${label} -> ${tarball} tgz=${tgz.slice(0, 16)}… members=${content.slice(0, 16)}…`)
+}
+if (packs.length !== 3) process.exitCode = 1
+if (new Set(packs.map(pack => pack.content)).size !== 1) {
+  console.error('artifact-identity: RED — extracted member contents differ between pack modes (committed lib is not what the release path ships)')
+  process.exitCode = 1
+}
+if (!process.exitCode) {
+  console.log(packs.every(pack => pack.tgz === packs[0].tgz)
+    ? 'artifact-identity: tarballs are byte-identical (full TESTING.md contract satisfied)'
+    : 'artifact-identity: member contents identical; tarball bytes differ (header-level drift only)')
+  console.log('artifact-identity: OK')
 }

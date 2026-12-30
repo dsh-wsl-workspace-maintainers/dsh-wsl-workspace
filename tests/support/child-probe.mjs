@@ -1,8 +1,8 @@
 // Each --import fake reads one script at startup. Use a fresh process for
 // every scenario, including native controls without an inherited script.
+import { temporaryDirectory } from '../../scripts/gate-files.mjs'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -13,8 +13,7 @@ export function isolatedProbe(entry, label, script, options = {}, timeout = 60_0
   const args = entry.endsWith('.ts') ? ['--experimental-strip-types'] : []
   delete env.DSH_FAKE_CHILD_PROCESS
   if (script) {
-    const dir = mkdtempSync(join(tmpdir(), 'dsh-' + label + '-'))
-    cleanup.defer(() => rmSync(dir, { recursive: true, force: true }))
+    const { path: dir } = cleanup.use(temporaryDirectory('dsh-' + label + '-'))
     env.DSH_FAKE_CHILD_PROCESS = join(dir, label + '.json')
     writeFileSync(env.DSH_FAKE_CHILD_PROCESS, JSON.stringify(script))
     args.push('--import', preload)

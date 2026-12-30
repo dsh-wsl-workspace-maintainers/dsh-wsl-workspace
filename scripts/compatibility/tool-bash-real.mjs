@@ -1,6 +1,7 @@
 // #51. Drive the host's own bash through the mounted executor, then repeat
 // with execute removed. A launch failure for any other reason fails the control.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { temporaryDirectory } from '../gate-files.mjs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { hostFile, repoRoot } from '../../tests/support/host-closure.mjs'
@@ -76,16 +77,12 @@ if (plane() === 'lib') {
   } else {
     const cache = join(repoRoot, 'node_modules', '.cache')
     mkdirSync(cache, { recursive: true })
-    const scratch = mkdtempSync(join(cache, 'dsh-tool-bash-real-'))
-    try {
-      const relocated = source.replace(/(\bfrom\s+['"])(\.\.?\/[^'"]+)(['"])/g,
-        (_, open, spec, close) => open + pathToFileURL(resolve(dirname(file), spec)).href + close)
-      const mutant = join(scratch, 'shell-mutant.js')
-      writeFileSync(mutant, relocated.replace(anchor, '\tasync executeRemovedByMutation(spec) {'))
-      await expectMutantFailure((await import(pathToFileURL(mutant).href)).default, 'built lib/shell.js')
-    } finally {
-      rmSync(scratch, { recursive: true, force: true })
-    }
+    using scratch = temporaryDirectory('dsh-tool-bash-real-', cache)
+    const relocated = source.replace(/(\bfrom\s+['"])(\.\.?\/[^'"]+)(['"])/g,
+      (_, open, spec, close) => open + pathToFileURL(resolve(dirname(file), spec)).href + close)
+    const mutant = join(scratch.path, 'shell-mutant.js')
+    writeFileSync(mutant, relocated.replace(anchor, '\tasync executeRemovedByMutation(spec) {'))
+    await expectMutantFailure((await import(pathToFileURL(mutant).href)).default, 'built lib/shell.js')
   }
 } else {
   // Node cannot strip types under node_modules. Shadow just the source method.

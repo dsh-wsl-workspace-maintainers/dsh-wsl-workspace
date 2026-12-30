@@ -1,5 +1,6 @@
 // Resolve from the checkout even when the driver runs from a different working directory.
-import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 export const root = resolve(import.meta.dirname, '..')
@@ -34,4 +35,12 @@ export function* numbered(lines) {
 
 export function around(lines, line, before, after, separator = ' ') {
   return lines.slice(Math.max(0, line - 1 - before), line + after).join(separator)
+}
+
+// Use a lexical scope for ordinary returns and throws. Drivers that call
+// process.exit must remove the directory before exiting or register a listener.
+export function temporaryDirectory(prefix, base = tmpdir()) {
+  const path = mkdtempSync(join(base, prefix))
+  const remove = () => rmSync(path, { recursive: true, force: true })
+  return { path, remove, [Symbol.dispose]: remove }
 }

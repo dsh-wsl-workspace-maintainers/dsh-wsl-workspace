@@ -3,10 +3,9 @@
 // relay, interpreter or PTY path requires matching M evidence or a waiver.
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { json, root } from './gate-files.mjs'
+import { json, root, temporaryDirectory } from './gate-files.mjs'
 
 const TRIGGER_PATHS = [
   'src/host/wsl-relay.ts',
@@ -36,9 +35,10 @@ function decideRange(git) {
 }
 
 function selfTest() {
-  const dir = mkdtempSync(join(tmpdir(), 'dsh-trigger-selftest-'))
-  const git = gitAt(dir)
-  try {
+  {
+    using temp = temporaryDirectory('dsh-trigger-selftest-')
+    const dir = temp.path
+    const git = gitAt(dir)
     git('init', '-q')
     git('config', 'user.email', 'selftest@example.invalid')
     git('config', 'user.name', 'selftest')
@@ -53,8 +53,6 @@ function selfTest() {
     if (decided?.previousTag !== 'v0.7.14' || !decided.changed.includes('lib/wsl-relay.js')) {
       throw new Error(`self-test failed: ${JSON.stringify(decided)}`)
     }
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
   }
   console.log('desktop-trigger: self-test passed (tag on HEAD skipped)')
 }

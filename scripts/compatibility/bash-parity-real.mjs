@@ -1,7 +1,7 @@
 // Compare real one-shot and persistent calls with docs/bash-parity.md.
 // A declared difference must still exist and an aligned row must still agree.
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { temporaryDirectory } from '../gate-files.mjs'
+import { appendFileSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parityRows } from '../../tests/support/bash-parity.ts'
@@ -110,11 +110,11 @@ function measured(probe, a, b) {
 }
 
 if (process.argv.includes('--self-test')) {
-  const dir = mkdtempSync(join(tmpdir(), 'dsh-parity-selftest-'))
   const failures = []
-  try {
+  {
+    using dir = temporaryDirectory('dsh-parity-selftest-')
     function fixture(name, text) {
-      const file = join(dir, name + '.txt')
+      const file = join(dir.path, name + '.txt')
       writeFileSync(file, text)
       return file
     }
@@ -160,8 +160,6 @@ if (process.argv.includes('--self-test')) {
     if ((await reconcileSpillReads(...pair)).converged) failures.push('equal lengths concealed different bytes')
     const failed = { signature: { kind: 'threw' } }
     if (measured(probes[0], failed, failed)) failures.push('two exceptions looked like agreement')
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
   }
   for (const failure of failures) console.error(`bash-parity-real self-test: ${failure}`)
   console.log(`bash-parity-real self-test: ${failures.length === 0 ? 'OK' : 'RED'}`)

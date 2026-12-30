@@ -3,10 +3,9 @@
 // Optional peers can also install cleanly yet leave no usable engine (#47).
 // Verify each runtime major by walking from the installed package itself.
 import { runNpm } from './run-npm.mjs'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { json, root } from './gate-files.mjs'
+import { json, root, temporaryDirectory } from './gate-files.mjs'
 
 const manifest = json('package.json')
 function fail(message) {
@@ -40,7 +39,8 @@ function checkRuntimeDependencies(scratch) {
 
 // Keep both the tarball and install under the same disposable root. Inherit
 // stdio for sandboxed npm and derive the filename independently of its output.
-const scratch = mkdtempSync(join(tmpdir(), 'dsh-verify-install-'))
+using temp = temporaryDirectory('dsh-verify-install-')
+const scratch = temp.path
 try {
   console.log(`verify-install: packing ${manifest.name}@${manifest.version} ...`)
   const pack = runNpm(['pack', '--silent', '--pack-destination', scratch], root, 'inherit')
@@ -61,7 +61,4 @@ try {
 } catch (error) {
   console.error(error.message)
   process.exitCode = 1
-} finally {
-  // process.exit() would skip cleanup when pack, install or verification fails.
-  rmSync(scratch, { recursive: true, force: true })
 }

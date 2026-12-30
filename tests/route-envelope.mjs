@@ -1,11 +1,10 @@
 // Exercise the registered handler from the committed build over loopback.
 // Only the non-local peer address is substituted. The Host header, bytes,
 // streams and responses all travel through node:http or fetch.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isolatedProbe } from './support/child-probe.mjs'
-import { json } from '../scripts/gate-files.mjs'
+import { json, temporaryDirectory } from '../scripts/gate-files.mjs'
 import { checks } from './support/checks.mjs'
 import { dialogRoute, listen } from './support/loopback.mjs'
 import { tempHome } from './support/plugin-host.mjs'
@@ -28,7 +27,7 @@ function winToMnt(path) {
   return match ? `/mnt/${match[1].toLowerCase()}/${match[2].replace(/[\\/]+/g, '/')}` : null
 }
 const { home, cleanup } = tempHome('dsh-route-envelope-home-')
-const work = mkdtempSync(join(tmpdir(), 'dsh-route-envelope-'))
+const { path: work, remove: removeWork } = temporaryDirectory('dsh-route-envelope-')
 let server
 try {
   const registrations = await dialogRoute('/dsh-wsl-workspace/api')
@@ -194,41 +193,37 @@ try {
   if (process.platform !== 'win32') {
     skip(statLabel, 'no Windows-drive stat failure is reachable through this route on posix')
   } else {
-    const loopRoot = mkdtempSync(join(tmpdir(), 'dsh-route-envelope-loop-'))
-    try {
-      const dir = join(loopRoot, 'A')
-      mkdirSync(dir)
-      symlinkSync(dir, join(dir, 'J'), 'junction')
-      const root = process.env.SystemRoot ?? 'C:\\Windows'
-      const drive = (process.env.SystemDrive ?? 'C:') + '\\'
-      const failingWinPath = [
-        join(dir, ...Array(40).fill('J')),
-        join(root, 'System32', 'config', 'SAM'), join(root, 'System32', 'config', 'SYSTEM'),
-        join(drive, 'System Volume Information'), join(drive, 'pagefile.sys'),
-      ].find(candidate => {
-        try { statSync(candidate) } catch (error) {
-          return error?.code !== undefined && !['ENOENT', 'ENOTDIR'].includes(error.code)
-        }
-        return false
-      })
-      if (failingWinPath === undefined) {
-        skip(statLabel, 'this Windows image exposed no stable non-ENOENT stat fixture')
-      } else {
-        const mnt = winToMnt(failingWinPath)
-        assert(mnt !== null, 'the Windows fixture has a /mnt spelling the route accepts (' + failingWinPath + ')')
-
-        const checkPath = path => call('check', { distro: 'Ubuntu', path })
-        const result = ({ envelope }) => JSON.stringify(envelope?.value ?? envelope?.error ?? null)
-        const failing = await checkPath(mnt)
-        assert(failing.status === 200 && isEnvelope(failing.envelope),
-          `check on the non-ENOENT path still answers an envelope (status ${failing.status})`)
-        assert(!absent(failing), `a non-ENOENT stat failure is NOT answered as {exists:false} (got ${result(failing)})`)
-        // A blanket refusal would also pass the previous check.
-        const missing = await checkPath(winToMnt(join(loopRoot, 'no-such-directory-here')))
-        assert(absent(missing), `a path that really is missing still answers {exists:false} (got ${result(missing)})`)
+    using loopRoot = temporaryDirectory('dsh-route-envelope-loop-')
+    const dir = join(loopRoot.path, 'A')
+    mkdirSync(dir)
+    symlinkSync(dir, join(dir, 'J'), 'junction')
+    const root = process.env.SystemRoot ?? 'C:\\Windows'
+    const drive = (process.env.SystemDrive ?? 'C:') + '\\'
+    const failingWinPath = [
+      join(dir, ...Array(40).fill('J')),
+      join(root, 'System32', 'config', 'SAM'), join(root, 'System32', 'config', 'SYSTEM'),
+      join(drive, 'System Volume Information'), join(drive, 'pagefile.sys'),
+    ].find(candidate => {
+      try { statSync(candidate) } catch (error) {
+        return error?.code !== undefined && !['ENOENT', 'ENOTDIR'].includes(error.code)
       }
-    } finally {
-      rmSync(loopRoot, { recursive: true, force: true })
+      return false
+    })
+    if (failingWinPath === undefined) {
+      skip(statLabel, 'this Windows image exposed no stable non-ENOENT stat fixture')
+    } else {
+      const mnt = winToMnt(failingWinPath)
+      assert(mnt !== null, 'the Windows fixture has a /mnt spelling the route accepts (' + failingWinPath + ')')
+
+      const checkPath = path => call('check', { distro: 'Ubuntu', path })
+      const result = ({ envelope }) => JSON.stringify(envelope?.value ?? envelope?.error ?? null)
+      const failing = await checkPath(mnt)
+      assert(failing.status === 200 && isEnvelope(failing.envelope),
+        `check on the non-ENOENT path still answers an envelope (status ${failing.status})`)
+      assert(!absent(failing), `a non-ENOENT stat failure is NOT answered as {exists:false} (got ${result(failing)})`)
+      // A blanket refusal would also pass the previous check.
+      const missing = await checkPath(winToMnt(join(loopRoot.path, 'no-such-directory-here')))
+      assert(absent(missing), `a path that really is missing still answers {exists:false} (got ${result(missing)})`)
     }
   }
 
@@ -413,7 +408,7 @@ try {
 } finally {
   server?.close()
   cleanup()
-  rmSync(work, { recursive: true, force: true })
+  removeWork()
 }
 finish()
 process.exit(process.exitCode)

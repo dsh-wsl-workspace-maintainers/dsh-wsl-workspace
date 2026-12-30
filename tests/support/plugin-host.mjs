@@ -1,7 +1,7 @@
 // A fresh host per boot. Only the services supplied by the test exist.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { temporaryDirectory } from '../../scripts/gate-files.mjs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -25,14 +25,14 @@ export function loadPlugin(session = sessionTier) {
 // Profile boots set DSH_HOME per arm. They only need the directory and the exit cleanup.
 export function tempHome(prefix, { activate = true } = {}) {
   const previous = process.env.DSH_HOME
-  const home = mkdtempSync(join(tmpdir(), prefix))
+  const { path: home, remove } = temporaryDirectory(prefix)
   if (activate) process.env.DSH_HOME = home
   const cleanup = () => {
     if (activate) {
       if (previous === undefined) delete process.env.DSH_HOME
       else process.env.DSH_HOME = previous
     }
-    rmSync(home, { recursive: true, force: true })
+    remove()
     process.off('exit', cleanup)
   }
   process.once('exit', cleanup)
