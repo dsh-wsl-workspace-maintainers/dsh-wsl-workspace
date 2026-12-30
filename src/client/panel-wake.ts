@@ -27,7 +27,10 @@ function wrap(api: object, key: string, intercept: (invoke: Call, args: unknown[
   const get = function (this: object) {
     const original = read.call(this)
     if (typeof original !== 'function') return original
-    const owner = Reflect.get(this, 'ctx') ?? this
+    // Cordis creates a new shadow context for every read. Its fiber stays
+    // stable for the lifetime of this caller, even across many focus events.
+    const caller = Reflect.get(this, 'ctx')
+    const owner = caller?.fiber ?? caller ?? this
     const invoke: Call = (...args) => original.apply(this, args)
     return (...args: unknown[]) => attached ? intercept(invoke, args, owner) : invoke(...args)
   }
@@ -89,7 +92,7 @@ export function panelWake(api: object, kind: 'forge' | 'workspace', options: Pan
     return invoke(...args)
   }
   // A passive window may regain focus many times. Share identical pending
-  // reads only within the same caller context, never across sessions or
+  // reads only within the same caller fiber, never across sessions or
   // independently cancellable calls. Do not cache a completed response.
   const pending = new WeakMap<object, Map<string, Promise<unknown>>>()
   const enqueue = (owner: object, invoke: Call, args: unknown[]) => {
@@ -99,6 +102,8 @@ export function panelWake(api: object, kind: 'forge' | 'workspace', options: Pan
     const previous = calls.get(key)
     if (previous) return previous
     const result = later(invoke, args).finally(() => { calls.delete(key) })
+    // An automatic revisit has no consumer for a rejection on plugin unload.
+    void result.catch(() => {})
     pending.set(owner, calls)
     calls.set(key, result)
     return result

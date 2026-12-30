@@ -151,3 +151,23 @@ test('unload or cancellation releases pending queries, leaving later providers a
   assert.ok(fixed.follow())
   assert.equal(fixed.revisit, false)
 })
+test('Cordis shadow contexts for the same fiber share passive reads only while pending', async () => {
+  const { api, events, calls, dispose } = fixture()
+  const fiber = {}
+  const shadow = () => Object.assign(Object.create(api) as typeof api, { ctx: { fiber } })
+  events.fire('focus')
+  const one = shadow().revisit('ubuntu')
+  assert.equal(one, shadow().revisit('ubuntu'))
+  const other = shadow().revisit('debian')
+  assert.notEqual(other, one)
+  events.fire('keydown')
+  assert.deepEqual(await Promise.all([one, other]), ['ubuntu', 'debian'])
+  assert.equal(calls.length, 2)
+  events.fire('focus')
+  const next = shadow().revisit('ubuntu')
+  assert.notEqual(next, one)
+  events.fire('pointerdown')
+  await next
+  assert.equal(calls.length, 3)
+  dispose()
+})
