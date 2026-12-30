@@ -16,7 +16,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { PassThrough } from 'node:stream'
-import { metadataStream, supportsObserver } from '../src/shared/wsl-observe.ts'
+import { metadataStream, observerLoader, supportsObserver } from '../src/shared/wsl-observe.ts'
 import { mkdtemp, rm, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -32,6 +32,48 @@ test('#130 only use the service ABI on verified versions', () => {
   for (const version of ['2.5.7.0', '2.9.2.0', '3.0.6.0', '3.1.0.0', '3.0.5.1', '', 'invalid']) {
     assert.equal(supportsObserver('WSL version: ' + version), false)
   }
+})
+
+test('#130 concurrent observers recover from a failed probe on a later poll without restarting', async () => {
+  let now = 0
+  let attempts = 0
+  const load = observerLoader(async () => {
+    if (++attempts === 1) {
+      now += 10_000 // the backoff must start after the timeout
+      throw new Error('version probe timed out')
+    }
+    return 'observe.exe'
+  }, () => now)
+  assert.deepEqual(await Promise.all([load(), load()]), [undefined, undefined])
+  now += 2999
+  assert.equal(await load(), undefined)
+  assert.equal(attempts, 1)
+  now++
+  assert.deepEqual(await Promise.all([load(), load()]), ['observe.exe', 'observe.exe'])
+  now += 90_000
+  assert.equal(await load(), 'observe.exe')
+  assert.equal(attempts, 2)
+})
+
+test('#130 repeated compiler failures back off, unverified service versions stay disabled', async () => {
+  let now = 0
+  let attempts = 0
+  const load = observerLoader(async () => {
+    if (++attempts <= 6) throw new Error('compiler unavailable')
+    return undefined
+  }, () => now)
+  for (const delay of [3000, 6000, 12000, 24000, 48000, 60000]) {
+    const before = attempts
+    assert.equal(await load(), undefined)
+    now += delay - 1
+    assert.equal(await load(), undefined)
+    assert.equal(attempts, before + 1)
+    now++
+  }
+  assert.equal(await load(), undefined)
+  now += 1_000_000
+  assert.equal(await load(), undefined)
+  assert.equal(attempts, 7)
 })
 
 test('#130 metadata stream handles split UTF-8, multiple requests and an interrupted final record', async () => {

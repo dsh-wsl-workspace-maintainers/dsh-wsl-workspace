@@ -29,22 +29,40 @@ export function supportsObserver(version: string): boolean {
   }
 }
 
-let ready: Promise<string> | undefined
+/** Share initialization across previews and skill scans. Only a rejected
+ * attempt can be retried. An unsupported ABI resolves to a permanent stop.
+ * A later poll drives each retry, never a timer or a guest launch. */
+export function observerLoader(build: () => Promise<string | undefined>, now = () => performance.now()) {
+  let ready: Promise<string | undefined> | undefined
+  let retryAfter = 0
+  let delay = 3000
+  return async () => {
+    if (now() < retryAfter) return undefined
+    return ready ??= build().catch(() => {
+      ready = undefined
+      retryAfter = now() + delay
+      delay = Math.min(delay * 2, 60_000)
+      return undefined
+    })
+  }
+}
+
+const loadObserver = observerLoader(prepare)
 let warned = false
 
 // Build the small, inspectable bridge once, with the Windows .NET Framework
 // compiler. No installation, elevation, shell, downloaded executable or SDK.
-async function prepare(): Promise<string> {
-  if (process.platform !== 'win32' || !process.env.SystemRoot) throw new Error('Windows required')
+async function prepare(): Promise<string | undefined> {
+  if (process.platform !== 'win32' || !process.env.SystemRoot) return undefined
   const system = process.env.SystemRoot
   const version = await execFileResult(join(system, 'System32', 'wsl.exe'), ['--version'], {
     windowsHide: true, encoding: 'buffer', timeout: 10000,
   })
-  if (!supportsObserver(decodeWslOutput(version.stdout))) throw new Error('Unverified WSL service ABI')
+  if (!supportsObserver(decodeWslOutput(version.stdout))) return undefined
   const framework = join(system, 'Microsoft.NET', 'Framework64', 'v4.0.30319')
   const base = import.meta.url.endsWith('.ts') ? '../../' : '../'
   const source = fileURLToPath(new URL(base + 'native/wsl-observe.cs', import.meta.url))
-  if (![source, tmpdir()].every(path => /^[a-zA-Z]:[\\/]/.test(path))) throw new Error('Local helper paths required')
+  if (![source, tmpdir()].every(path => /^[a-zA-Z]:[\\/]/.test(path))) return undefined
   const dir = await mkdtemp(join(tmpdir(), 'dsh-wsl-observe-'))
   const file = join(dir, 'observe.exe')
   const cleanup = () => {
@@ -125,14 +143,15 @@ export function metadataStream(child: ChildProcessWithoutNullStreams, signal: Ab
 /** Each poll owns the returned stream until the caller aborts its scope. */
 export async function openObservation(distro: string, signal: AbortSignal): Promise<Observe> {
   signal.throwIfAborted()
-  const exe = await (ready ??= prepare()).catch(() => {
+  const exe = await loadObserver()
+  signal.throwIfAborted()
+  if (!exe) {
     if (!warned) {
       warned = true
       console.warn('dsh-wsl-workspace: automatic WSL refresh unavailable. Check WSL version and .NET Framework compiler access.')
     }
     throw new Error('WSL observer unavailable')
-  })
-  signal.throwIfAborted()
+  }
   return metadataStream(spawn(exe, [distro], { windowsHide: true, stdio: 'pipe' }), signal)
 }
 
