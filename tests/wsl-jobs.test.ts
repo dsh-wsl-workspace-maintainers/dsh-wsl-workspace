@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { apply, outcomeOf, renderRead, TOOL_NAME } from '../src/host/wsl-jobs.ts'
 import { workspaceStore } from './support/workspace-store.ts'
-import { fakeContext } from './support/fake-context.ts'
+import { fakeContext, toolRegistry } from './support/fake-context.ts'
 
 const config = { timeoutMs: 15_000 }
 const exec = { agent: { id: 'session-7f2c', session: { header: { cwd: '\\\\wsl.localhost\\Ubuntu\\home\\mille\\ws' } } } }
@@ -29,13 +29,8 @@ interface Tool {
 }
 
 function registry() {
-  const registered = new Map<string, Tool>()
-  const tools = { register: (tool: Tool) => registered.set(tool.name, tool) }
-  function producer() {
-    const tool = registered.get(TOOL_NAME)
-    assert.ok(tool !== undefined, 'the producer registered its own tool')
-    return tool
-  }
+  const { registered, tools, get } = toolRegistry<Tool>()
+  const producer = () => get(TOOL_NAME, 'the producer registered its own tool')
   return { registered, tools, producer }
 }
 

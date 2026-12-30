@@ -1,6 +1,7 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
+import { pollClock } from './support/scratch.ts'
 import { WslSkillsProvider, type WslSkillCandidate, type WslSkillIo } from '../src/host/wsl-skills.ts'
 
 const home = '/home/fixture'
@@ -149,6 +150,7 @@ function scans(options: Options) {
 }
 const scan = scans({})
 const withResolver = scans({ fallback: true })
+const following = scans({ follow: true })
 
 const drive = 'D:\\ProgramData\\dsh-wsl-workspace'
 scan('returns nothing for non-WSL cwds', async ({ provider }) => {
@@ -273,17 +275,17 @@ scan('prunes unresolvable directory symlinks without failing the scan', async f 
   f.file('dangling', '').symlink = true
   assert.deepEqual(await f.names(), ['brainstorming'])
 })
-function resolvedProject(t: TestContext, fallback: boolean) {
+for (const [title, fallback] of [
+  ['publishes aliased skill files once when the substrate resolves symlinks', false],
+  ['does not call the distribution when the share resolves links itself', true],
+] as const) test(title, async t => {
   const f = fixture(t, { follow: true, fallback })
   f.file(realSkill, brainstorming)
   f.link('linked-project', 'real-project')
-  return f
-}
-test('publishes aliased skill files once when the substrate resolves symlinks', async t => {
-  assert.deepEqual(await resolvedProject(t, false).names(), ['brainstorming'])
+  assert.deepEqual(await f.names(), ['brainstorming'])
+  if (fallback) assert.equal(f.calls.resolutions, 0)
 })
-test('bounds symlink hops by the depth budget on resolving substrates', async t => {
-  const f = fixture(t, { follow: true })
+following('bounds symlink hops by the depth budget on resolving substrates', async f => {
   f.dir('p1/p2/p3/p4/p5').symlink = true
   assert.deepEqual(await f.list(), [])
 })
@@ -324,11 +326,6 @@ withResolver('stays bounded when the distribution resolves a link back to an anc
   f.file(folder + '/once.md', md('once', 'Published once despite the loop'))
   f.link('proj/loop', workspace)
   assert.deepEqual(await f.names(), ['once'])
-})
-test('does not call the distribution when the share resolves links itself', async t => {
-  const f = resolvedProject(t, true)
-  assert.deepEqual(await f.names(), ['brainstorming'])
-  assert.equal(f.calls.resolutions, 0)
 })
 withResolver('never asks the distribution for link targets when no lookup needs it', async f => {
   f.file(folder + '/plain.md', md('plain', 'No links here'))
@@ -372,14 +369,8 @@ test('does not poll a stopped distribution, and resumes when it runs again (issu
   await f.afterPoll(80, 1, 'the first poll after it runs sees the change')
   assert.equal(f.calls.reads, initial, 'live ticks also avoid the share')
 })
-async function pollTicks(t: TestContext, count: number) {
-  for (let i = 0; i < count; i++) {
-    t.mock.timers.tick(3000)
-    await new Promise<void>(done => setImmediate(done))
-  }
-}
 test('#130 a shutdown mid-walk suspends the sample and preserves the catalog for three discovery periods', async t => {
-  t.mock.timers.enable({ apis: ['setInterval', 'Date'] })
+  const tick = pollClock(t, 'setInterval', 3000)
   let running = true, suspendOnListing = false, reads = 0
   const f = fixture(t, { observe(op) {
     if (!running) throw Error('distribution stopped before the read')
@@ -388,17 +379,17 @@ test('#130 a shutdown mid-walk suspends the sample and preserves the catalog for
   } })
   f.file(folder + '/one.md', md('one', 'First'))
   assert.equal((await f.list()).length, 1)
-  await pollTicks(t, 9)
+  await tick(9)
   const before = reads
   suspendOnListing = true
-  await pollTicks(t, 1)
-  await pollTicks(t, 30)
+  await tick()
+  await tick(30)
   assert.equal(reads, before + 1, 'no descent or subsequent reads while stopped')
   assert.equal(f.calls.invalidations, 0)
   suspendOnListing = false
   running = true
   f.file(folder + '/two.md', md('two', 'Second'))
-  await pollTicks(t, 1)
+  await tick()
   assert.equal(f.calls.invalidations, 1)
   assert.equal((await f.list()).length, 2)
 })
@@ -480,7 +471,7 @@ test('skill root budget warns only past 64 roots, once per provider across repea
   assert.equal(cut.warnings.length, 1, 'provider deduplicates deterministic budget warnings across walks')
 })
 test('#130 a slow 4096-directory discovery publishes the last new root on its first walk', async t => {
-  t.mock.timers.enable({ apis: ['Date', 'setInterval'] })
+  const tick = pollClock(t, 'setInterval', 3000)
   let probes = 0
   const f = fixture(t, { observe(op) {
     if (op === 'list' && ++probes % 16 === 0) t.mock.timers.tick(300)
@@ -488,7 +479,7 @@ test('#130 a slow 4096-directory discovery publishes the last new root on its fi
   for (let i = 0; i < 4095; i++) f.dir('d' + i)
   assert.deepEqual(await f.list(), [])
   f.file('d4094/.dsh/skills/late.md', md('late', 'New at the end'))
-  await pollTicks(t, 10)
+  await tick(10)
   assert.ok(Date.now() > 60000)
   assert.equal(probes, 4097, '4096 directories and one skill listing')
   assert.equal(f.calls.invalidations, 1)

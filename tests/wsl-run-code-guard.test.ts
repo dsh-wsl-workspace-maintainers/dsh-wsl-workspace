@@ -5,20 +5,18 @@ import { denyRunCodeOn9p, isWsl9pRoot, refusalForRoot } from '../src/host/wsl-ru
 const NINE_P = '\\\\wsl.localhost\\Ubuntu\\home\\ruler\\project'
 const runCode = { name: 'run_code', arguments: { code: 'return 1;' } }
 
-// The measured failing shape: everything the guard needs is present, so it must answer with words.
+// #78 is specific to workspace-write on WSL 9P. A wider mode or an
+// ordinary SMB share still works and must remain available.
+const policy = (workspaceRoot = NINE_P) => ({ mode: 'workspace-write', workspaceRoot })
 test('the guard refuses run_code on a 9P root under workspace-write', () => {
-  const reason = denyRunCodeOn9p(runCode, { mode: 'workspace-write', workspaceRoot: NINE_P })
+  const reason = denyRunCodeOn9p(runCode, policy())
   assert.equal(typeof reason, 'string')
-  assert.match(reason ?? '', /GetNamedSecurityInfoW failed \(Win32 1\)/)
-  assert.match(reason ?? '', /read-only/)
-  assert.match(reason ?? '', /danger-full-access/)
-  assert.match(reason ?? '', /bash/)
-  assert.match(reason ?? '', /issue #78/)
+  for (const term of [/GetNamedSecurityInfoW failed \(Win32 1\)/, /read-only/, /danger-full-access/, /bash/, /issue #78/]) {
+    assert.match(reason ?? '', term)
+  }
   assert.ok((reason ?? '').includes(NINE_P), 'the sentence quotes the root it tested')
 })
 
-// Every one of these is a shape where the call does start, so refusing it would take a working
-// capability away — the failure mode this file's rule exists to avoid.
 test('it stays silent for the three settings that do run', () => {
   for (const mode of ['read-only', 'danger-full-access']) {
     assert.equal(denyRunCodeOn9p(runCode, { mode, workspaceRoot: NINE_P }), undefined, mode)
@@ -27,20 +25,19 @@ test('it stays silent for the three settings that do run', () => {
 })
 
 test('it stays silent for a root the ACL runner can read', () => {
-  assert.equal(denyRunCodeOn9p(runCode, { mode: 'workspace-write', workspaceRoot: 'C:\\Users\\ruler\\project' }), undefined)
-  // An ordinary SMB share has a security descriptor; only the WSL 9P roots lack one.
-  assert.equal(denyRunCodeOn9p(runCode, { mode: 'workspace-write', workspaceRoot: '\\\\fileserver\\share\\project' }), undefined)
-  assert.equal(denyRunCodeOn9p(runCode, { mode: 'workspace-write', workspaceRoot: '/home/ruler/project' }), undefined)
+  for (const workspaceRoot of ['C:\\Users\\ruler\\project', '\\\\fileserver\\share\\project', '/home/ruler/project']) {
+    assert.equal(denyRunCodeOn9p(runCode, policy(workspaceRoot)), undefined, workspaceRoot)
+  }
 })
 
 test('it stays silent when the user approved a wider mode for this call', () => {
-  const escalated = { ...runCode, arguments: { code: 'return 1;', sandbox_permissions: 'danger-full-access' } }
-  assert.equal(denyRunCodeOn9p(escalated, { mode: 'workspace-write', workspaceRoot: NINE_P }), undefined)
+  const escalated = { ...runCode, arguments: { ...runCode.arguments, sandbox_permissions: 'danger-full-access' } }
+  assert.equal(denyRunCodeOn9p(escalated, policy()), undefined)
 })
 
 test('it speaks only for run_code', () => {
   for (const name of ['bash', 'read', 'write', 'edit', 'grep', 'glob', 'wsl_terminal']) {
-    assert.equal(denyRunCodeOn9p({ name, arguments: {} }, { mode: 'workspace-write', workspaceRoot: NINE_P }), undefined, name)
+    assert.equal(denyRunCodeOn9p({ name, arguments: {} }, policy()), undefined, name)
   }
 })
 

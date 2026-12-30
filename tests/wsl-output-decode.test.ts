@@ -61,26 +61,21 @@ test('the PATH-name spelling gains an absolute fallback, an explicit path does n
   assert.deepEqual(wslExecutableCandidates('wsl.exe'), ['wsl.exe', 'D:\\Win\\System32\\wsl.exe'])
 })
 
-function listing(stdout: { text: string } | { utf16le: string }, expected: string[], checkWrapper = false) {
-  const match = { file: 'wsl.exe', argsContains: ['-l', '-q'] }
-  const report = discover('listing', [{ match, code: 0, stdout }])
-  if (checkWrapper) assert.equal(report.promisifyMetadata, 'undefined', 'Desktop wrapper unexpectedly has promisify metadata')
-  assert.equal(report.error, null, `listDistros failed: ${String(report.error)}`)
-  assert.deepEqual(report.distros, expected)
+// Only the caller filters docker-desktop. Blank lines go away and order survives.
+for (const [title, stdout, expected, checkWrapper] of [
+  ['listDistros() parses a UTF-16LE listing without spawning wsl.exe',
+    { utf16le: 'Ubuntu\r\ndocker-desktop\r\n\r\nUbuntu-24.04\r\n' }, ['Ubuntu', 'docker-desktop', 'Ubuntu-24.04']],
+  ['issue #35: discovery survives a host wrapper that drops util.promisify metadata', { utf16le: 'Ubuntu\r\n' }, ['Ubuntu'], true],
+  ['a UTF-8 listing decodes through the same call site', { text: 'Ubuntu-22.04\n' }, ['Ubuntu-22.04']],
+] as const) {
+  test(title, () => {
+    const match = { file: 'wsl.exe', argsContains: ['-l', '-q'] }
+    const report = discover('listing', [{ match, code: 0, stdout }])
+    if (checkWrapper) assert.equal(report.promisifyMetadata, 'undefined', 'Desktop wrapper unexpectedly has promisify metadata')
+    assert.equal(report.error, null, `listDistros failed: ${String(report.error)}`)
+    assert.deepEqual(report.distros, expected)
+  })
 }
-
-test('listDistros() parses a UTF-16LE listing without spawning wsl.exe', () => {
-  // Only the caller filters docker-desktop. Blank lines go away and order survives.
-  listing({ utf16le: 'Ubuntu\r\ndocker-desktop\r\n\r\nUbuntu-24.04\r\n' }, ['Ubuntu', 'docker-desktop', 'Ubuntu-24.04'])
-})
-
-test('issue #35: discovery survives a host wrapper that drops util.promisify metadata', () => {
-  listing({ utf16le: 'Ubuntu\r\n' }, ['Ubuntu'], true)
-})
-
-test('a UTF-8 listing decodes through the same call site', () => {
-  listing({ text: 'Ubuntu-22.04\n' }, ['Ubuntu-22.04'])
-})
 
 test('a failing wsl.exe is reported with the executables it tried, not as an empty list', () => {
   const stderr = { text: 'The Windows Subsystem for Linux has not been enabled.' }

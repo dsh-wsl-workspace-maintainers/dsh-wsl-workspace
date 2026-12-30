@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { testEnv } from './support/scratch.ts'
 import { workspaceStore } from './support/workspace-store.ts'
-import { fakeContext } from './support/fake-context.ts'
+import { fakeContext, toolRegistry } from './support/fake-context.ts'
 import { ItemRetainer } from '@deepseek-ai/dsh-output-retention'
 import {
   formatGlobOutput, formatGrepOutput, presentGlobResult, presentGrepResult, sampleAcrossTopLevel,
@@ -299,16 +299,11 @@ describe('apply', () => {
 
   // Pass undefined explicitly to test a world row with no config block.
   function registry(config: Parameters<typeof apply>[1], checkDefaults = false) {
-    const tools = new Map<string, FakeTool>()
-    const ctx = fakeContext({ tools: { register: (tool: FakeTool) => tools.set(tool.name, tool) }, spillStore: undefined })
+    const { registered, tools, get } = toolRegistry<FakeTool>()
+    const ctx = fakeContext({ tools, spillStore: undefined })
     if (checkDefaults) assert.doesNotThrow(() => apply(ctx, config))
     else apply(ctx, config)
-    function get(name: string) {
-      const tool = tools.get(name)
-      assert.ok(tool !== undefined, `${name} was not registered`)
-      return tool
-    }
-    return { get, names: [...tools.keys()] }
+    return { get, names: [...registered.keys()] }
   }
 
   it('registers exactly the grep and glob tools with WSL-honest descriptions', () => {

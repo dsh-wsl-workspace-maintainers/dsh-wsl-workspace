@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
+import { fakeContext, singleTool } from './support/fake-context.ts'
 import { apply, PROBE_CONFIG } from '../src/host/wsl-bash-tool.ts'
 
 function hostToolSource() {
@@ -59,19 +60,23 @@ function parameters(source: string) {
   return assert.fail('no host parameters block naming command and description')
 }
 
+type OutputArm = { properties: Record<string, { const?: unknown }> }
+interface BashRegistration {
+  parameters: { properties?: object }
+  output: { schema: OutputArm & { oneOf?: OutputArm[] }, render(args: unknown, value: unknown): { text: string }[] }
+  execute(args: unknown, execution: unknown): Promise<unknown>
+}
 function surface() {
-  let tool: any
-  const tools = { register(value: unknown) { tool = value } }
-  apply({ get: (name: string) => name === 'tools' ? tools : undefined, effect: () => () => {} } as never, { ...PROBE_CONFIG } as never)
+  const hooks = { effect: () => () => {} }
+  const tool = singleTool<BashRegistration>(tools => apply(fakeContext({ tools }, hooks), { ...PROBE_CONFIG }))
   assert.ok(tool !== undefined, 'our tool did not register')
   const schema = tool.output.schema
-  const foreground = (schema.oneOf ?? [schema]).find((arm: any) =>
-    Object.values(arm.properties ?? {}).some((p: any) => p?.const === 'foreground'))
+  const foreground = (schema.oneOf ?? [schema]).find(arm =>
+    Object.values(arm.properties ?? {}).some(p => p?.const === 'foreground'))
   assert.ok(foreground !== undefined, 'no foreground arm in our own output schema')
   return {
     parameters: Object.keys(tool.parameters.properties ?? tool.parameters), fields: Object.keys(foreground.properties),
-    execute: tool.execute as (args: unknown, execution: unknown) => Promise<unknown>,
-    render: tool.output.render as (args: unknown, value: unknown) => { text: string }[],
+    execute: tool.execute, render: tool.output.render,
   }
 }
 

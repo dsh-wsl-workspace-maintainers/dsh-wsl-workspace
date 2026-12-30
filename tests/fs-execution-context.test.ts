@@ -9,7 +9,7 @@ import type { ToolDispatchExecution, ToolExecutionResult } from '@deepseek-ai/ds
 import { WslFileSystem } from '../src/fs.ts'
 import { launchTargetOf } from '../src/host/wsl-subprocess.ts'
 import { observeReferenceDistro, referenceBinding, waitForReferenceBinding } from '../src/shared/reference-world.ts'
-import { scratch, testEnv } from './support/scratch.ts'
+import { pollClock, scratch, testEnv } from './support/scratch.ts'
 import { workspaceStore } from './support/workspace-store.ts'
 
 import { previewFiles } from '../src/host/wsl-preview.ts'
@@ -95,17 +95,6 @@ test('Git 2.34 listing rejects records whose path, HEAD or annotations are ambig
   assert.match((await error)[0].message, /Ambiguous legacy worktree listing/)
 })
 
-// Let asynchronous probes settle between polls, including idle periods.
-function previewClock(t: TestContext) {
-  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
-  return async (count = 1) => {
-    for (let i = 0; i < count; i++) {
-      t.mock.timers.tick(5000)
-      await setImmediate()
-    }
-  }
-}
-
 test('#130 an edited preview keeps its 5s cadence across idle thresholds', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
   let version = 1
@@ -124,7 +113,7 @@ test('#130 an edited preview keeps its 5s cadence across idle thresholds', async
 })
 
 test('#130 suspended first watch and resubscription avoid all stat calls, then refresh once', async t => {
-  const tick = previewClock(t)
+  const tick = pollClock(t, 'setTimeout', 5000)
   let running = false
   let reads = 0
   let changes = 0
@@ -181,24 +170,22 @@ async function mount(t: TestContext, config: { distro?: string, watchPollMs?: nu
   return ctx
 }
 
-// Only the session header and optional id matter to this middleware. Keep the
-// private translation seam inside the real tools/execute waterfall.
+// Keep the translation seam inside the real tools/execute waterfall.
 function translate(fs: unknown, path: string) {
-  return (fs as { translate(path: string): { input: string } }).translate(path)
+  return (fs as { translate(path: string): { input: string, cwd: string } }).translate(path)
 }
 
-function dispatch(ctx: Context, source: { header: { cwd: string } }, path: string, inputOnly = false) {
-  return ctx.waterfall('tools/execute', { agent: { session: source } } as unknown as ToolDispatchExecution, async () => {
-    const target = translate(ctx.fs, path)
-    return (inputOnly ? target.input : target) as unknown as ToolExecutionResult
-  })
+function dispatch(ctx: Context, session: { header: { cwd: string }, current?: string }, read: () => unknown) {
+  const execution = { agent: { session } } as unknown as ToolDispatchExecution
+  return ctx.waterfall('tools/execute', execution, async () => read() as ToolExecutionResult)
 }
 
 const created = (root: Context, agent: object) => root.serial('agent/created', { agent, source: 'create' } as never)
 
 test('cwd-blind file tools inherit the calling session distribution', async t => {
   const ctx = await mount(t, { distro: 'DefaultDistro' })
-  const call = (distro: string) => dispatch(ctx, { header: { cwd: sessionCwd(distro) } }, '/tmp/file', true)
+  const call = (distro: string) => dispatch(ctx, { header: { cwd: sessionCwd(distro) } },
+    () => translate(ctx.fs, '/tmp/file').input)
   assert.deepEqual(await Promise.all([call('Ubuntu'), call('Debian')]), [
     '\\\\wsl.localhost\\Ubuntu\\tmp\\file',
     '\\\\wsl.localhost\\Debian\\tmp\\file',
@@ -227,7 +214,7 @@ test('agentless file calls retain the configured distribution fallback', async t
 })
 
 test('reference binding records actual per-source filesystem selection, never another session', async t => {
-  const record = (ctx: Context, id: string) => dispatch(ctx, session(id), '/root/same.md')
+  const record = (ctx: Context, id: string) => dispatch(ctx, session(id), () => translate(ctx.fs, '/root/same.md'))
   const ubuntuWorld = await mount(t, { distro: 'Ubuntu-20.04' })
   await record(ubuntuWorld, 'ref-ubuntu')
   assert.deepEqual(referenceBinding('ref-ubuntu'), bound('Ubuntu-20.04'))
@@ -256,7 +243,7 @@ test('default-distro selection is observed at execution time, not recomputed by 
     const ctx = await mount(t)
     await created(ctx, { session: session('ref-default') })
     assert.deepEqual(referenceBinding('ref-default'), bound('DefaultAtExecution'), 'ready before the first tool call')
-    await dispatch(ctx, session('ref-default'), '/home/same.md')
+    await dispatch(ctx, session('ref-default'), () => translate(ctx.fs, '/home/same.md'))
     assert.equal(calls, 2)
     cp.execFileSync = (() => { throw new Error('a click must not reselect the default') }) as typeof cp.execFileSync
     syncBuiltinESMExports()
@@ -393,7 +380,7 @@ test('[invariant] host attachment mapping round-trips back to the same file thro
 })
 
 test('#130 Desktop previews route only UNC watches and retain native filesystem method receivers', async t => {
-  const tick = previewClock(t)
+  const tick = pollClock(t, 'setTimeout', 5000)
   const calls: string[] = []
   const native = {
     watch(target: { targetKey: string }) {
@@ -473,18 +460,16 @@ test('#130 only WSL project watchers are excluded, even for early preset lookup 
   await second.dispose()
 })
 
-test('relative files follow the selected worktree in concurrent tool dispatches', async () => {
+test('relative files follow the selected worktree in concurrent tool dispatches', async t => {
   const ctx = registry()
   const base = sessionCwd('Ubuntu')
   ctx.provide('workingDirectory', { get: (session: { current: string }) => session.current } as never)
-  await ctx.plugin(WslFileSystem, {})
-  const fs = ctx.fs as unknown as { translate(path: string): { cwd: string } }
+  await mount(t, {}, ctx)
   const roots = [base, base + '\\.agents\\worktrees\\first', base + '\\.agents\\worktrees\\second']
-  const result = await Promise.all(roots.map(current => ctx.waterfall('tools/execute',
-    { agent: { session: { current, header: { cwd: base } } } } as unknown as ToolDispatchExecution,
-    async () => {
+  const result = await Promise.all(roots.map(current =>
+    dispatch(ctx, { current, header: { cwd: base } }, async () => {
       await Promise.resolve()
-      return fs.translate('notes.txt').cwd as unknown as ToolExecutionResult
+      return translate(ctx.fs, 'notes.txt').cwd
     })))
   assert.deepEqual(result, roots)
 })

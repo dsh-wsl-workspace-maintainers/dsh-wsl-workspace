@@ -4,14 +4,10 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { workspaceStore } from './support/workspace-store.ts'
-import { apply, backendCwd, pickSession, settleNote } from '../src/host/wsl-terminal-tool.ts'
+import { fakeContext, singleTool } from './support/fake-context.ts'
+import { apply, backendCwd, pickSession, settleNote, type TerminalWaitReason } from '../src/host/wsl-terminal-tool.ts'
 
-type Snapshot = {
-  sessionId: string
-  name?: string
-  type: string
-  status: { kind: 'running' } | { kind: 'exited', exitCode: number | null, signal: string | null }
-}
+type Snapshot = Parameters<typeof pickSession>[0][number]
 type Call = { method: string, args: unknown[] }
 type Tool = {
   name: string
@@ -23,36 +19,23 @@ function running(sessionId = 'pty-1'): Snapshot {
   return { sessionId, type: 'wsl', status: { kind: 'running' } }
 }
 
-function sendResult(waitReason: 'stdin_read' | 'inferred_idle' | 'timeout' | 'session_exit' = 'stdin_read') {
-  return {
-    viewport: '',
-    waitReason,
-    sessionStatus: { kind: 'running' as const },
-    truncated: false,
-  }
+function sendResult(waitReason: TerminalWaitReason = 'stdin_read'): Parameters<typeof settleNote>[0] {
+  return { viewport: '', waitReason, sessionStatus: { kind: 'running' }, truncated: false }
 }
 
 const UNC = '\\\\wsl.localhost\\Ubuntu\\home\\ruler\\proj'
 const exec = { agent: { id: 'agent-door', session: { header: { cwd: UNC } } } }
 
-function register(registry?: unknown, directory?: () => string) {
-  let tool: Tool
-  const tools = { register(value: Tool) { tool = value } }
-  apply({
-    get(key: string) {
-      if (key === 'tools') return tools
-      if (key === 'terminals') return registry
-      if (key === 'workingDirectory' && directory) return { get: directory }
-    },
-    effect: (fn: () => unknown) => { fn(); return () => {} },
-  } as never)
-  return tool!
+function register(terminals?: unknown, directory?: () => string) {
+  const workingDirectory = directory && { get: directory }
+  const effect = (fn: () => unknown) => { fn(); return () => {} }
+  return singleTool<Tool>(tools => apply(fakeContext({ tools, terminals, workingDirectory }, { effect })))
 }
 
 function harness(options: {
   directory?: () => string
-  sessions?: Snapshot[], delta?: string, result?: ReturnType<typeof sendResult>,
-  spawnId?: string, spawnMotd?: string, spawnThrows?: string,
+  sessions?: Snapshot[], delta?: string,
+  spawnId?: string, spawnMotd?: string,
 } = {}) {
   const calls: Call[] = []
   const sessions = options.sessions ?? []
@@ -62,12 +45,11 @@ function harness(options: {
   }
   const tool = register({
     spawn: record('spawn', async () => {
-      if (options.spawnThrows !== undefined) throw new Error(options.spawnThrows)
       sessions.push(running(options.spawnId))
       return { ...running(options.spawnId), motd: options.spawnMotd ?? 'dsh> ' }
     }),
     startSend: record('startSend', () => ({
-      done: Promise.resolve(options.result ?? sendResult()),
+      done: Promise.resolve(sendResult()),
       readOutput: () => ({ delta: options.delta ?? '', truncated: false }),
       cancel: () => false,
     })),
@@ -101,10 +83,7 @@ test('a Linux cwd is translated through the session distribution, never handed t
 test('the only open session needs no name, and an ambiguous pick says which ones exist', () => {
   const one: Snapshot[] = [running()]
   assert.equal(pickSession(one, undefined)?.sessionId, 'pty-1', 'the only session needs no name')
-  const two: Snapshot[] = [
-    { ...running(), name: 'build' },
-    running('pty-2'),
-  ]
+  const two = [{ ...running(), name: 'build' }, running('pty-2')]
   assert.equal(pickSession(two, 'pty-2')?.sessionId, 'pty-2', 'by id')
   assert.equal(pickSession(two, 'build')?.sessionId, 'pty-1', 'by name')
   assert.throws(() => pickSession(two, undefined), /2 terminals are open.*pty-1, pty-2/, 'two open and none named lists them')
@@ -164,7 +143,7 @@ test('read pages the screen and says where the page sits', async () => {
 })
 
 test('an exited shell takes no more typing, but its last screen is still readable, and it can be closed', async () => {
-  const exited: Snapshot[] = [{ sessionId: 'pty-1', type: 'wsl', status: { kind: 'exited', exitCode: 130, signal: null } }]
+  const exited: Snapshot[] = [{ ...running(), status: { kind: 'exited', exitCode: 130, signal: null } }]
   const { run, calls } = harness({ sessions: exited })
   await assert.rejects(() => run({ action: 'send', text: 'ls' }), /has exited \(exited \(code 130\)\)/)
   await assert.rejects(() => run({ action: 'signal', signal: 'SIGINT' }), /has exited/)

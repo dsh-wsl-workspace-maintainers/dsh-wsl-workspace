@@ -6,7 +6,7 @@ import { test, type TestContext } from 'node:test'
 import { setImmediate, setTimeout as delay } from 'node:timers/promises'
 import { BOOTSTRAP_COMMAND as boot } from '../src/host/wsl-bash-protocol.ts'
 import { apply } from '../src/host/wsl-bash-tool.ts'
-import { fakeContext } from './support/fake-context.ts'
+import { fakeContext, singleTool } from './support/fake-context.ts'
 import { fakeHost, start, type Script } from './support/bash-session.ts'
 
 const cwd = '//wsl.localhost/Debian/repo'
@@ -16,11 +16,10 @@ const wedge = (command: string) => command === 'sleep 99' ? { silent: true } : {
 function tool(t: TestContext, script: Script) {
   const { host, shells } = fakeHost(script)
   type Execute = (args: unknown, exec: unknown) => Promise<{ stdout: { text: string } }>
-  let execute!: Execute
-  const tools = { register(tool: { execute: Execute }) { execute = tool.execute } }
   const ctx = { effect: (fn: () => () => void) => { t.after(fn()) } }
   const events = new EventEmitter()
-  apply(Object.assign(fakeContext({ ...host, tools }), { on: events.on.bind(events) }))
+  const { execute } = singleTool<{ execute: Execute }>(tools =>
+    apply(fakeContext({ ...host, tools }, { on: events.on.bind(events) })))
   function call(command: string, description: string, dir = cwd, workdir?: string, id?: string) {
     const session = { header: { cwd: dir }, ...(id ? { id } : {}) }
     return execute({ command, description, ...(workdir ? { workdir } : {}) }, { agent: { ctx, id: 'fixed', session } })

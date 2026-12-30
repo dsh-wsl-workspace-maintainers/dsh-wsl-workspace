@@ -6,7 +6,7 @@ import {
   already, boot, declarations, findRow, loadPlugin, sessionTier, tempHome, variantPath, waitFor, write,
 } from './support/plugin-host.mjs'
 import {
-  bash, compose, dataExport, dataPreset, fs, jobs, minimalPreset, persona, pwsh, search,
+  bash, compose, dataExport, dataPreset, fs, group, jobs, minimalPreset, persona, pwsh, row, search,
   skill, source, standardPersona, terminalRows, winDisabled,
 } from './support/preset-source.ts'
 
@@ -14,20 +14,12 @@ import {
 // references must survive the host dialect, even when sibling rows are replaced.
 const standardSource = compose(standardPersona, bash, pwsh + winDisabled, fs, search, jobs, skill,
   '# A kept row carrying a !!js expression: the dialect must survive the parse.\n' + dataExport + winDisabled,
-  `- id: delegation
-  name: cordis:group
-  group: true
-  config:
-    - id: tool-subagent-control
-      name: '@deepseek-ai/dsh-tool-subagent-control'
-    - id: tool-subagent-fork
-      name: '@deepseek-ai/dsh-tool-subagent'
-      config: &settings
-        provider: fork
-    - id: workflow-ptc
-      name: '@deepseek-ai/dsh-workflow-ptc'
-
-- id: keep-delegation-example
+  group('delegation', '', [
+    row('tool-subagent-control'),
+    row('tool-subagent-fork', '', 'tool-subagent') + '\n  config: &settings\n    provider: fork',
+    row('workflow-ptc'),
+  ].join('\n')),
+  `- id: keep-delegation-example
   name: '@me/dsh-data-export'
   config:
     name: '@deepseek-ai/dsh-tool-subagent'
@@ -55,7 +47,8 @@ await waitFor(() => registered.length >= Object.keys(sources).length)
 assert(registered.length === Object.keys(sources).length, 'one declaration per healthy source')
 
 const byId = new Map(registered.map(definition => [definition.id, definition]))
-assert([...byId.keys()].sort().join(',') === 'wsl-data,wsl-minimal,wsl-ptc,wsl-standard', 'variant ids derive from the source ids')
+const expectedIds = 'wsl-data,wsl-minimal,wsl-ptc,wsl-standard'
+assert([...byId.keys()].sort().join(',') === expectedIds, 'variant ids derive from the source ids')
 assert(!byId.has('wsl-already'), 'a source that is already a variant is skipped')
 assert(byId.size === registered.length, 'no source is registered twice')
 
@@ -166,7 +159,7 @@ assert(!existsSync(path('wsl-standard')), 'the retired per-variant directory is 
 assert(!existsSync(path('wsl')), 'the legacy standalone wsl directory is removed')
 assert(disposers.length >= 1, 'apply installs effect disposers')
 for (const dispose of disposers.splice(0)) dispose()
-assert(disposed.sort().join(',') === 'wsl-data,wsl-minimal,wsl-ptc,wsl-standard', 'disposing the plugin retires every declaration')
+assert(disposed.sort().join(',') === expectedIds, 'disposing the plugin retires every declaration')
 
 // An in-flight registration can finish after unload. Retire that one result, then stop:
 // no further registrations, no sweep of a later boot's files.
@@ -176,17 +169,16 @@ const retired = Promise.withResolvers()
 const calls = []
 const marker = path('wsl-newer')
 mkdirSync(marker, { recursive: true })
-const pendingRoster = {
-  ...agentPresets,
-  async register(definition) {
-    calls.push(definition.id)
-    entered.resolve()
-    await release.promise
-    return () => retired.resolve()
-  },
-}
 const pending = boot(apply, {
-  agentPresets: pendingRoster,
+  agentPresets: {
+    ...agentPresets,
+    async register(definition) {
+      calls.push(definition.id)
+      entered.resolve()
+      await release.promise
+      return () => retired.resolve()
+    },
+  },
   // The unload race does not depend on Windows service discovery.
   subprocess: { spawnTerminal() { throw new Error('terminal inspection is unsupported on platform') } },
 })

@@ -74,14 +74,15 @@ const registrations = start()
 assert(registrations.length === 1 && registrations[0].kind === 'exact' && registrations[0].path === '/wsl-workspace/api', 'route registered')
 assert(guards.length === 2, `the boot installs the run_code and worktree guards — both refusals must travel with the world the host loads, got ${guards.length}`)
 {
-  const exec = (name) => ({ name, arguments: {}, agent: { session: {} } })
-  const refusal = guards.map(guard => guard(exec('run_code'))).find(value => typeof value === 'string')
-  assert(typeof refusal === 'string' && /GetNamedSecurityInfoW/.test(refusal),
-    `the mounted guard refuses run_code on a 9P root under workspace-write, got: ${JSON.stringify(refusal)}`)
+  const refusal = name => guards.map(guard => guard({ name, arguments: {}, agent: { session: {} } }))
+    .find(value => typeof value === 'string')
+  const reason = refusal('run_code')
+  assert(typeof reason === 'string' && /GetNamedSecurityInfoW/.test(reason),
+    `the mounted guard refuses run_code on a 9P root under workspace-write, got: ${JSON.stringify(reason)}`)
   for (const name of ['create_worktree', 'enter_worktree']) {
-    const worktreeRefusal = guards.map(guard => guard(exec(name))).find(value => typeof value === 'string')
-    assert(typeof worktreeRefusal === 'string' && /not a git repository/.test(worktreeRefusal) && /git worktree add/.test(worktreeRefusal),
-      `the mounted guard refuses ${name} on a 9P root with the in-distro alternative, got: ${JSON.stringify(worktreeRefusal)}`)
+    const reason = refusal(name)
+    assert(typeof reason === 'string' && /not a git repository/.test(reason) && /git worktree add/.test(reason),
+      `the mounted guard refuses ${name} on a 9P root with the in-distro alternative, got: ${JSON.stringify(reason)}`)
   }
 }
 
@@ -111,17 +112,18 @@ assert(!/^- id: tool-pwsh$/m.test(stdYaml), 'variant drops pwsh row')
 assert(!/^- id: tool-bash$/m.test(stdYaml), 'variant drops top-level bash row')
 assert(!/^- id: tool-fs-search$/m.test(stdYaml), 'the host search-suite row is replaced by the world\'s own')
 assert(stdYaml.includes('- id: search-wsl'), 'the world mounts its in-distribution grep/glob twin')
-const searchRow = /name: '(.+wsl-search\.js)'/.exec(stdYaml)
-assert(searchRow !== null && existsSync(searchRow[1]), 'the search row points at a real lib file')
+function builtFile(text, pattern, label) {
+  const file = pattern.exec(text)?.[1]
+  assert(file !== undefined && existsSync(file), label)
+}
+builtFile(stdYaml, /name: '(.+wsl-search\.js)'/, 'the search row points at a real lib file')
 // #54: one image provider alongside tool-fs, pointing to this installation.
 assert((stdYaml.match(/- id: read-image-wsl\n/g) ?? []).length === 1, 'the world mounts exactly one image read row')
-const imageRow = /- id: read-image-wsl\n\s+name: '(.+wsl-image-tool\.js)'/.exec(stdYaml)
-assert(imageRow !== null && existsSync(imageRow[1]), 'the image read row points at a real lib file')
+builtFile(stdYaml, /- id: read-image-wsl\n\s+name: '(.+wsl-image-tool\.js)'/, 'the image read row points at a real lib file')
 assert((stdYaml.match(/name: '@deepseek-ai\/dsh-tool-fs-search'/g) ?? []).length === 0, 'no row mounts the Windows ripgrep suite')
 assert(stdYaml.includes('- id: wsl-world'), 'variant injects wsl realm')
 assert(stdYaml.includes('inside a WSL'), 'variant persona amended')
-const shellRow = /name: '(.+shell\.js)'/.exec(stdYaml)
-assert(shellRow !== null && existsSync(shellRow[1]), 'variant shell row points at a real lib file')
+builtFile(stdYaml, /name: '(.+shell\.js)'/, 'variant shell row points at a real lib file')
 
 // A failed chokidar watch on UNC withholds the entire skill catalog.
 assert(stdYaml.includes('- id: skill-filesystem'), 'variant keeps the skill-filesystem row')
@@ -141,15 +143,11 @@ assert(
 )
 assert(newYaml.indexOf('inside a WSL') < newYaml.indexOf('prefix: >-'), 'the note stays in the suffix block, not the prefix')
 
-// #87: use the real host interpolator and an empty registry. A dependency on
-// any prompt variable would fail before the first model request.
+// #87: the real host interpolator must accept the note without a variable registry.
 const hostPrompt = await import('@deepseek-ai/dsh-system-prompt')
   .catch(() => import('../ci/deps/node_modules/@deepseek-ai/dsh-system-prompt/lib/index.js'))
   .catch(() => null)
-assert(
-  hostPrompt !== null,
-  'the host prompt module resolves — run `node ci/install-pinned.mjs` first, this cell is NOT VERIFIED without it',
-)
+assert(hostPrompt !== null, 'the host prompt module resolves — run `node ci/install-pinned.mjs` first, this cell is NOT VERIFIED without it')
 const { renderPrompt } = hostPrompt
 function renderError(text) {
   try {
@@ -160,12 +158,9 @@ function renderError(text) {
 const appendedNote = /^[^\n]*inside a WSL[^\n]*/m.exec(newYaml)?.[0]?.trim() ?? ''
 assert(appendedNote.length > 0, 'the appended sentence is present in the generated variant to interpolate')
 const noteFailure = renderError(appendedNote)
-assert(
-  noteFailure === null,
-  noteFailure === null
-    ? 'the appended sentence interpolates with no variable registered at all'
-    : `the appended sentence must interpolate with nothing registered, and the host refused it: ${noteFailure.message}`,
-)
+assert(noteFailure === null, noteFailure === null
+  ? 'the appended sentence interpolates with no variable registered at all'
+  : `the appended sentence must interpolate with nothing registered, and the host refused it: ${noteFailure.message}`)
 const controlOutcome = renderError('Your working directory {{cwd}} is inside a WSL (Windows Subsystem for Linux) distribution.')?.message
 assert(
   controlOutcome === 'unknown prompt variable "{{cwd}}" in section "deployment:persona-prefix"; registered variables: (none)',
@@ -254,8 +249,7 @@ const copiedMeta = read('copied-variant', 'preset.yml')
 assert(existsSync(path('wsl-copied-variant')), 'copied-variant WSL variant generated')
 assert((copiedYaml.match(/^- id: wsl-world$/gm) ?? []).length === 1, 'a copied variant carries exactly one world group')
 assert(!copiedYaml.includes('C:/stale-install'), 'the copied world group is replaced, not duplicated')
-const copiedShellRow = /name: '(.+shell\.js)'/.exec(copiedYaml)
-assert(copiedShellRow !== null && existsSync(copiedShellRow[1]), "the copied variant mounts this install's shell provider")
+builtFile(copiedYaml, /name: '(.+shell\.js)'/, "the copied variant mounts this install's shell provider")
 const copiedIds = [...copiedYaml.matchAll(/^- id: ([A-Za-z0-9_.-]+)$/gm)].map(match => match[1])
 assert(copiedIds.length === new Set(copiedIds).size, 'no duplicate top-level row id survives the transform')
 assert((copiedYaml.match(/name: '@deepseek-ai\/dsh-tool-str-replace-editor'/g) ?? []).length === 1, 'the copied variant mounts the editor once')
