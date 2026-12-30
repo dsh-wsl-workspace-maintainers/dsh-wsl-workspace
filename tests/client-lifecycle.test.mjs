@@ -6,10 +6,9 @@ import vm from 'node:vm'
 import fs from 'node:fs'
 import { workspaceStore } from './support/workspace-store.ts'
 import { getWindowsWorkspace, listWorkspaceRecords } from '../src/shared/wsl-credentials.ts'
+import { deferred, healthy, observable, ok, partial, presets, source, standard } from './support/client-host.mjs'
 
-const source = fs.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
 const flush = () => new Promise(resolve => setImmediate(resolve))
-const standard = { id: 'standard', isDefault: true }
 const fullRoster = () => ['standard', 'code', 'ptc', 'minimal', 'cordis', 'custom']
   .flatMap(id => [{ id, isDefault: id === 'standard' }, { id: `wsl-${id}` }])
 const project = 'D:/projects/demo'
@@ -39,7 +38,6 @@ function fixture(t, {
   records = [], roster = fullRoster(), variantStatus = 'absent', referenceBindings, apiHttpStatus, apiHangs,
 } = {}) {
   let plugin, dialog, tick
-  const subscribers = new Set()
   const effects = [], calls = [], opened = [], pending = [], diagnostics = []
   const summary = { blank: true, cwd: '\\\\wsl.localhost\\Ubuntu\\tmp\\fixture', retainedBy: { mainView: 0 } }
   const state = { ids: ['s1'], byId: { s1: summary } }
@@ -50,10 +48,7 @@ function fixture(t, {
   setPreset('standard')
   const startSession = id => { calls.push(['start', id]) }
   const log = name => calls.filter(([op]) => op === name).map(([, value]) => value)
-  const list = { getSnapshot: () => state, subscribe(fn) {
-    subscribers.add(fn)
-    return () => subscribers.delete(fn)
-  } }
+  const { list, notify } = observable(() => state)
   const services = {
     sessions: { list, ...(sessionCreate && { create: sessionCreate }) },
     workspaces: { list: workspaceList, async create() {
@@ -65,10 +60,11 @@ function fixture(t, {
     openResource: (address, opts) => { opened.push(['openResource', address, opts]) },
     openResourceIn: (id, address, opts) => { opened.push(['openResourceIn', id, address, opts]) },
   }
-  if (legacy) services.sessions.noteAgentPreset = (_id, id) => {
-    calls.push(['note', id])
+  function record(op, id) {
+    calls.push([op, id])
     setPreset(id)
   }
+  if (legacy) services.sessions.noteAgentPreset = (_id, id) => record('note', id)
   if (startService === 'legacy') services.workspaces.startSession = startSession
   const get = key => services[key]
   const effect = fn => effects.push(fn())
@@ -80,12 +76,11 @@ function fixture(t, {
     }
   }
   function select(id) {
-    calls.push(['select', id])
-    setPreset(id)
+    record('select', id)
     return { ok: true }
   }
   function mount() {
-    const list = () => ({ ok: true, value: { presets: roster } })
+    const list = () => presets(roster)
     if (legacy) {
       services.connection = { api: { agentPresets: {
         list: async () => ({ result: list() }),
@@ -115,12 +110,12 @@ function fixture(t, {
       calls.push([method, params.sessionId])
       return referenceBindings === undefined
         ? { ok: false, error: 'unknown method referenceSession' }
-        : { ok: true, value: await (referenceBindings[params.sessionId] ?? { status: 'unknown' }) }
+        : ok(await (referenceBindings[params.sessionId] ?? { status: 'unknown' }))
     }
     if (method === 'variantStatus') return variantStatus === 'absent'
-      ? { ok: false, error: 'unknown method "variantStatus"' } : { ok: true, value: variantStatus }
-    if (method === 'listWorkspaceRecords') return { ok: true, value: typeof records === 'function' ? await records() : records }
-    return { ok: true, value: [] }
+      ? { ok: false, error: 'unknown method "variantStatus"' } : ok(variantStatus)
+    if (method === 'listWorkspaceRecords') return ok(typeof records === 'function' ? await records() : records)
+    return ok([])
   }
   vm.runInNewContext(source, {
     window: {
@@ -154,7 +149,7 @@ function fixture(t, {
     calls, services, dialog, mount, summary, setPreset, opened, pending, state, diagnostics, dispose, log,
     reapply: () => plugin.apply(ctx), tick: () => tick?.(), setVariantStatus: value => { variantStatus = value },
     emit() {
-      for (const fn of [...subscribers]) fn()
+      notify()
       return flush()
     },
     open: (...args) => services.sidebarRight.openResource(...args),
@@ -201,19 +196,18 @@ for (const legacy of [true, false]) {
     const registered = [{ path: 'r:\\sample\\workspace', distro: 'Debian' }]
     for (const adding of [false, true]) {
       const reads = []
-      let changed
-      const workspaceList = { ...listOf(cwd), subscribe(notify) {
-        changed = notify
-        return () => { changed = undefined }
-      } }
-      const f = await start(t, { legacy, cwd, blank: false, workspaceList, records: () => new Promise(r => reads.push(r)) })
-      changed()
+      const { list: workspaceList, notify } = observable(listOf(cwd).getSnapshot)
+      function records() {
+        const read = deferred(flush)
+        reads.push(read)
+        return read.promise
+      }
+      const f = await start(t, { legacy, cwd, blank: false, workspaceList, records })
+      notify()
       await flush()
       assert.equal(reads.length, 2)
-      reads[1](adding ? registered : [])
-      await flush()
-      reads[0]([...(adding ? [] : registered), { path: 'R:\\Stale' }])
-      await flush()
+      await reads[1].release(adding ? registered : [])
+      await reads[0].release([...(adding ? [] : registered), { path: 'R:\\Stale' }])
       f.summary.blank = true
       await f.emit()
       f.dispose()
@@ -222,22 +216,20 @@ for (const legacy of [true, false]) {
     }
   })
   test(line + ': a successful drive registration wins over a read already in flight', async t => {
-    const old = Promise.withResolvers()
+    const old = deferred(flush)
     const f = await start(t, { legacy, blank: false, cwd: 'R:/Sample', records: () => old.promise })
     assert.equal(await f.dialog.createWorkspace('/mnt/r/Sample', undefined, 'Debian'), undefined)
-    old.resolve([])
-    await flush()
+    await old.release([])
     f.summary.blank = true
     await f.emit()
     f.dispose()
     assert.deepEqual(selected(f), ['wsl-standard'])
   })
   test(line + ': a disposed client never binds or prunes on a late reply', async t => {
-    const read = Promise.withResolvers()
+    const read = deferred(flush)
     const f = await start(t, { legacy, cwd: 'R:\\Late', records: () => read.promise, workspaceList: listOf('R:\\Elsewhere') })
     f.dispose()
-    read.resolve([{ path: 'R:\\Late', distro: 'Debian' }])
-    await flush()
+    await read.release([{ path: 'R:\\Late', distro: 'Debian' }])
     assert.deepEqual(f.calls, [])
   })
   client(`${line}: apply() survives a runtime that exposes no version-specific service`,
@@ -306,13 +298,16 @@ function addressFor(id, cwd, path) {
 const local = (f, path) => addressFor('s1', f.summary.cwd, path)
 const opened = (f, address, options, reason) => assert.deepEqual(f.opened, [['openResource', address, options]], reason)
 client('current: a WSL reference is translated to the file the model named', sidebar, async f => {
-  f.open(local(f, '/mnt/d/AORUS/Documents/pkg/package.json'))
-  opened(f, url('s1', 'D:/AORUS/Documents/pkg/package.json'))
-  f.opened.length = 0
-  f.open(local(f, '/tmp/fixture/VERSION'))
-  await flush()
-  opened(f, url('s1', '//wsl.localhost/Ubuntu/tmp/fixture/VERSION'))
+  await checkReferences(f, '/mnt/d/AORUS/Documents/pkg/package.json', 'D:/AORUS/Documents/pkg/package.json', '/tmp/fixture/VERSION')
 })
+async function checkReferences(f, path, native, internal) {
+  f.open(local(f, path))
+  opened(f, url('s1', native))
+  f.opened.length = 0
+  f.open(local(f, internal))
+  await flush()
+  opened(f, url('s1', '//wsl.localhost/Ubuntu' + internal))
+}
 client('current: a session the user took out of the WSL world keeps its Windows addresses', sidebar, f => {
   assert.equal(f.summary.projectionValues.agentPreset, 'wsl-standard', 'the blank WSL session was composed onto its variant')
   f.setPreset('standard')
@@ -335,12 +330,8 @@ client('current: a drive workspace is translated from the registered distributio
   ...sidebar, cwd: 'D:\\AORUS\\Documents\\deepseek-harness\\default-workspace',
   records: [{ path: 'd:\\aorus\\documents\\deepseek-harness\\default-workspace', distro: 'Ubuntu', username: 'mille' }],
 }, async f => {
-  f.open(local(f, '/mnt/d/AORUS/Documents/deepseek-harness/default-workspace/pkg/a.json'))
-  opened(f, url('s1', 'D:/AORUS/Documents/deepseek-harness/default-workspace/pkg/a.json'))
-  f.opened.length = 0
-  f.open(local(f, '/etc/hosts'))
-  await flush()
-  opened(f, url('s1', '//wsl.localhost/Ubuntu/etc/hosts'))
+  await checkReferences(f, '/mnt/d/AORUS/Documents/deepseek-harness/default-workspace/pkg/a.json',
+    'D:/AORUS/Documents/deepseek-harness/default-workspace/pkg/a.json', '/etc/hosts')
 })
 test('drive references agree with the host across legacy store spellings and session bindings', async t => {
   const file = workspaceStore(t)
@@ -388,11 +379,8 @@ client('a release without a right Sidebar loads, and the hook simply does not in
 })
 
 const broken = { id: 'wsl-code', broken: 'preset file is not readable' }
-const healthy = { state: 'ok', produced: 6, sources: 6, failed: [], truncated: 0, generation: 4, at: 1767225600000 }
-const partialOutcome = (generation = 3) => ({
-  ...healthy, state: 'partial', produced: 5, generation,
-  failed: [{ id: 'wsl-code', source: 'modes/code/agent-preset.yaml', reason: "Cannot find module 'js-yaml'" }],
-})
+const bootTime = 1767225600000
+const partialOutcome = (generation = 3) => partial(generation, "Cannot find module 'js-yaml'", bootTime)
 async function presetError(f, ...details) {
   const message = await f.dialog.checkPreset()
   assert.equal(typeof message, 'string')
@@ -401,21 +389,21 @@ async function presetError(f, ...details) {
   assert.notEqual(message, 'error.presetBroken')
 }
 client('the dialog names the failed variant and the host\'s own reason',
-  { roster: [standard], variantStatus: partialOutcome() }, f => presetError(f, "Cannot find module 'js-yaml'", '5/6'))
+  { roster: [standard()], variantStatus: partialOutcome() }, f => presetError(f, "Cannot find module 'js-yaml'", '5/6'))
 client('a healthy boot shows no preset error at all',
-  { variantStatus: healthy }, async f => assert.equal(await f.dialog.checkPreset(), undefined))
+  { variantStatus: healthy(4, bootTime) }, async f => assert.equal(await f.dialog.checkPreset(), undefined))
 client('an empty roster is a generation still running, not a missing plugin',
   { roster: [] }, async f => assert.equal(await f.dialog.checkPreset(), 'error.presetPending'))
 test('a host without the outcome still answers from the roster, as before', async t => {
-  for (const roster of [undefined, [standard, { id: 'wsl-standard' }, broken]]) {
+  for (const roster of [undefined, [standard(), { id: 'wsl-standard' }, broken]]) {
     const f = await start(t, { roster })
     assert.equal(await f.dialog.checkPreset(), undefined)
     f.dispose()
   }
 })
 client('a host-marked-broken variant reports its own reason when nothing healthy is left',
-  { roster: [standard, broken] }, f => presetError(f, 'preset file is not readable'))
-client('an outcome older than one already read is not shown', { roster: [standard], variantStatus: partialOutcome(9) }, async f => {
+  { roster: [standard(), broken] }, f => presetError(f, 'preset file is not readable'))
+client('an outcome older than one already read is not shown', { roster: [standard()], variantStatus: partialOutcome(9) }, async f => {
   const first = await f.dialog.checkPreset()
   assert.ok(first.includes('wsl-code'), `the fresh outcome is reported, got: ${first}`)
   f.setVariantStatus(partialOutcome(8))
@@ -583,21 +571,19 @@ test('new Host bindings: unknown uses the workspace distro; ambiguous and an inv
     assert.ok(f.diagnostics.some(([, row]) => row.stage === stage), `${JSON.stringify(binding)} traces ${stage}`)
     f.dispose()
   }
-  const { promise, resolve } = Promise.withResolvers()
-  const f = await start(t, bindings({ s1: promise }))
+  const reply = deferred(flush)
+  const f = await start(t, bindings({ s1: reply.promise }))
   f.open(local(f, '/root/same.md'))
   f.dispose()
-  resolve(ubuntu)
-  await flush()
+  await reply.release(ubuntu)
   assert.equal(f.opened.length, 0, 'an unmounted hook must not open after the Host replies')
 })
 test('a changed source session while binding is loading does not use stale coordinates', async t => {
-  const { promise, resolve } = Promise.withResolvers()
-  const f = await start(t, bindings({ s1: promise }))
+  const reply = deferred(flush)
+  const f = await start(t, bindings({ s1: reply.promise }))
   f.tab('target', local(f, '/root/same.md'), { params: { line: 2 } })
   f.setPreset('standard')
-  resolve(ubuntu)
-  await flush()
+  await reply.release(ubuntu)
   assert.equal(f.opened.length, 0, 'a stale source does not dispatch an unresolved path')
 })
 client('fresh Windows WSL session: first internal link waits for its source summary, then opens once', bindings({ fresh: ubuntu }), async f => {
@@ -620,14 +606,13 @@ client('fresh Windows WSL session: first internal link waits for its source summ
   }
 })
 test('first click waits for world readiness without an extra click or tool call', async t => {
-  const { promise, resolve } = Promise.withResolvers()
-  const f = await start(t, bindings({ cold: promise }))
+  const reply = deferred(flush)
+  const f = await start(t, bindings({ cold: reply.promise }))
   f.state.byId.cold = session()
   f.open(addressFor('cold', project, linuxLink), { params: { line: 1 }, diagnosticSentinel: 'do-not-log-options' })
   await flush()
   assert.equal(f.opened.length, 0)
-  resolve(ubuntu)
-  await flush()
+  await reply.release(ubuntu)
   assert.equal(f.opened.length, 1)
   assert.equal(f.opened[0][1], url('cold', `//wsl.localhost/Ubuntu-20.04${linuxLink}`))
   assert.ok(!JSON.stringify(f.diagnostics).includes('do-not-log-options'))
@@ -645,9 +630,6 @@ client('same-instance comparison: recorded preset, not session age, controls Lin
   bindings({ 'historical-wsl': ubuntu, 'fresh-wsl': ubuntu }), async f => {
     const { fileAddressFor, parseSessionFileAddress } = await import('../src/client/references.ts')
     const { win32 } = await import('node:path')
-    const cwd = project
-    const internal = linuxLink
-    const drive = driveLink
     const snapshots = [
       ['historical-wsl', ['wsl-standard'], true],
       ['fresh-standard', [], false],
@@ -657,29 +639,29 @@ client('same-instance comparison: recorded preset, not session age, controls Lin
     for (const [id, selections, wsl] of snapshots) {
       const header = { agentPreset: 'standard' }
       const preset = selections.reduce((_state, selected) => selected, header.agentPreset)
-      f.state.byId[id] = { blank: false, cwd, projectionValues: { agentPreset: preset } }
-      for (const path of [internal, drive]) {
+      f.state.byId[id] = session(preset)
+      for (const [path, expectedPath] of [
+        [linuxLink, `//wsl.localhost/Ubuntu-20.04${linuxLink}`],
+        [driveLink, 'D:/projects/demo/report.md'],
+      ]) {
         f.opened.length = 0
-        const original = fileAddressFor(id, cwd, path)
+        const original = fileAddressFor(id, project, path)
         f.tab('s1', original, { params: { line: 1 } })
         await flush()
         const finalAddress = f.opened[0][2]
-        const expectedPath = path === internal
-          ? `//wsl.localhost/Ubuntu-20.04${internal}`
-          : 'D:/projects/demo/report.md'
-        assert.equal(finalAddress, wsl ? fileAddressFor(id, cwd, expectedPath) : original)
+        assert.equal(finalAddress, wsl ? fileAddressFor(id, project, expectedPath) : original)
         const final = parseSessionFileAddress(finalAddress)
         assert.equal(final.sessionId, id, 'visible/target session must never become source')
-        assert.equal(win32.resolve(cwd, final.path), win32.resolve(cwd, wsl ? expectedPath : path))
+        assert.equal(win32.resolve(project, final.path), win32.resolve(project, wsl ? expectedPath : path))
       }
       for (const path of [
-        `//wsl.localhost/Ubuntu-20.04${internal}`,
+        `//wsl.localhost/Ubuntu-20.04${linuxLink}`,
         `\\\\wsl.localhost\\Ubuntu-20.04\\root\\workspace\\dsh-superagent-prototype\\tsdown.config.ts`,
-        `${cwd}/report.md`,
+        `${project}/report.md`,
         './report.md',
       ]) {
         f.opened.length = 0
-        const original = fileAddressFor(id, cwd, path)
+        const original = fileAddressFor(id, project, path)
         f.open(original)
         assert.equal(f.opened[0][1], original, 'native, UNC and relative addresses do not change')
       }
@@ -727,8 +709,7 @@ test('reopening a WSL blank for review preserves its mode before it is retained'
 })
 
 test('an explicit plain choice inside review chat is respected', async t => {
-  const f = fixture(t)
-  await flush()
+  const f = await start(t)
   f.summary.retainedBy = { forgeReview: 1 }
   void f.emit()
   f.setPreset('standard')

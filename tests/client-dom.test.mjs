@@ -3,7 +3,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { readFileSync } from 'node:fs'
+import { deferred, healthy, observable, ok, partial, presets, source, standard } from './support/client-host.mjs'
 
 // CommonJS resolution also supports the maintainer checkout via NODE_PATH.
 const require = createRequire(import.meta.url)
@@ -32,7 +32,6 @@ const primitives = {
     className: 'host-toast', 'data-tone': tone, onClick: () => onDone(),
   }, String(text)),
 }
-const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
 
 const { act, createElement } = React
 const pause = ms => act(() => new Promise(resolve => setTimeout(resolve, ms)))
@@ -51,8 +50,8 @@ function hostRequire(name) {
   return modules.get(name)
 }
 
-function view(parent = document.body) {
-  const container = parent.appendChild(document.createElement('div'))
+function view() {
+  const container = document.body.appendChild(document.createElement('div'))
   const root = createRoot(container)
   const find = selector => container.querySelector(selector)
   async function interact(selector, event, value) {
@@ -83,19 +82,8 @@ function view(parent = document.body) {
 const distro = 'Ubuntu-24.04'
 const connected = { status: 'connected', distro }
 const directory = path => ({ path, parent: null, entries: [{ name: 'home', kind: 'directory' }] })
-const healthy = () => ({ state: 'ok', produced: 6, sources: 6, failed: [], truncated: 0, generation: 1, at: 1 })
-const partial = (generation, reason) => ({
-  ...healthy(), state: 'partial', produced: 5, generation,
-  failed: [{ id: 'wsl-code', source: 'modes/code/agent-preset.yaml', reason }],
-})
 const response = body => ({ ok: true, status: 200, json: async () => body })
-function deferredReply() {
-  const { promise, resolve } = Promise.withResolvers()
-  return { promise, async release(value) {
-    resolve(response({ ok: true, value }))
-    await flush()
-  } }
-}
+const deferredReply = () => deferred(flush, value => response(ok(value)))
 
 function mount(options, wide) {
   const scenario = {
@@ -113,24 +101,18 @@ function mount(options, wide) {
     const raw = scenario[method]
     const answer = typeof raw === 'function' ? raw(params) : raw
     if (answer === 'refuse') return response({ ok: false, error: `${method} refused by the host` })
-    return answer?.then !== undefined ? answer : response({ ok: true, value: answer ?? [] })
+    return answer?.then !== undefined ? answer : response(ok(answer ?? []))
   }
-  let plugin, dictionaries = {}, listener
+  let plugin, dictionaries = {}
   const seats = new Map()
   const listState = scenario.listState ?? { ids: [], byId: {} }
+  const { list, notify: notifyList } = observable(() => listState)
   const services = {
-    sessions: { list: {
-      getSnapshot: () => listState,
-      subscribe(fn) {
-        listener = fn
-        return () => { listener = null }
-      },
-    } },
+    sessions: { list },
     workspaces: { create: async () => ({ workspaceId: 'w1' }), startSession() {}, list: scenario.workspaceList },
     'remote.agentPresets': {
-      list: async () => ({ ok: true, value: { presets: [
-        { id: 'standard', isDefault: true }, ...(scenario.presets === 'none' ? [] : [{ id: 'wsl-standard' }, { id: 'wsl-code' }]),
-      ] } }),
+      list: async () => presets(scenario.presets === 'none'
+        ? [standard()] : [standard(), { id: 'wsl-standard' }, { id: 'wsl-code' }]),
       async select(sessionId, agentPreset) {
         selectCalls.push({ sessionId, agentPreset })
         return scenario.selectRefuses ? { ok: false, error: { message: 'agent-preset-locked' } } : { ok: true }
@@ -178,7 +160,7 @@ function mount(options, wide) {
   const { Component, props: face } = seats.get('sidebar.footer.action')
   const extras = []
   return {
-    ...main, face, seats, calls, checks, scenario, selectCalls, listState, notifyList: () => listener?.(),
+    ...main, face, seats, calls, checks, scenario, selectCalls, listState, notifyList,
     zh: key => dictionaries.zh[key],
     state: () => main.find('.dww-connection-chip')?.getAttribute('data-state'),
     status: () => main.find('.dww-connection-status').textContent,
@@ -425,8 +407,12 @@ function element(html, role) {
   return el
 }
 const menuOf = html => element(html, 'menu')
-async function withMenu(menu, check, wait = 0) {
+async function withMenu(menu, check, { wait = 0, client } = {}) {
   try {
+    if (client) {
+      document.body.appendChild(menu)
+      await client.render()
+    }
     await act(async () => { document.body.appendChild(menu) })
     await pause(wait)
     await check(menu)
@@ -457,8 +443,6 @@ beforeRender('the entry joins the section header beside the shipped add control'
 beforeRender('the workspace picker menu carries the WSL row under the shipped one', async c => {
   const menu = menuOf('<div class="host_itemWrap"><button type="button" role="menuitem" class="host_item" aria-keyshortcuts="Alt+N">'
     + '<span class="host_itemLabel">添加工作区…</span><span class="host_itemHint">Ctrl+N</span></button></div>')
-  document.body.appendChild(menu)
-  await c.render()
   await withMenu(menu, async () => {
     const entry = menu.querySelector('[data-dww-menu-entry]')
     assert.ok(entry !== null, `the menu carries no entry: ${menu.innerHTML.slice(0, 300)}`)
@@ -467,7 +451,7 @@ beforeRender('the workspace picker menu carries the WSL row under the shipped on
     assert.equal(entry.querySelector('svg, .host_item') !== null, true, 'preserve shipped icon and classes')
     await click(entry.querySelector('button'))
     assert.ok(c.find('.dww-card') !== null, 'the menu row opens the same dialog')
-  })
+  }, { client: c })
 })
 const item = (name, icon = '', style = '') => '<div class="host_itemWrap">'
   + `<button type="button" role="menuitem" class="host_item${style}">${icon}<span class="host_itemName">${name}</span></button></div>`
@@ -507,12 +491,10 @@ picker('a healthy WSL roster still trims the menu to its own family', {}, modes,
 })
 beforeRender('a menu that only resembles the preset picker is not left hidden', async c => {
   const menu = menuOf('<button type="button" role="menuitem"><span class="host_itemName"></span></button>')
-  document.body.appendChild(menu)
-  await c.render()
   await withMenu(menu, () => {
     ready(menu)
     assert.equal(menu.querySelector('button')?.parentElement, menu, 'do not move or filter an unrecognized menu')
-  }, 100)
+  }, { wait: 100, client: c })
 })
 
 function blankSession() {
@@ -593,20 +575,14 @@ test('a registration the host no longer has a workspace for is cleared once the 
     ['loading', [], [], false], ['last removed', present, [], true],
   ]) {
     let items = initial
-    const listeners = new Set()
-    const options = registration({ path: 'd:\\temp\\gone-ws', distro: 'Ubuntu' }, {
-      getSnapshot: () => ({ items }),
-      subscribe(fn) {
-        listeners.add(fn)
-        return () => listeners.delete(fn)
-      },
-    })
+    const { list, notify } = observable(() => ({ items }))
+    const options = registration({ path: 'd:\\temp\\gone-ws', distro: 'Ubuntu' }, list)
     await usingClient(options, async c => {
       await flush()
       if (next !== null) {
         assert.ok(!c.calls.includes('removeWorkspace'), scenario + ': premature removal')
         items = next
-        for (const notify of listeners) notify()
+        notify()
         await flush()
       }
       assert.equal(c.calls.includes('removeWorkspace'), expected, scenario)

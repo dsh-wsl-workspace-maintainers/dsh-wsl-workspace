@@ -3,14 +3,13 @@
 // streams and responses all travel through node:http or fetch.
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { childProbe } from './support/child-probe.mjs'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { json } from '../scripts/gate-files.mjs'
 import { checks } from './support/checks.mjs'
 import { dialogRoute, listen } from './support/loopback.mjs'
 import { tempHome } from './support/plugin-host.mjs'
 
-const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const MAX_BODY_BYTES = 1048576
 /** TEST-NET-3 documentation prefix: definitively not a loopback address. */
 const NON_LOOPBACK_PEER = '203.0.113.9'
@@ -20,7 +19,14 @@ const isEnvelope = value =>
 const success = ({ status, envelope }) => status === 200 && envelope?.ok === true
 const refused = (answer, status, reason) =>
   answer.status === status && answer.envelope?.ok === false && answer.envelope.error === reason
+const dispatchError = ({ status, envelope }, pattern) =>
+  status === 200 && isEnvelope(envelope) && envelope.ok === false && pattern.test(String(envelope.error))
 const absent = answer => answer.envelope?.ok === true && answer.envelope?.value?.exists === false
+const storedKey = path => path.replace(/[\\/]+/g, '\\').toLowerCase().replace(/\\$/, '')
+function winToMnt(path) {
+  const match = /^([a-z]):[\\/](.*)$/i.exec(path)
+  return match ? `/mnt/${match[1].toLowerCase()}/${match[2].replace(/[\\/]+/g, '/')}` : null
+}
 const { home, cleanup } = tempHome('dsh-route-envelope-home-')
 const work = mkdtempSync(join(tmpdir(), 'dsh-route-envelope-'))
 let server
@@ -53,7 +59,7 @@ try {
   // A separate built provider entry must publish to the same store as the
   // built HTTP entry. This catches accidentally duplicated code-split state.
   const { Context } = await import('@deepseek-ai/cordis')
-  const { WslFileSystem } = await import(pathToFileURL(join(repo, 'lib', 'fs.js')).href)
+  const { WslFileSystem } = await import('../lib/fs.js')
   for (const [id, distro] of [['route-ubuntu', 'Ubuntu-20.04'], ['route-debian', 'Debian']]) {
     const context = new Context()
     context.provide('agentPresets', { serviceFor: (_agent, name) => context.get(name) })
@@ -89,24 +95,19 @@ try {
   }
 
   // The two requests differ by a single byte of inert padding.
-  const padded = (extra) => {
-    const overhead = Buffer.byteLength(JSON.stringify({ method: 'describe', params: { pad: '' } }))
-    return JSON.stringify({ method: 'describe', params: { pad: 'x'.repeat(MAX_BODY_BYTES - overhead + extra) } })
-  }
-  const atCap = padded(0)
-  const overCap = padded(1)
-  assert(Buffer.byteLength(atCap) === MAX_BODY_BYTES,
-    `the at-cap fixture is exactly ${MAX_BODY_BYTES} bytes (built ${Buffer.byteLength(atCap)})`)
-  assert(Buffer.byteLength(overCap) === MAX_BODY_BYTES + 1,
-    `the over-cap fixture is exactly ${MAX_BODY_BYTES + 1} bytes (built ${Buffer.byteLength(overCap)})`)
-
-  const atCapAnswer = await post(undefined, { raw: atCap })
-  assert(success(atCapAnswer),
-    'a body of exactly 1 MiB is accepted')
-  const overCapAnswer = await post(undefined, { raw: overCap })
-  assert(overCapAnswer.status === 400 && overCapAnswer.envelope?.ok === false
-    && typeof overCapAnswer.envelope?.error === 'string'
-    && /too large/.test(overCapAnswer.envelope.error),
+  const padded = pad => JSON.stringify({ method: 'describe', params: { pad } })
+  const budget = MAX_BODY_BYTES - Buffer.byteLength(padded(''))
+  const bodies = ['at-cap', 'over-cap'].map((label, extra) => {
+    const body = padded('x'.repeat(budget + extra))
+    const size = Buffer.byteLength(body)
+    assert(size === MAX_BODY_BYTES + extra,
+      `the ${label} fixture is exactly ${MAX_BODY_BYTES + extra} bytes (built ${size})`)
+    return body
+  })
+  assert(success(await post(undefined, { raw: bodies[0] })), 'a body of exactly 1 MiB is accepted')
+  const over = await post(undefined, { raw: bodies[1] })
+  assert(over.status === 400 && over.envelope?.ok === false
+    && typeof over.envelope.error === 'string' && /too large/.test(over.envelope.error),
     'a body of 1 MiB + 1 byte is refused with a parseable envelope naming the size limit')
 
   // The shipped route uses 400 for malformed params and 200 for dispatch errors.
@@ -123,11 +124,10 @@ try {
   }
 
   const unknown = await call('noSuchMethod')
-  assert(unknown.status === 200 && isEnvelope(unknown.envelope) && unknown.envelope.ok === false
-    && /unknown method/.test(String(unknown.envelope.error)),
+  assert(dispatchError(unknown, /unknown method/),
     `an unknown method answers 200 {ok:false} naming it ("${unknown.envelope?.error ?? ''}")`)
 
-  const manifest = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8'))
+  const manifest = json('package.json')
   const declared = manifest?.dsh?.compatibility?.dshReleases
   assert(declared !== undefined && typeof declared === 'object' && !Array.isArray(declared)
     && Object.keys(declared).length > 0,
@@ -154,12 +154,13 @@ try {
   assert(connectionForm.status === 403,
     'the WSL connection probe rejects form-compatible non-JSON requests')
   const connection = params => call('wslConnectionCheck', params, { headers: { 'content-type': 'application/json' } })
-  const invalidConnection = await connection({ distro: '../Ubuntu' })
-  assert(invalidConnection.envelope?.ok === false && /distro/.test(invalidConnection.envelope.error),
-    'the connection probe validates the distribution before running a command')
-  const invalidConnectionUser = await connection({ distro: 'Ubuntu', username: 123 })
-  assert(invalidConnectionUser.envelope?.ok === false && /username/.test(invalidConnectionUser.envelope.error),
-    'the connection probe refuses non-string usernames')
+  for (const [params, problem, label] of [
+    [{ distro: '../Ubuntu' }, /distro/, 'the connection probe validates the distribution before running a command'],
+    [{ distro: 'Ubuntu', username: 123 }, /username/, 'the connection probe refuses non-string usernames'],
+  ]) {
+    const { envelope } = await connection(params)
+    assert(envelope?.ok === false && problem.test(envelope.error), label)
+  }
 
   for (const [label, answer] of [
     ['200 ok', allowed],
@@ -181,8 +182,7 @@ try {
   // distro before constructing a UNC and reporting a missing directory.
   for (const badDistro of ['..', '../evil', 'a/b', 'C:\\evil', 'Ubuntu/..']) {
     const answer = await call('check', { distro: badDistro, path: '/home/none/such/dir' })
-    assert(answer.status === 200 && isEnvelope(answer.envelope) && answer.envelope.ok === false
-      && /distro/.test(String(answer.envelope.error)),
+    assert(dispatchError(answer, /distro/),
       `check with distro ${JSON.stringify(badDistro)} answers {ok:false} naming distro`)
     assert(!absent(answer),
       `check with distro ${JSON.stringify(badDistro)} did not fall through to a constructed UNC read`)
@@ -190,9 +190,9 @@ try {
 
   // Windows drive stats are unreachable on POSIX. Try a real junction cycle
   // first, then the original protected-path controls on images that need them.
+  const statLabel = 'a non-ENOENT stat failure is not reported as absent'
   if (process.platform !== 'win32') {
-    skip('a non-ENOENT stat failure is not reported as absent',
-      'no Windows-drive stat failure is reachable through this route on posix')
+    skip(statLabel, 'no Windows-drive stat failure is reachable through this route on posix')
   } else {
     const loopRoot = mkdtempSync(join(tmpdir(), 'dsh-route-envelope-loop-'))
     try {
@@ -211,33 +211,21 @@ try {
         }
         return false
       })
-      const winToMnt = (winPath) => {
-        const driven = /^([A-Za-z]):[\\/](.*)$/.exec(winPath)
-        return driven === null ? null
-          : '/mnt/' + String(driven[1]).toLowerCase() + '/'
-            + String(driven[2]).replace(/[\\/]+/g, '/')
-      }
       if (failingWinPath === undefined) {
-        skip('a non-ENOENT stat failure is not reported as absent',
-          'this Windows image exposed no stable non-ENOENT stat fixture')
+        skip(statLabel, 'this Windows image exposed no stable non-ENOENT stat fixture')
       } else {
         const mnt = winToMnt(failingWinPath)
         assert(mnt !== null, 'the Windows fixture has a /mnt spelling the route accepts (' + failingWinPath + ')')
 
-        const failing = await call('check', { distro: 'Ubuntu', path: mnt })
+        const checkPath = path => call('check', { distro: 'Ubuntu', path })
+        const result = ({ envelope }) => JSON.stringify(envelope?.value ?? envelope?.error ?? null)
+        const failing = await checkPath(mnt)
         assert(failing.status === 200 && isEnvelope(failing.envelope),
-          'check on the non-ENOENT path still answers an envelope (status ' + failing.status + ')')
-        assert(!absent(failing),
-          'a non-ENOENT stat failure is NOT answered as {exists:false} (got '
-            + JSON.stringify(failing.envelope?.value ?? failing.envelope?.error ?? null) + ')')
-
-        // The half that must stay true after the fix: a genuinely absent path is still "absent",
-        // not an error. Without it the red above could be "closed" by making every read fail.
-        const missing = await post({ method: 'check',
-          params: { distro: 'Ubuntu', path: winToMnt(join(loopRoot, 'no-such-directory-here')) } })
-        assert(absent(missing),
-          'a path that really is missing still answers {exists:false} (got '
-            + JSON.stringify(missing.envelope?.value ?? missing.envelope?.error ?? null) + ')')
+          `check on the non-ENOENT path still answers an envelope (status ${failing.status})`)
+        assert(!absent(failing), `a non-ENOENT stat failure is NOT answered as {exists:false} (got ${result(failing)})`)
+        // A blanket refusal would also pass the previous check.
+        const missing = await checkPath(winToMnt(join(loopRoot, 'no-such-directory-here')))
+        assert(absent(missing), `a path that really is missing still answers {exists:false} (got ${result(missing)})`)
       }
     } finally {
       rmSync(loopRoot, { recursive: true, force: true })
@@ -246,13 +234,16 @@ try {
 
   // Rejected requests must leave the store byte-identical, including formatting.
   const store = join(home, 'wsl-workspaces.json')
-  const sentinel = { '\\\\wsl.localhost\\SentinelDistro\\home\\kept': { username: 'keptuser' } }
-  writeFileSync(store, JSON.stringify(sentinel, null, 2) + '\n', 'utf8')
+  const distro = 'SentinelDistro'
+  const sentinelKey = '\\\\wsl.localhost\\SentinelDistro\\home\\kept'
+  const sentinel = { [sentinelKey]: { username: 'keptuser' } }
+  const save = rows => writeFileSync(store, JSON.stringify(rows, null, 2) + '\n', 'utf8')
+  const readStore = () => json(store)
+  save(sentinel)
   const before = readFileSync(store, 'utf8')
   for (const badPath of ['C:\\Users\\me\\project', '/home/me/project', '\\\\otherhost\\share\\x']) {
     const answer = await call('setUser', { path: badPath, username: 'attacker' })
-    assert(answer.status === 200 && isEnvelope(answer.envelope) && answer.envelope.ok === false
-      && /path/.test(String(answer.envelope.error)),
+    assert(dispatchError(answer, /path/),
       `setUser with a non-UNC path ${JSON.stringify(badPath)} is refused naming path`)
   }
   const after = readFileSync(store, 'utf8')
@@ -263,17 +254,12 @@ try {
   // replacement on Windows. A temporarily absent drive must keep its record.
   const driveKey = 'c:\\users\\me\\documents\\github\\automation'
   const drivePath = 'C:\\Users\\me\\Documents\\GitHub\\automation'
-  const sentinelKey = '\\\\wsl.localhost\\SentinelDistro\\home\\kept'
   const mntPath = '/mnt/c/Users/me/Documents/GitHub/automation'
-  const plantStore = () => {
-    writeFileSync(store, JSON.stringify(
-      { [driveKey]: { distro: 'SentinelDistro' }, [sentinelKey]: { username: 'keptuser' } }, null, 2) + '\n', 'utf8')
-  }
-  const readStoreNow = () => JSON.parse(readFileSync(store, 'utf8'))
-  const stamp = (key, born) => {
-    const rows = { ...readStoreNow(), [key]: { distro: 'SentinelDistro', born } }
-    writeFileSync(store, JSON.stringify(rows, null, 2) + '\n', 'utf8')
-  }
+  const plantStore = () => save({ [driveKey]: { distro }, ...sentinel })
+  const stamp = (key, born) => save({ ...readStore(), [key]: { distro, born } })
+  const register = linuxPath => call('registerWindows', { distro, linuxPath, username: '' })
+  const remove = path => call('removeWorkspace', { path })
+  const listed = (answer, key) => (answer.envelope?.value ?? []).some(row => row.path === key)
 
   plantStore()
   const alias = '//wsl$/sentineldistro/home/kept/'
@@ -282,40 +268,40 @@ try {
   assert(updated.envelope?.ok && records.envelope?.value?.length === 2
     && records.envelope.value.some(row => row.path === sentinelKey && row.username === 'updated'),
     'a UNC alias updates the original record without creating another workspace')
-  const removedAlias = await call('removeWorkspace', { path: alias })
-  assert(removedAlias.envelope?.value?.removed === sentinelKey && !readStoreNow()[sentinelKey],
+  const removedAlias = await remove(alias)
+  assert(removedAlias.envelope?.value?.removed === sentinelKey && !readStore()[sentinelKey],
     'removal through an alias returns the actual stored spelling')
   plantStore()
   const refusedDrive = await call('setUser', { path: drivePath, username: '' })
-  assert(refusedDrive.envelope?.ok === false && readStoreNow()[driveKey] !== undefined,
+  assert(refusedDrive.envelope?.ok === false && readStore()[driveKey] !== undefined,
     `setUser still cannot clear a drive key (refused: "${String(refusedDrive.envelope?.error ?? '')}") — by design; the exit is removeWorkspace`)
-  const removed = await call('removeWorkspace', { path: drivePath })
+  const removed = await remove(drivePath)
   assert(success(removed) && removed.envelope?.value?.removed === driveKey,
     `removeWorkspace answers the canonical key it removed (got ${JSON.stringify(removed.envelope)})`)
-  const afterRemove = readStoreNow()
+  const afterRemove = readStore()
   assert(afterRemove[driveKey] === undefined, 'the drive key is gone from the store')
   assert(afterRemove[sentinelKey] !== undefined, 'the UNC record the drive removal was not about stays in the store')
 
   const listAfter = await call('listWorkspaceRecords')
-  assert(!(listAfter.envelope?.value ?? []).some((r) => r.path === driveKey),
+  assert(!listed(listAfter, driveKey),
     'listWorkspaceRecords no longer reports the removed workspace, so the client stops binding new sessions from it')
 
-  const again = await call('removeWorkspace', { path: drivePath })
+  const again = await remove(drivePath)
   assert(again.envelope?.ok === false && /registered/.test(String(again.envelope?.error)),
     `a second removal is a REPORTED miss naming the path, not a silent success ("${String(again.envelope?.error ?? '')}")`)
 
   // Removing the UNC record must leave the drive registration intact.
   plantStore()
-  const uncRemoval = await call('removeWorkspace', { path: sentinelKey })
-  assert(uncRemoval.envelope?.ok === true && readStoreNow()[driveKey] !== undefined
-    && readStoreNow()[sentinelKey] === undefined,
+  const uncRemoval = await remove(sentinelKey)
+  const remaining = readStore()
+  assert(uncRemoval.envelope?.ok === true && remaining[driveKey] !== undefined && remaining[sentinelKey] === undefined,
     'removeWorkspace clears a UNC record and leaves the drive record alone')
   plantStore()
-  const registered = await call('registerWindows', { distro: 'SentinelDistro', linuxPath: mntPath, username: '' })
-  assert(registered.envelope?.ok === true && readStoreNow()[driveKey]?.distro === 'SentinelDistro',
+  const registered = await register(mntPath)
+  assert(registered.envelope?.ok === true && readStore()[driveKey]?.distro === 'SentinelDistro',
     'registerWindows writes the drive key that removeWorkspace clears')
-  const removeOwnKey = await call('removeWorkspace', { path: driveKey })
-  assert(removeOwnKey.envelope?.ok === true && readStoreNow()[driveKey] === undefined,
+  const removeOwnKey = await remove(driveKey)
+  assert(removeOwnKey.envelope?.ok === true && readStore()[driveKey] === undefined,
     'the canonical key read back from listWorkspaceRecords is accepted by removeWorkspace verbatim')
 
   for (const [label, params] of [['no path', {}], ['an empty path', { path: '   ' }], ['a foreign UNC', { path: '\\\\otherhost\\share\\x' }]]) {
@@ -326,21 +312,21 @@ try {
 
   plantStore()
   const cleared = await call('setUser', { path: sentinelKey, username: '' })
-  const storeCleared = readStoreNow()
+  const storeCleared = readStore()
   assert(cleared.envelope?.ok === true && storeCleared[sentinelKey] === undefined
     && storeCleared[driveKey] !== undefined,
     'the positive control holds: setUser clears a seeded UNC key and no drive key')
 
   // Restore both records before adding an unavailable drive.
   plantStore()
-  const ghostKey = join(work, 'gone-today').replace(/[\\/]+/g, '\\').toLowerCase().replace(/\\$/, '')
+  const ghostKey = storedKey(join(work, 'gone-today'))
   stamp(ghostKey, 1)
   const ghostList = await call('listWorkspaceRecords')
-  const afterGhost = readStoreNow()
+  const afterGhost = readStore()
   assert(afterGhost[ghostKey] !== undefined && afterGhost[ghostKey].born === 1
     && afterGhost[driveKey] !== undefined && afterGhost[sentinelKey] !== undefined,
     'a read never writes: a drive record whose directory does not answer keeps its registration and stamp')
-  assert((ghostList.envelope?.value ?? []).some((r) => r.path === ghostKey),
+  assert(listed(ghostList, ghostKey),
     'and is still reported, so remounting the drive returns the workspace rather than losing it')
 
   if (process.platform !== 'win32') {
@@ -348,7 +334,7 @@ try {
   } else {
     const automationDir = join(work, 'automation')
     mkdirSync(automationDir, { recursive: true })
-    const realKey = automationDir.replace(/[\\/]+/g, '\\').toLowerCase().replace(/\\$/, '')
+    const realKey = storedKey(automationDir)
     const realMnt = `/mnt/${realKey[0]}/${realKey.slice(2).replace(/\\/g, '/')}`
     const bornOf = () => Math.round(statSync(automationDir).birthtimeMs)
 
@@ -356,18 +342,18 @@ try {
     // folder that answers to its key, whatever deleted the old one.
     stamp(realKey, bornOf() - 5000)
     const replacedList = await call('listWorkspaceRecords')
-    assert(!(replacedList.envelope?.value ?? []).some((r) => r.path === realKey),
+    assert(!listed(replacedList, realKey),
       'a folder whose creation time differs from the registration is treated as unregistered')
-    assert(readStoreNow()[realKey] === undefined,
+    assert(readStore()[realKey] === undefined,
       'and the replacement is written away, so the client stops offering the old workspace its WSL mode')
 
     // And the pair: registering a real directory stamps it, so the next read agrees.
-    const stamped = await call('registerWindows', { distro: 'SentinelDistro', linuxPath: realMnt, username: '' })
-    const born = readStoreNow()[realKey]?.born
+    const stamped = await register(realMnt)
+    const born = readStore()[realKey]?.born
     assert(stamped.envelope?.ok === true && typeof born === 'number' && born > 0,
       `registerWindows stamps the directory it registered (got ${JSON.stringify(born)})`)
     const liveList = await call('listWorkspaceRecords')
-    assert((liveList.envelope?.value ?? []).some((r) => r.path === realKey),
+    assert(listed(liveList, realKey),
       'a freshly registered, existing directory survives the same validation (positive control)')
 
     // The literal repro: delete the project, recreate it under the same name, and the
@@ -377,13 +363,13 @@ try {
     const recreatedAt = bornOf()
     rmSync(automationDir, { recursive: true, force: true })
     mkdirSync(automationDir, { recursive: true })
-    if (Math.round(statSync(automationDir).birthtimeMs) === recreatedAt) {
+    if (bornOf() === recreatedAt) {
       skip('the delete-and-recreate cell', `the file system stamps both folders at ${recreatedAt}`)
     } else {
       const inheritedList = await call('listWorkspaceRecords')
-      assert(!(inheritedList.envelope?.value ?? []).some((r) => r.path === realKey),
+      assert(!listed(inheritedList, realKey),
         'a folder recreated under the registered name is a new workspace, not the old one wearing its clothes')
-      assert(readStoreNow()[realKey] === undefined, 'and the inherited registration is written away, not just hidden')
+      assert(readStore()[realKey] === undefined, 'and the inherited registration is written away, not just hidden')
     }
   }
 
