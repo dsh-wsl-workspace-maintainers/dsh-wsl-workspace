@@ -1,7 +1,11 @@
 # Windows PR only. Root npm ci writes node_modules, cache restore writes
 # ci/deps/node_modules and the isolated pnpm host uses its own directory.
 # Join the first two before linking any pins into the checkout.
-param([switch]$Provision, [switch]$Install)
+param(
+  [ValidateSet('Setup', 'Lifecycle')][string]$Start,
+  [ValidateSet('Native', 'Lifecycle')][string]$Wait,
+  [ValidateSet('Provision', 'Install', 'Native', 'Lifecycle')][string]$Worker
+)
 $ErrorActionPreference = 'Stop'
 $dir = $env:DSH_HOST_CACHE_ROOT
 if (!$IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or !$env:GITHUB_OUTPUT -or !$dir -or !$env:RUNNER_TEMP) {
@@ -10,12 +14,39 @@ if (!$IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or !$env:GITHUB_OUTPUT -or !
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $log = Join-Path $dir 'Provision.log'
 $result = Join-Path $dir 'prepared.json'
-$installed = Join-Path $dir 'installed.txt'
-if ($Install) {
+
+# Jobs crossing an Actions step own their environment, logs and completion
+# records. In particular only the foreground PR test receives the review ref.
+function Start-Worker($Task) {
+  $process = Start-Process pwsh -PassThru -WindowStyle Hidden -WorkingDirectory $root `
+    -ArgumentList "-NoProfile -NonInteractive -File ./acceptance/prepare-core.ps1 -Worker $Task"
+  "DSH_${Task}_PID=$($process.Id)" >> $env:GITHUB_ENV
+  "DSH_${Task}_STARTED=$($process.StartTime.Ticks)" >> $env:GITHUB_ENV
+}
+
+if ($Start) {
+  if ($Start -eq 'Setup') {
+    Start-Worker Provision
+    Start-Worker Install
+  } else {
+    Start-Worker Lifecycle
+  }
+  return
+}
+
+$labels = @{ Install = 'Root npm ci'; Native = 'Native worktrees'; Lifecycle = 'lifecycle worktree' }
+if ($labels.ContainsKey($Worker)) {
   $timer = [Diagnostics.Stopwatch]::StartNew()
-  npm.cmd ci *> (Join-Path $dir 'Install.log')
-  if ($LASTEXITCODE) { throw 'npm ci failed' }
-  "Root npm ci completed in $($timer.ElapsedMilliseconds) ms" | Set-Content -LiteralPath $installed
+  $output = Join-Path $dir "$Worker.log"
+  if ($Worker -eq 'Install') {
+    npm.cmd ci *> $output
+  } else {
+    if ($Worker -eq 'Lifecycle') { $env:DSH_TEST_WSL_DISTRO = 'Ubuntu' }
+    npm.cmd run test:worktree *> $output
+  }
+  if ($LASTEXITCODE) { throw "$($labels[$Worker]) failed ($LASTEXITCODE)" }
+  "$($labels[$Worker]) completed in $($timer.ElapsedMilliseconds) ms" |
+    Set-Content -LiteralPath (Join-Path $dir "$Worker.txt")
   return
 }
 
@@ -25,9 +56,13 @@ function Wait-Worker($Task) {
   # Require a separate completion file from each worker even on early exit.
   $id = [int][Environment]::GetEnvironmentVariable("DSH_${Task}_PID")
   $started = [long][Environment]::GetEnvironmentVariable("DSH_${Task}_STARTED")
+  if ($id -le 0 -or $started -le 0) { throw "Missing $Task worker" }
   $worker = Get-Process -Id $id -ErrorAction SilentlyContinue
   if ($worker -and $worker.StartTime.Ticks -eq $started) {
-    if (!$worker.WaitForExit(600000)) {
+    # Keep the existing ten-minute setup limit. Worktree phases retain their
+    # individual Node deadlines and the overall 40-minute job limit.
+    $limit = if ($Task -in 'Install', 'Provision') { 600000 } else { 2400000 }
+    if (!$worker.WaitForExit($limit)) {
       $worker.Kill($true)
       throw "$Task exceeded the wait limit"
     }
@@ -36,23 +71,28 @@ function Wait-Worker($Task) {
   $output = Join-Path $dir "$Task.log"
   if (Test-Path -LiteralPath $output) { Get-Content -LiteralPath $output }
   if ($exitCode) { throw "$Task failed ($exitCode)" }
+  if ($Task -ne 'Provision') {
+    $record = Join-Path $dir "$Task.txt"
+    if (!(Test-Path -LiteralPath $record)) { throw "$Task did not complete" }
+    $receipt = Get-Content -Raw -LiteralPath $record
+    if (!$receipt -or $receipt -cnotmatch "^$($labels[$Task]) completed in [0-9]+ ms\s*$") { throw "Invalid $Task result" }
+    $receipt.Trim()
+  }
 }
 
-if (!$Provision) {
+if ($Wait) {
+  Wait-Worker $Wait
+  return
+}
+
+if (!$Worker) {
   try {
     Wait-Worker Install
-    if (!(Test-Path -LiteralPath $installed)) { throw 'npm ci failed' }
-    $receipt = Get-Content -Raw -LiteralPath $installed
-    if ($receipt -notmatch '^Root npm ci completed in [0-9]+ ms\s*$') { throw 'Invalid npm ci result' }
-    $receipt.Trim()
     $timer = [Diagnostics.Stopwatch]::StartNew()
     node ci/install-pinned.mjs 2>&1 | Out-String -Stream
     if ($LASTEXITCODE) { throw 'Pinned host installation failed' }
     "Pin installation completed in $($timer.ElapsedMilliseconds) ms"
-    $timer.Restart()
-    npm.cmd run test:worktree 2>&1 | Out-String -Stream
-    if ($LASTEXITCODE) { throw 'Native Windows worktree tools and Forge panel failed' }
-    "Native worktrees completed in $($timer.ElapsedMilliseconds) ms"
+    Start-Worker Native
   } finally {
     Wait-Worker Provision
   }

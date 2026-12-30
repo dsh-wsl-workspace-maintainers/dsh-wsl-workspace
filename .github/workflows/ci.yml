@@ -161,17 +161,12 @@ jobs:
           New-Item -ItemType Directory -Path $dir | Out-Null
           $env:DSH_HOST_CACHE_ROOT = $dir
           "DSH_HOST_CACHE_ROOT=$dir" >> $env:GITHUB_ENV
-          foreach ($task in 'Provision', 'Install') {
-            $worker = Start-Process pwsh -PassThru -WindowStyle Hidden -WorkingDirectory $PWD `
-              -ArgumentList "-NoProfile -NonInteractive -File ./acceptance/prepare-core.ps1 -$task"
-            "DSH_${task}_PID=$($worker.Id)" >> $env:GITHUB_ENV
-            "DSH_${task}_STARTED=$($worker.StartTime.Ticks)" >> $env:GITHUB_ENV
-          }
+          ./acceptance/prepare-core.ps1 -Start Setup
       - uses: actions/cache@v4
         with:
           path: ci/deps/node_modules
           key: pinned-deps-${{ runner.os }}-${{ hashFiles('ci/deps/package-lock.json') }}
-      - name: Install pins, test native Windows worktrees and Forge, wait for host and Ubuntu
+      - name: Install pins, start native Windows worktrees and Forge, wait for host and Ubuntu
         id: prepare
         run: ./acceptance/prepare-core.ps1
       - name: provision Ubuntu-24.04 when direct import is unavailable
@@ -208,6 +203,9 @@ jobs:
           }
           if ($boundary.State -ne 'Completed') { throw 'L2 boundary probes failed' }
           if ($status) { throw "L3 integration probes failed ($status)" }
+      - name: Finish native Windows worktrees and Forge
+        if: "!cancelled() && (steps.prepare.outcome == 'success' || env.DSH_Native_PID != '')"
+        run: ./acceptance/prepare-core.ps1 -Wait Native
       # Only the disposable runner provisions a second distribution. Keep
       # the existing L2 and L3 defaults untouched until those probes finish.
       - name: Import the verified Ubuntu 22.04 image as the second WSL2 guest
@@ -246,29 +244,16 @@ jobs:
           wsl.exe -d Ubuntu --cd /tmp --exec /bin/sh -ec 'PATH=/usr/bin:/bin; test ! -e /usr/bin/node && ! command -v node'
           if ($LASTEXITCODE -ne 0) { throw 'Expected Ubuntu 22.04 without Linux Node' }
       - name: Concurrent worktrees in two WSL2 distributions and Windows
+        id: trees
         run: |
-          # Each process has a private profile and workspace. Keep the
-          # network-dependent review in its own step after both cleanups.
-          $matrix = Start-Job -WorkingDirectory $PWD -ScriptBlock {
-            $ErrorActionPreference = 'Stop'
-            $timer = [Diagnostics.Stopwatch]::StartNew()
-            $env:DSH_TEST_WORKTREE_MATRIX = '1'
-            npm.cmd run test:worktree 2>&1 | Out-String -Stream
-            if ($LASTEXITCODE) { throw "Concurrent worktree matrix failed ($LASTEXITCODE)" }
-            "matrix worktree completed in $($timer.ElapsedMilliseconds) ms"
-          }
-          try {
-            $timer = [Diagnostics.Stopwatch]::StartNew()
-            $env:DSH_TEST_WSL_DISTRO = 'Ubuntu'
-            npm.cmd run test:worktree
-            $status = $LASTEXITCODE
-            "lifecycle worktree completed in $($timer.ElapsedMilliseconds) ms"
-          } finally {
-            Receive-Job -Job $matrix -Wait -ErrorAction Continue
-            Remove-Job -Job $matrix
-          }
-          if ($matrix.State -ne 'Completed') { throw 'Concurrent worktree matrix failed' }
-          if ($status) { throw "Ubuntu 22.04 worktree lifecycle failed ($status)" }
+          # Two independent processes at a time. After matrix cleanup the
+          # public PR can use its slot while lifecycle finishes its restart.
+          ./acceptance/prepare-core.ps1 -Start Lifecycle
+          $timer = [Diagnostics.Stopwatch]::StartNew()
+          $env:DSH_TEST_WORKTREE_MATRIX = '1'
+          npm.cmd run test:worktree
+          if ($LASTEXITCODE) { throw "Concurrent worktree matrix failed ($LASTEXITCODE)" }
+          "matrix worktree completed in $($timer.ElapsedMilliseconds) ms"
       - name: Fetch the selected public PR branch in restricted WSL and reopen it
         if: github.event_name == 'pull_request' && !github.event.repository.private && github.event.pull_request.head.repo.full_name == github.repository
         env:
@@ -285,6 +270,9 @@ jobs:
           npm.cmd run test:worktree
           if ($LASTEXITCODE) { throw "Public PR fetch and reopen failed ($LASTEXITCODE)" }
           "review worktree completed in $($timer.ElapsedMilliseconds) ms"
+      - name: Finish Ubuntu 22.04 worktree lifecycle
+        if: "!cancelled() && (steps.trees.outcome == 'success' || env.DSH_Lifecycle_PID != '')"
+        run: ./acceptance/prepare-core.ps1 -Wait Lifecycle
       - uses: actions/upload-artifact@v4
         if: always()
         with:
