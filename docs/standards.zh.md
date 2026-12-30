@@ -1,5 +1,7 @@
 # 提交检查
 
+文档目录中的 S1–S8 编号、失败案例和已退役的清单见[原始规则](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/blob/f0f2efd68f88bd86a3c9bc0e95fd6aaba6ab7e4c/docs/standards.zh.md)。
+
 1. **复现与断言。** 用同一输入验证修复前后的差异，保留正常对照。断言被测对象、调用次数和可观察的结果。跳过、空样本、探针自身失败分别记录。
 2. **执行路径。** 在改动实际经过的入口运行一次。语法检查只覆盖解析。改安装流程时要走安装分支，改客户端状态时要看渲染结果。系统调用传独立参数，跨平台启动 npm 使用 [run-npm](../scripts/run-npm.mjs)。
 3. **产物。** 改 `src/` 后运行 `npm run build`，将对应 `lib/` 一起暂存。再次构建，用 `git diff --exit-code -- lib` 和 `git status --short -- lib` 检查未暂存差异和新增文件。提交后运行 `node scripts/verify-lib-sync.mjs --check-only`。

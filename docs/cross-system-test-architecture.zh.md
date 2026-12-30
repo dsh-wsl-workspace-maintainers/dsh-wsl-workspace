@@ -1,5 +1,7 @@
 # 跨系统验收
 
+按文档目录中的 B1–B8 查接口边界、实验和取舍，见[原始设计稿](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/blob/f0f2efd68f88bd86a3c9bc0e95fd6aaba6ab7e4c/docs/cross-system-test-architecture.zh.md)。
+
 选择能复现问题的最小层，再从用户入口验证一次。测试程序负责驱动，预期来自被测路径以外的读数。搭建环境时按对应工作流的顺序安装依赖、准备发行版和隔离宿主。
 
 | 层次 | 验证问题 | 入口与证据 |

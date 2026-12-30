@@ -1,5 +1,7 @@
 # 排查宿主和插件交界处的问题
 
+按文档目录中的 14 个 tag 查旧案例，请用[原始索引与全文](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/blob/f0f2efd68f88bd86a3c9bc0e95fd6aaba6ab7e4c/docs/lessons.zh.md)。
+
 ## 同一个错误在原生宿主也出现，下一步查什么
 
 先记录两个独立结论。**问题最早出现在哪一层？插件能在哪一层改变用户看到的结果？** 关闭插件后仍能复现，只回答了第一个问题。

@@ -1,5 +1,7 @@
 # WSL 工作区的执行路径
 
+从文档目录查 M1 至第五轮的设计决策，请读[原始设计记录](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/blob/f0f2efd68f88bd86a3c9bc0e95fd6aaba6ab7e4c/docs/design.zh.md)。其中移除 `grep`、`glob` 的方案后来由发行版内搜索替代。持久 Shell、后台任务和技能目录刷新也在后续版本加入。
+
 一个 WSL 项目同时有宿主保存的工作区地址和发行版内的工作目录。排查问题时，先确定谁发起了这次操作，再看它拿到的路径、用户和服务。
 
 ## 工作区身份

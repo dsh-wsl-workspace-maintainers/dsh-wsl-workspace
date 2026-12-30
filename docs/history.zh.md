@@ -23,4 +23,6 @@
 | `0.4.0-rc.2` | `dsh-exec-host-policy`、`dsh-session-environment` | 通过 |
 | `0.4.1-alpha.1` | 前两项及 `dsh-experimental-auto-review` | 6 处错误，包括 `WslFileSystem.writeText` 的参数与 `FsWriteOptions` 不匹配 |
 
-清单缺项需要复核实际调用。类型差异的复现入口是 `npm run typecheck`，先核对 `src/fs.ts` 的写入签名和对应测试。
+两边的消费方检查都失败，但新增的失败有两类。除清单多缺一项外，[Office 预览用例](../tests/support/consumer-calls.mjs)在新版报 `this.ctx.get is not a function`。为模拟上下文补上返回空值的 `get` 后，新版查询了 `officeKit`，没有调用旧用例预期的工作区路径转换。需要复核用例与真实宿主的行为，单凭这条失败无法判定预览不可用。
+
+对照两版 `@deepseek-ai/dsh-fs-local` 的声明，`writeText` 第三个参数从可选的 `expected?: FsWriteIntent` 改为必填的 `options: FsWriteOptions`。新类型要求 `createMode`，原来的 `expected` 是其中的可选字段。在对应版本的隔离副本运行 `npm run typecheck`，从 [WslFileSystem.writeText](../src/fs.ts#L430) 及其转发调用开始复核。

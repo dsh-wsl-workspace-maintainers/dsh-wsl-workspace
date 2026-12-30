@@ -13,6 +13,8 @@
 3. Ubuntu 检查装配、契约、Node、消费方、宿主服务和类型。Windows 对两版运行真实 WSL2 的 L2 检查。结果回填原单，点平台结果打开作业。两边都失败时先查共同前提，只有新版本失败时用同一输入复现。跳过项需检查上一步。
 4. 本地只读预览用 `node scripts/probe-upstream.mjs`，指定某一版用 `--version <版本>`。手动运行工作流也可填 `version`，留空取最新。手动运行不写 Issue。`--prepare` 会改写清单，仅供一次性测试副本使用。
 
+Issue 展示每个步骤的结论和作业链接。定位具体变化要对照两边的日志。先看安装和环境准备，再查 `Typecheck` 的文件与行号、`Consumers` 缺少的服务与包、`Contract` 相对仓库记录的名称差异。即使同一步骤两边都失败，新版也可能多出一条错误。契约检查通过也不能证明方法签名和运行行为未变。见[一次实际对照](history.zh.md)。
+
 [compat-window](../.github/workflows/compat.yml) 检查[已选窗口](../ci/compat-window.json)内各版的安装、启动、插件 API 和卸载。每周一 03:17 UTC、手动触发，或推送到 `main`、`ci/**` 且改动窗口文件、[验证脚本](../scripts/verify-dsh-compat.sh)或该工作流时运行。
 
 ## 升级固定宿主
