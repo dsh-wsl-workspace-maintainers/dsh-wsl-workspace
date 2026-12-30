@@ -27,6 +27,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { ClientContext } from '@deepseek-ai/dsh-client-runtime/client'
 import { referenceSession as referenceSessionApi, check as checkApi, describe as describeApi, listDir as listDirApi, listDistros as listDistrosApi, listWorkspaceRecords as listWorkspaceRecordsApi, registerWindows as registerWindowsApi, removeWorkspace as removeWorkspaceApi, setWorkspaceUser as setWorkspaceUserApi, variantStatus as variantStatusApi, type WslVariantOutcome, type WslWorkspaceRecord } from './api.ts'
 import { hasOptedOut, optOutSession } from './session-optout.ts'
+import { panelWake } from './panel-wake.ts'
 import { skillMenu } from './skill-menu.ts'
 import { waitForReferenceReady } from './reference-ready.ts'
 import { traceReference } from '../shared/reference-trace.ts'
@@ -737,8 +738,19 @@ export function apply(ctx: ClientContext): void {
     }
   }, 'dsh-wsl-workspace: WSL mode-variant binding')
 
-  // File-reference path translation (issue #49).
-  //
+  for (const [service, kind] of [['remote.forgePanel', 'forge'], ['remote.workspace', 'workspace']] as const) {
+    ctx.inject([service], (scope: ClientContext) => {
+      scope.effect(() => panelWake(scope.get(service) as object, kind, {
+        events: window,
+        path: isWslUnc,
+        session: id => {
+          const cwd = sessions.list.getSnapshot().byId[id]?.cwd
+          return !!cwd && isWslUnc(cwd)
+        },
+      }), 'dsh-wsl-workspace: defer passive WSL panel reads')
+    })
+  }
+
   ctx.inject(['inputTriggers'], (scope: ClientContext) => {
     const menu = skillMenu({
       get: key => scope.get(key),
@@ -758,6 +770,7 @@ export function apply(ctx: ClientContext): void {
     }, 'dsh-wsl-workspace: WSL skill menu')
   })
 
+  // File-reference path translation (issue #49).
   // A WSL session's file references carry absolute LINUX paths, and the host
   // resolves such a path with `node:path.resolve(cwd, path)` — where a POSIX
   // absolute path is root-relative, so `/mnt/d/x` lands on the workspace drive
