@@ -45,7 +45,7 @@ async function harness(stdout = '', { settleOnSpawn, throwOnSpawn } = {}) {
 
 {
   const { shell, spec } = await harness('host\n', { settleOnSpawn: true })
-  assert.equal(typeof shell.execute, 'function', '(1) 0.2.x execute seam')
+  assert.equal(typeof shell.execute, 'function', '(1) the mounted provider answers the 0.2.x `execute` seam')
   const result = await (await shell.execute(shell.resolve({ command: 'echo host', workdir: '/home/tester' }))).result()
   assert.equal(result.exitCode, 0, '(1) host call resolves a result')
   assert.equal(result.stdout.text, 'host\n', '(1) host call captures stdout')
