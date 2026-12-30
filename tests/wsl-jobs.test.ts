@@ -83,6 +83,7 @@ interface FakeTool {
 
 /** What one test may replace: any of the three services, or the process they hand back. */
 interface HarnessOverrides {
+  directory?: () => string
   process?: Partial<FakeProcess>
   shell?: { resolve?: (request: ResolveRequest) => unknown; start?: ((spec: unknown) => FakeProcess) | undefined }
   jobs?: { resolveOwner?: unknown; start?: (spec: JobSpec) => unknown }
@@ -124,6 +125,7 @@ function harness(overrides: HarnessOverrides = {}) {
   }
   const ctx = fakeContext({
     tools: { register: (tool: FakeTool) => registered.set(tool.name, tool) },
+    workingDirectory: overrides.directory && { get: overrides.directory },
     shell: overrides.noShell === true ? undefined : shell,
     jobs: overrides.noJobs === true ? undefined : jobs,
     shellEnv: { collect: () => ({ DSH_SESSION_ID: 's' }) },
@@ -348,4 +350,16 @@ test('the produced job feeds the registry\'s pull-source output channel, so job_
   assert.equal(after.text, '', 'a read past the end yields nothing')
   const err = stderr.read(0)
   assert.equal(err.text, 'warn\n', 'the stderr source yields its own stream')
+})
+
+test('a queued job captures the checkout at dispatch and keeps its own directory after exit', async () => {
+  const base = EXEC.agent.session.header.cwd
+  const checkout = base + '\\.agents\\worktrees\\review'
+  let directory = checkout
+  const { calls, tool } = harness({ directory: () => directory })
+  await tool.execute({ command: 'pwd', workdir: 'docs' }, EXEC)
+  directory = base
+  await tool.execute({ command: 'pwd' }, EXEC)
+  for (const job of calls.started) job.run()
+  assert.deepEqual(calls.resolved.map(request => request.workdir), [checkout + '\\docs', base])
 })

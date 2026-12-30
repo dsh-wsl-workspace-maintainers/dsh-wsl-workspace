@@ -499,3 +499,19 @@ test('#130 only WSL project watchers are excluded, even for early preset lookup 
   await initial.dispose()
   await second.dispose()
 })
+
+test('relative files follow the selected worktree in concurrent tool dispatches', async () => {
+  const ctx = referenceWorldRegistry(new Context())
+  const base = sessionCwd('Ubuntu')
+  ctx.provide('workingDirectory', { get: (session: { current: string }) => session.current } as never)
+  await ctx.plugin(WslFileSystem, {})
+  const fs = ctx.fs as unknown as { translate(path: string): { cwd: string } }
+  const roots = [base, base + '\\.agents\\worktrees\\first', base + '\\.agents\\worktrees\\second']
+  const result = await Promise.all(roots.map(current => ctx.waterfall('tools/execute',
+    { agent: { session: { current, header: { cwd: base } } } } as unknown as ToolDispatchExecution,
+    async () => {
+      await Promise.resolve()
+      return fs.translate('notes.txt').cwd as unknown as ToolExecutionResult
+    })))
+  assert.deepEqual(result, roots)
+})

@@ -50,11 +50,18 @@ interface WslSessionSummary {
   blank: boolean
   cwd?: string
   /** The host's own retention marker: `mainView > 0` is the session on screen. */
-  retainedBy?: { mainView?: number }
+  retainedBy?: { mainView?: number; forgeReview?: number }
   /** v0.1.1-rc.2 direct field */
   agentPreset?: string
   /** v0.1.2-rc.1+ projection value */
   projectionValues?: Readonly<{ agentPreset?: string | null }>
+}
+
+interface WslSessionRequest {
+  workspaceId?: string
+  sessionId?: string
+  agentPreset?: string
+  cwd?: string
 }
 
 /**
@@ -64,6 +71,7 @@ interface WslSessionSummary {
  * the documented boundary for a third-party plugin.
  */
 interface WslSessionsFace {
+  create?(options?: WslSessionRequest): Promise<string>
   list: {
     getSnapshot(): {
       ids: string[]
@@ -86,7 +94,8 @@ interface WslWorkspacesFace {
    */
   list?: {
     getSnapshot(): {
-      items: readonly { workspaceId: string; path: string }[]
+      items: readonly { workspaceId: string; path: string; sessionIds?: readonly string[] }[]
+      archivedSessionIds?: readonly string[]
       /** The host's own promise that the workspace list has been fetched. */
       baselinesReady?: boolean
     }
@@ -315,6 +324,37 @@ export function apply(ctx: ClientContext): void {
   const noticeCreated = (): void => {
     raiseWslNotice('info', t('exit.toast'), t('exit.toast.body'))
   }
+
+  // The workspace controller reopens an existing blank with sessions.create.
+  // Omitting the preset resets it to the Host default *before* Forge retains it,
+  // indistinguishable from a manual exit once that projection reaches the picker.
+  ctx.effect(() => {
+    const original = sessions.create
+    const own = Object.getOwnPropertyDescriptor(sessions, 'create')
+    if (typeof original !== 'function' || (own ? !own.configurable || !('value' in own) : !Object.isExtensible(sessions))) return () => {}
+    function create(this: WslSessionsFace, ...args: [WslSessionRequest?]): Promise<string> {
+      const request = args[0]
+      if (request?.sessionId && request.workspaceId && request.agentPreset === undefined && request.cwd === undefined) {
+        const summary = sessions.list.getSnapshot().byId[request.sessionId]
+        const state = workspaces.list?.getSnapshot()
+        const item = state?.items.find(view => view.workspaceId === request.workspaceId)
+        if (summary?.blank && summary.cwd && item?.path === summary.cwd && item.sessionIds?.includes(request.sessionId)
+          && !state?.archivedSessionIds?.includes(request.sessionId) && isWslWorkspace(summary.cwd, wslWindowsPaths)) {
+          const preset = getAgentPreset(summary)
+          if (preset?.startsWith('wsl-') && (!referenceRosterReady || referenceVariants.has(preset))) {
+            args[0] = { ...request, agentPreset: preset }
+          }
+        }
+      }
+      return Reflect.apply(original!, this, args) as Promise<string>
+    }
+    Object.defineProperty(sessions, 'create', { configurable: true, writable: true, value: create })
+    return () => {
+      if (Object.getOwnPropertyDescriptor(sessions, 'create')?.value !== create) return
+      if (own) Object.defineProperty(sessions, 'create', own)
+      else delete sessions.create
+    }
+  }, 'dsh-wsl-workspace: preserve a reused blank session preset')
 
   /** Is this a WSL workspace's row, from the host's own path for it? */
   const registeredWslPath = (workspaceId: string): string | undefined => {
@@ -659,10 +699,9 @@ export function apply(ctx: ClientContext): void {
         // otherwise recompose it on the next tick and make the picker look broken.
         const previous = lastPreset.get(id)
         lastPreset.set(id, current ?? '')
-        // Only the session on screen: its picker is what a plain value can come
-        // from. A `wsl-*` → plain change on any other blank session is the host
-        // handing back a default after a roster change, not somebody choosing.
-        if ((summary.retainedBy?.mainView ?? 0) > 0
+        // Both the main conversation and the review chat expose a mode picker.
+        // A background blank has no picker and may merely be receiving a default.
+        if (((summary.retainedBy?.mainView ?? 0) > 0 || (summary.retainedBy?.forgeReview ?? 0) > 0)
           && previous !== undefined && previous.startsWith('wsl-')
           && current !== undefined && !current.startsWith('wsl-')) {
           optOutSession(id)

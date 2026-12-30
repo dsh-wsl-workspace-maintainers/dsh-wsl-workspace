@@ -27,6 +27,7 @@
       "tools",
       "uiWorkspace",
       "webServer",
+      "workingDirectory",
       "workspaces",
       "worktrees",
       "wslWorktreeRouting"

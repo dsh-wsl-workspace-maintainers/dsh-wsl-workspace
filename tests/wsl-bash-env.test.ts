@@ -17,6 +17,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { buildSessionSpec } from '../src/host/wsl-bash-tool.ts'
+import { jobDirectory, sessionDirectory } from '../src/shared/session-directory.ts'
 
 /** The fields `buildSessionSpec` reads, at their defaults. */
 const CONFIG = {
@@ -30,6 +31,30 @@ const CONFIG = {
 } as never
 
 const UNC = '\\\\wsl.localhost\\Ubuntu\\home\\ubuntu'
+
+test('shell and jobs follow live checkout moves without changing the immutable header', () => {
+  const session = { header: { cwd: UNC } }
+  const tree = UNC + '\\.agents\\worktrees\\review'
+  let current = UNC
+  const ctx = { get: (name: string) => name === 'workingDirectory' ? {
+    get: (owner: unknown) => { assert.equal(owner, session); return current },
+  } : undefined } as never
+  for (current of [UNC, tree, UNC]) {
+    const checkout = sessionDirectory(ctx, session)
+    assert.equal(checkout, current)
+    const spec = buildSessionSpec(CONFIG, session.header.cwd, 'review', checkout)!
+    assert.equal(spec.argv[spec.argv.indexOf('--cd') + 1],
+      current === UNC ? '/home/ubuntu' : '/home/ubuntu/.agents/worktrees/review')
+    assert.equal(jobDirectory(checkout, 'docs'), current + '\\docs')
+    assert.equal(jobDirectory(checkout), current)
+    assert.equal(jobDirectory(checkout, '/tmp'), '/tmp')
+  }
+  current = tree.replace('Ubuntu', 'Debian')
+  assert.throws(() => sessionDirectory(ctx, session), /distribution or user/)
+  assert.equal(sessionDirectory({ get: () => undefined } as never, session), UNC)
+  assert.throws(() => sessionDirectory({ get: () => ({ get() { throw new Error('projection unavailable') } }) } as never, session),
+    /projection unavailable/)
+})
 
 test('the persistent shell states the host PTY contract', () => {
   const spec = buildSessionSpec(CONFIG, UNC, 'session-abc')

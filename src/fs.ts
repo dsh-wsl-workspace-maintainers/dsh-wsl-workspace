@@ -30,6 +30,7 @@
  * @module dsh-wsl-workspace/fs
  */
 
+import { sessionDirectory } from './shared/session-directory.ts'
 import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -140,7 +141,7 @@ export class WslFileSystem extends LocalFileSystem {
       if (agent !== undefined) initialize(agent)
     })
     ctx.on('tools/execute', (exec: ToolDispatchExecution, next: () => Promise<ToolExecutionResult>) => {
-      const cwd = exec.agent?.session.header.cwd
+      const cwd = sessionDirectory(ctx, exec.agent?.session)
       return inReferenceExecution(exec.agent?.session.id, () => this.executionCwd.run(cwd, next))
     })
     // The 9P/drvfs substrate has no hard links and no Win32 security semantics:

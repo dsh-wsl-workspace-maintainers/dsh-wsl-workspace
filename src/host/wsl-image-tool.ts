@@ -38,6 +38,7 @@
  * @module dsh-wsl-workspace/host/wsl-image-tool
  */
 
+import { sessionDirectory } from '../shared/session-directory.ts'
 import { extname } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { FsInfo, FsTarget } from '@deepseek-ai/dsh-fs'
@@ -315,7 +316,7 @@ export function apply (ctx: Context): void {
       }
       await assertImageCapableRoute(ctx, exec, args.file_path)
 
-      const cwd = exec.agent?.session?.header?.cwd
+      const cwd = sessionDirectory(ctx, exec.agent?.session)
       const target = await fs.resolve(args.file_path, {
         ...cwd === undefined ? {} : { cwd },
         ...exec.signal === undefined ? {} : { signal: exec.signal },

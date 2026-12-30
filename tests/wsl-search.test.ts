@@ -8,6 +8,7 @@
  * DSH cannot silently diverge from the WSL twin.
  */
 
+import { sessionDirectory, jobDirectory } from '../src/shared/session-directory.ts'
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -546,5 +547,22 @@ describe('apply', () => {
     const rendered = grep.output.render({ pattern: 'x' }, { matches, spill }).map(part => part.text).join('\n')
     assert.equal(rendered.includes('Full grep result stored at: spill://session/grep-results.txt. Read it with the read tool.'), true)
     assert.equal(rendered.startsWith('Found 250 of 300 matches'), true)
+  })
+})
+
+it('linked checkout lookups inherit the workspace account but never switch users on a move', () => {
+  const root = '\\\\wsl.localhost\\Ubuntu\\home\\sample'
+  const tree = root + '\\.agents\\worktrees\\first'
+  const other = root + '\\.agents\\worktrees\\second'
+  withStore({ [root]: { username: 'daemon' }, [other]: { username: 'nobody' } }, () => {
+    const session = { header: { cwd: root } }
+    let current = tree
+    const ctx = fakeContext({ workingDirectory: { get: () => current } })
+    assert.equal(resolveTarget(sessionDirectory(ctx, session), undefined)?.username, 'daemon')
+    assert.equal(resolveTarget(jobDirectory(tree, 'docs'), undefined)?.username, 'daemon')
+    assert.equal(resolveTarget(root + '\\ordinary-project', undefined)?.username, undefined)
+    current = other
+    assert.throws(() => sessionDirectory(ctx, session), /distribution or user/)
+    assert.throws(() => jobDirectory(tree, '../second'), /distribution or user/)
   })
 })

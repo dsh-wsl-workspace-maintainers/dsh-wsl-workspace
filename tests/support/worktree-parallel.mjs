@@ -30,7 +30,7 @@ export async function parallelWorktrees(ctx, fixture, call, signal, windowsRoot,
       git('init', '-q', '-b', 'main')
       git('-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-q', '-m', 'initial')
       checkouts.push({
-        root, git, mode: 'workspace-write',
+        root, git, user, linux, mode: 'workspace-write',
         change: name => run('/usr/bin/touch', '--', linux + '/' + relative + '/' + name),
         clean: name => run('/bin/rm', '--', linux + '/' + relative + '/' + name),
         present: () => git('worktree', 'list', '--porcelain').includes('worktree ' + linux + '/' + relative + '\n'),
@@ -62,6 +62,13 @@ export async function parallelWorktrees(ctx, fixture, call, signal, windowsRoot,
       await call(tool, 'enter_worktree', { name: 'same-tool', from: 'HEAD' })
       assert.equal(ctx.workingDirectory.get(tool.session), join(root, '.agents/worktrees/same-tool'))
       assert.equal(git('-C', '.agents/worktrees/same-tool', 'branch', '--show-current'), 'same-tool')
+      if (item.user) {
+        const bash = await call(tool, 'bash', { command: 'id -un; pwd -P', description: 'Check workspace account and directory' })
+        assert.equal(bash.exitCode, 0)
+        assert.deepEqual(bash.stdout.text.trim().split(/\r?\n/), [item.user, item.linux + '/.agents/worktrees/same-tool'])
+        const grep = await call(tool, 'grep', { pattern: '^gitdir:', path: '.git' })
+        assert.equal(grep.matches.length, 1)
+      }
       await call(tool, 'exit_worktree', {})
       assert.equal(ctx.workingDirectory.get(tool.session), root)
       const agent = await create('-panel')

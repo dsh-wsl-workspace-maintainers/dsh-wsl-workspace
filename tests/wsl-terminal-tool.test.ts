@@ -26,7 +26,7 @@ function sendResult(waitReason: 'stdin_read' | 'inferred_idle' | 'timeout' | 'se
 }
 
 /** A registry double that records every call and answers scripted results. */
-function harness(options: { sessions?: Snapshot[], delta?: string, result?: ReturnType<typeof sendResult>, spawnId?: string, spawnMotd?: string, spawnThrows?: string } = {}) {
+function harness(options: { directory?: () => string, sessions?: Snapshot[], delta?: string, result?: ReturnType<typeof sendResult>, spawnId?: string, spawnMotd?: string, spawnThrows?: string } = {}) {
   const calls: { method: string, args: unknown[] }[] = []
   const sessions = options.sessions ?? []
   const registry = {
@@ -67,6 +67,7 @@ function harness(options: { sessions?: Snapshot[], delta?: string, result?: Retu
     get: (key: string) => {
       if (key === 'tools') return { register: (tool: unknown) => { registered = tool as typeof registered } }
       if (key === 'terminals') return registry
+      if (key === 'workingDirectory' && options.directory) return { get: options.directory }
       return undefined
     },
     effect: (fn: () => unknown) => { fn(); return () => {} },
@@ -212,4 +213,15 @@ test('the tool registers under its own name with the action set the schema adver
   assert.equal(registered?.name, 'wsl_terminal')
   assert.deepEqual(registered?.parameters.properties.action?.enum, ['open', 'send', 'read', 'signal', 'close', 'list'])
   assert.deepEqual(registered?.parameters.required, ['action'], 'only the action is required — every other key belongs to one action')
+})
+
+test('new terminals follow the live checkout, including a relative cwd', async () => {
+  const checkout = UNC + '\\.agents\\worktrees\\review'
+  let directory = checkout
+  const { calls, tool } = harness({ directory: () => directory })
+  await tool.execute({ action: 'open', cwd: 'docs' }, exec)
+  directory = UNC
+  await tool.execute({ action: 'open' }, exec)
+  const paths = calls.filter(c => c.method === 'spawn').map(c => (c.args[1] as { cwd: string }).cwd)
+  assert.deepEqual(paths, [checkout + '\\docs', UNC])
 })

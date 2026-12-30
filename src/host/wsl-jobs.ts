@@ -25,6 +25,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import { jobDirectory, sessionDirectory } from '../shared/session-directory.ts'
 import z from '@deepseek-ai/schemastery'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 
@@ -241,7 +242,7 @@ export function startBackgroundJob(
   // tool's shell starts there: this plugin's shell provider falls back to its
   // own configured cwd (or the host process's), which in a WSL world is a
   // Windows directory the distribution cannot use.
-  const workdir = args.workdir ?? exec.agent?.session?.header?.cwd
+  const workdir = jobDirectory(sessionDirectory(ctx, exec.agent?.session), args.workdir)
   const request = {
     command: args.command,
     // A job is started precisely so it can outlive one command's timeout:

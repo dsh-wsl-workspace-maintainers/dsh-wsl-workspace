@@ -139,6 +139,9 @@ export function canonicalWslUnc(path: string): string | null {
 export function getWorkspaceUsername(uncPath: string): string | undefined {
   const key = canonicalWslUnc(uncPath)
   if (key === null) return undefined
+  // A native checkout is a child of the registered workspace. Ordinary
+  // nested projects keep their own (possibly default) account.
+  if (key.includes('\\.agents\\worktrees\\')) return worktreeUsername(key)
   const username = readStore()[key]?.username
   return username === undefined || username === '' ? undefined : username
 }

@@ -392,7 +392,6 @@ export const CLAIMS = [
     },
   }),
 
-  // ── declared reds: real, user-visible, and owed by the product ────────────────────────────
   defineClaim({
     id: 'panel-denies-run-in-background',
     // Not evaluated on a baseline without this file; see BASELINE_ABSENT.
@@ -404,17 +403,7 @@ export const CLAIMS = [
       { lang: 'zh', pattern: /后台任务/, why: 'the sentence about work that outlives a call' },
       { lang: 'en', pattern: /background job/, why: 'the sentence about work that outlives a call' },
     ],
-    debt: {
-      owed: 'src/client/locales.ts help.usage.body tells the user that `bash` has no '
-        + '`run_in_background` parameter and ignores one. `src/host/wsl-bash-tool.ts` declares the '
-        + 'parameter in `BashArgs`, puts it in the tool\'s `parameters` schema, branches on it to '
-        + 'return `kind: \'background\'`, and the same tool\'s own description tells the model to '
-        + 'pass `run_in_background: true` for work that must outlive one call. The panel contradicts '
-        + 'the tool it documents, and the model reads the other side of that contradiction.',
-      repair: 'Correct the panel sentence in both languages: drop the denial and describe the '
-        + 'parameter, as the tool description already does. Owned by whoever next touches the help '
-        + 'text — this round ships tests only, so the red is declared rather than fixed.',
-    },
+    debt: null,
     async run() {
       const declares = bashSchemaDeclaresRunInBackground()
       if (!declares) {
@@ -505,3 +494,17 @@ export const GREEN_CLAIMS = APPLICABLE_CLAIMS.filter(claim => claim.debt === nul
 
 /** The claims declared red, with what is owed and by whom. */
 export const DECLARED_RED_CLAIMS = APPLICABLE_CLAIMS.filter(claim => claim.debt !== null)
+
+/** Classify evaluated claims even when the last known discrepancy has been fixed. */
+export function classifyClaims(observations) {
+  const declared = observations.filter(o => o.declared)
+  const undeclared = observations.filter(o => !o.declared)
+  // The fourth state, and the one the header below always promised: a claim that could not be run at
+  // all. It is not a regression (nothing regressed) and it is not a debt (nobody owes it) — it is a
+  // gate that did not run, which cannot be allowed to read as agreement.
+  const unevaluable = observations.filter(o => !o.evaluated)
+  const owed = declared.filter(o => o.evaluated && !o.ok)
+  const paid = declared.filter(o => o.evaluated && o.ok)
+  const regressions = undeclared.filter(o => o.evaluated && !o.ok)
+  return { undeclared, unevaluable, owed, paid, regressions }
+}

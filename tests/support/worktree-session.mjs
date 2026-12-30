@@ -195,6 +195,20 @@ async function run() {
     }
     const panel = ctx.forgePanel
     const call = (agent, name, params) => ctx.tools.get(name).execute(params, { agent, signal })
+    if ((distro && phase !== 'denied') || phase === 'matrix') {
+      // Exercise the shipped providers against the native directory projection
+      // and subprocess service, without a model or a change to the user's profile.
+      for (const module of ['wsl-bash-tool', 'wsl-search']) {
+        const { apply } = await import('../../lib/' + module + '.js')
+        await ctx.plugin({ apply })
+      }
+    }
+    const checkShell = async (agent, directory, workdir) => {
+      if (!distro) return
+      const result = await call(agent, 'bash', { command: 'pwd -P', description: 'Check working directory', ...(workdir ? { workdir } : {}) })
+      assert.equal(result.exitCode, 0)
+      assert.equal(result.stdout.text.trim(), directory)
+    }
     if (phase === 'matrix') {
       assert.equal(process.env.GITHUB_ACTIONS, 'true', 'Use the disposable CI machine for the matrix')
       assert.equal(distro, undefined)
@@ -223,14 +237,31 @@ async function run() {
       const exit = () => call(agent, 'exit_worktree', {})
       await assert.rejects(enter({ name: 'existing', from: 'HEAD' }), { code: 'WORKTREE_ALREADY_EXISTS' })
       assert.equal(git('rev-parse', 'existing'), git('rev-parse', 'HEAD'))
+      await checkShell(agent, linux)
       const created = await enter({ name: 'tool-first', from: 'HEAD' })
       assert.equal(created.created, true)
       assert.equal(created.path, join(root, '.agents', 'worktrees', 'tool-first'))
       assert.equal(ctx.workingDirectory.get(agent.session), created.path)
+      await checkShell(agent, linux + '/.agents/worktrees/tool-first')
+      if (distro) {
+        // The ancestor is hidden. Hidden children must still stay out.
+        const folder = "docs '$(false)"
+        mkdirSync(join(created.path, folder))
+        writeFileSync(join(created.path, folder, 'probe.txt'), 'only here\n')
+        mkdirSync(join(created.path, '.hidden'))
+        writeFileSync(join(created.path, '.hidden', 'probe.txt'), 'only here\n')
+        await checkShell(agent, linux + '/.agents/worktrees/tool-first/' + folder, folder)
+        const { matches } = await call(agent, 'grep', { pattern: 'only here', include: 'probe.txt' })
+        assert.deepEqual(matches.map(m => m.path), [folder + '/probe.txt'])
+        const glob = await call(agent, 'glob', { pattern: 'probe.txt', path: folder })
+        assert.deepEqual(glob.paths, [folder + '/probe.txt'])
+      }
       assert.equal(git('-C', '.agents/worktrees/tool-first', 'branch', '--show-current'), 'tool-first')
       await exit()
       assert.equal(ctx.workingDirectory.get(agent.session), root)
+      await checkShell(agent, linux)
       assert.equal((await enter({ name: 'tool-first' })).created, false)
+      await checkShell(agent, linux + '/.agents/worktrees/tool-first')
       await exit()
       console.log('Native tools, existing branch, checkout and exit OK')
       const other = await fixture('panel-test')
@@ -253,7 +284,9 @@ async function run() {
       console.log('Forge request, cancellation, pre-step and tracked/untracked diff OK')
     } else {
       assert.equal(phase, 'restart')
-      const { session } = await fixture('panel-test', true)
+      const restored = await fixture('panel-test', true)
+      const { session } = restored
+      await checkShell(restored, linux + '/.agents/worktrees/panel-first')
       assert.equal(ctx.workingDirectory.get(session), panelPath)
       assert.match(JSON.stringify(await panel.localDiff(session, { kind: 'unstaged' }, signal)), /added\.txt/)
       await remote(session)

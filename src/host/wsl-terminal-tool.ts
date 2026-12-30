@@ -25,6 +25,7 @@
  * @module dsh-wsl-workspace/host/wsl-terminal-tool
  */
 
+import { sessionDirectory } from '../shared/session-directory.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { defineTool } from '@deepseek-ai/dsh-tools'
@@ -328,7 +329,7 @@ export function apply(ctx: Context, config?: Config): void {
       const action = args.action
 
       if (action === 'open') {
-        const cwd = backendCwd(args.cwd, owner.session?.header?.cwd)
+        const cwd = backendCwd(args.cwd, sessionDirectory(ctx, owner.session))
         const spawned = await terminals.spawn(owner, {
           // The door's own backend type, registered by the world row that names this plugin's
           // relay. The session `bash` tool never touches a PTY, so this type exists only here.
@@ -353,7 +354,7 @@ export function apply(ctx: Context, config?: Config): void {
       // reached for the keyboard has already decided it wants one, and an extra round trip
       // is exactly the "extra workload" this door exists to remove.
       if (current === undefined && action === 'send') {
-        const cwd = backendCwd(args.cwd, owner.session?.header?.cwd)
+        const cwd = backendCwd(args.cwd, sessionDirectory(ctx, owner.session))
         current = await terminals.spawn(owner, { type: 'wsl', ...cwd === undefined ? {} : { cwd } }, exec.signal)
       }
       if (current === undefined) {
