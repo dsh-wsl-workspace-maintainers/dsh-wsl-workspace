@@ -113,7 +113,7 @@ const GREP_SCRIPT = [
   'pattern=$1; include=$2; target=$3; cap=$4',
   '[ -n "$target" ] || target=.',
   'if [ -d "$target" ]; then',
-  '  cd -P -- "$target" || exit 3',
+  '  CDPATH= cd -P -- "$target" || exit 3',
   '  target=.',
   '  dir=1',
   'else',
@@ -1077,9 +1077,12 @@ function registerGrep(ctx: Context, tools: ToolsRegistryFace, config: ResolvedCo
       )
       const run = await runInDistro(argv, config.wslPath, config.timeoutMs, config.rawOutputMaxBytes, exec.signal)
       const stdout = acceptRun(run, 'grep', config.rawOutputMaxBytes)
+      // A bare grep exit 1 carries no matches and needs no path resolution.
+      // Any output still has to follow the wrapper's absolute-root protocol.
+      if (run.code === 1 && stdout.length === 0 && run.stderr.length === 0) return { matches: [] }
       const end = stdout.indexOf(0)
-      if (end < 1) throw new SearchError('Missing grep directory', 'SEARCH_FAILED')
-      const root = stdout.toString('utf8', 0, end)
+      const root = end < 0 ? '' : stdout.toString('utf8', 0, end)
+      if (!posix.isAbsolute(root)) throw new SearchError('Missing absolute grep directory', 'SEARCH_FAILED')
       const matches: GrepMatch[] = parseGrepRecords(stdout.subarray(end + 1))
         .map(record => ({ ...record, path: posix.resolve(root, record.path) }))
         .filter((record) => {
