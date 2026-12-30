@@ -366,6 +366,7 @@ test('the client half agrees with the tool half about the same session', async (
 const WORLD_REGISTRY = [
   { file: 'src/host/wsl-search.ts', probed: 'search' },
   { file: 'src/host/wsl-bash-tool.ts', probed: 'bash' },
+  { file: 'src/host/wsl-terminal-backend.ts', why: 'The PTY backend needs a registered live Agent. tests/wsl-terminal-service.test.ts checks simultaneous owners, explicit directories and cross-distribution rejection.' },
   { file: 'src/host/wsl-terminal-tool.ts', probed: 'terminal' },
   { file: 'src/host/wsl-skills.ts', probed: 'skills' },
   { file: 'src/host/wsl-worktree-context.ts', probed: 'worktree' },

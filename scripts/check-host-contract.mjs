@@ -162,6 +162,8 @@ function worlds(ownClaims) {
           sandboxPath: libPath('wsl-sandbox.js'),
           bashPath: libPath('wsl-bash-tool.js'),
           terminalTool: libPath('wsl-terminal-tool.js'),
+          terminalService: libPath('wsl-terminal-service.js'),
+          terminalBackend: libPath('wsl-terminal-backend.js'),
           mode,
         },
         libPath('wsl-search.js'),

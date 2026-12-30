@@ -127,6 +127,7 @@
     "@deepseek-ai/dsh-shell": "*",
     "@deepseek-ai/dsh-subprocess": "*",
     "@deepseek-ai/dsh-terminal": "*",
+    "@deepseek-ai/dsh-terminal-bash": "*",
     "@deepseek-ai/dsh-timeout": "*",
     "@deepseek-ai/dsh-tool-fs-search": "*",
     "@deepseek-ai/dsh-tools": "*",
@@ -154,6 +155,9 @@
       "optional": true
     },
     "@deepseek-ai/dsh-terminal": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-terminal-bash": {
       "optional": true
     },
     "@deepseek-ai/dsh-timeout": {

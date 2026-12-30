@@ -50,6 +50,7 @@ export default defineConfig([
       'wsl-terminal-tool': 'src/host/wsl-terminal-tool.ts',
       // The door's isolated terminal registry, whose owner-activity fence would otherwise
       // make a WSL session's permission mode unswitchable (issue #70).
+      'wsl-terminal-backend': 'src/host/wsl-terminal-backend.ts',
       'wsl-terminal-service': 'src/host/wsl-terminal-service.ts',
       // And the world's own image read, mounted beside the `tool-fs` row whose `read_image`
       // registration cannot reach this realm (issue #54).

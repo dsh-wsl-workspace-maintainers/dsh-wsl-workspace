@@ -986,7 +986,7 @@ async function waitForSubprocess(ctx: Context): Promise<SubprocessProbeFace | un
 async function materializeVariants(
   agentPresets: AgentPresetsService,
   dshHome: string,
-  paths: { shell: string; fs: string; relay: string; node: string; sandbox: string; search: string; jobs: string; bashTool: string; terminalTool: string; terminalService: string; image: string; subprocess: string; shellMode: 'session' | 'pty' },
+  paths: { shell: string; fs: string; relay: string; node: string; sandbox: string; search: string; jobs: string; bashTool: string; terminalTool: string; terminalService: string; terminalBackend: string; image: string; subprocess: string; shellMode: 'session' | 'pty' },
   persistentShell: boolean,
   track: (dispose: unknown) => void,
   generation: number,
@@ -1100,7 +1100,7 @@ async function materializeOne(
   agentPresets: AgentPresetsService,
   preset: AgentPresetRosterEntry,
   userRoot: string,
-  paths: { shell: string; fs: string; relay: string; node: string; sandbox: string; search: string; jobs: string; bashTool: string; terminalTool: string; terminalService: string; image: string; subprocess: string; shellMode: 'session' | 'pty' },
+  paths: { shell: string; fs: string; relay: string; node: string; sandbox: string; search: string; jobs: string; bashTool: string; terminalTool: string; terminalService: string; terminalBackend: string; image: string; subprocess: string; shellMode: 'session' | 'pty' },
   persistentShell: boolean,
   track: (dispose: unknown) => void,
   generated: Set<string>,
@@ -1116,6 +1116,7 @@ async function materializeOne(
     bashPath: paths.bashTool,
     terminalTool: paths.terminalTool,
     terminalService: paths.terminalService,
+    terminalBackend: paths.terminalBackend,
     mode: paths.shellMode,
   } : undefined, paths.search, paths.jobs, paths.image, { dropSubagentDelegation: dropSubagentDelegation && !usesDeclarations, subprocessPath: process.env.DSH_WSL_SUBPROCESS === '1' ? paths.subprocess : undefined })
   // 0.1.7-alpha.1+ publishes a variant as a declaration row (the composition is
@@ -1221,6 +1222,7 @@ export function apply(ctx: Context, config: Config): void {
   // The door's terminal registry: a subclass that disables the host PTY fence only in
   // this isolated realm, so a WSL session can still switch permission modes (issue #70).
   const terminalServicePath = join(packageRoot, 'lib', 'wsl-terminal-service.js').replace(/\\/g, '/')
+  const terminalBackendPath = join(packageRoot, 'lib', 'wsl-terminal-backend.js').replace(/\\/g, '/')
   const sandboxPath = join(packageRoot, 'lib', 'wsl-sandbox.js').replace(/\\/g, '/')
   // The in-distribution `grep`/`glob` twin that replaces the host search suite.
   const searchPath = join(packageRoot, 'lib', 'wsl-search.js').replace(/\\/g, '/')
@@ -1343,6 +1345,7 @@ export function apply(ctx: Context, config: Config): void {
           bashTool: bashToolPath,
           terminalTool: terminalToolPath,
           terminalService: terminalServicePath,
+          terminalBackend: terminalBackendPath,
           image: imagePath,
           subprocess: subprocessPath,
           shellMode,

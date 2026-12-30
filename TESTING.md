@@ -14,6 +14,8 @@ On same-repository public PRs, CI uses the event head as the expected commit and
 The separate parallel test uses a custom pool, a legacy UNC spelling, conflicting host settings,
 two WSL distributions and a native Windows control. Restricted WSL commands require Landlock.
 
+The terminal service suite exercises the pinned Bash backend and records the spawn requests for simultaneous owners using one directory. For the real ConPTY check, open terminals from two differently registered Linux accounts at the same accessible directory outside both checkouts. Verify `id -un`, `pwd -P` and `$DSH_WSL_USER` in each, then close both.
+
 ## Idle refresh on WSL2
 
 On a Windows machine with WSLg enabled, set `DSH_TEST_WSL_DISTRO` to the name of an unused, stopped test distribution and run `npm run test:wsl-idle`. The test refuses an active distribution. It creates a temporary tree under `/tmp`, measures discovery at the 4096-directory limit, checks external edits after 61 seconds, waits for natural shutdown and repeats reads using a stale positive status. It checks for share access and wakeups before explicitly restarting the guest to verify recovery. Cleanup removes only its own fixture.

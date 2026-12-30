@@ -103,12 +103,12 @@
           },
           {
             "id": "pty",
-            "name": "@deepseek-ai/dsh-terminal",
+            "name": "lib/wsl-terminal-service.js",
             "claims": []
           },
           {
             "id": "terminal-wsl",
-            "name": "@deepseek-ai/dsh-terminal-bash",
+            "name": "lib/wsl-terminal-backend.js",
             "claims": []
           },
           {
@@ -170,7 +170,7 @@
           },
           {
             "id": "terminal-wsl",
-            "name": "@deepseek-ai/dsh-terminal-bash",
+            "name": "lib/wsl-terminal-backend.js",
             "claims": []
           },
           {
@@ -249,12 +249,12 @@
           },
           {
             "id": "pty",
-            "name": "@deepseek-ai/dsh-terminal",
+            "name": "lib/wsl-terminal-service.js",
             "claims": []
           },
           {
             "id": "terminal-wsl",
-            "name": "@deepseek-ai/dsh-terminal-bash",
+            "name": "lib/wsl-terminal-backend.js",
             "claims": []
           },
           {
@@ -331,7 +331,7 @@
           },
           {
             "id": "terminal-wsl",
-            "name": "@deepseek-ai/dsh-terminal-bash",
+            "name": "lib/wsl-terminal-backend.js",
             "claims": []
           },
           {
@@ -395,12 +395,12 @@
           },
           {
             "id": "pty",
-            "name": "@deepseek-ai/dsh-terminal",
+            "name": "lib/wsl-terminal-service.js",
             "claims": []
           },
           {
             "id": "terminal-wsl",
-            "name": "@deepseek-ai/dsh-terminal-bash",
+            "name": "lib/wsl-terminal-backend.js",
             "claims": []
           },
           {
@@ -462,7 +462,7 @@
           },
           {
             "id": "terminal-wsl",
-            "name": "@deepseek-ai/dsh-terminal-bash",
+            "name": "lib/wsl-terminal-backend.js",
             "claims": []
           },
           {
@@ -541,12 +541,12 @@
           },
           {
             "id": "pty",
-            "name": "@deepseek-ai/dsh-terminal",
+            "name": "lib/wsl-terminal-service.js",
             "claims": []
           },
           {
             "id": "terminal-wsl",
-            "name": "@deepseek-ai/dsh-terminal-bash",
+            "name": "lib/wsl-terminal-backend.js",
             "claims": []
           },
           {
@@ -623,7 +623,7 @@
           },
           {
             "id": "terminal-wsl",
-            "name": "@deepseek-ai/dsh-terminal-bash",
+            "name": "lib/wsl-terminal-backend.js",
             "claims": []
           },
           {
@@ -702,12 +702,12 @@
           },
           {
             "id": "pty",
-            "name": "@deepseek-ai/dsh-terminal",
+            "name": "lib/wsl-terminal-service.js",
             "claims": []
           },
           {
             "id": "terminal-wsl",
-            "name": "@deepseek-ai/dsh-terminal-bash",
+            "name": "lib/wsl-terminal-backend.js",
             "claims": []
           },
           {
@@ -784,7 +784,7 @@
           },
           {
             "id": "terminal-wsl",
-            "name": "@deepseek-ai/dsh-terminal-bash",
+            "name": "lib/wsl-terminal-backend.js",
             "claims": []
           },
           {

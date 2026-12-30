@@ -66,14 +66,8 @@ function resolveDistro(registered: string | undefined): string {
 /**
  * The Linux user this shell runs as, when one is configured and safe for `wsl.exe -u`.
  *
- * A registered account takes precedence over ambient state. The process environment
- * is normally empty: the host builds this child's environment itself, and its
- * `scrubbedParentEnv()` drops every `DSH_*` variable, so the per-session fact the plugin
- * publishes never arrives here. What does survive is the workspace store the dialog writes —
- * the same file the one-shot executor and the session `bash` read — and it is keyed by the
- * very cwd this relay was started in. Measured 2026-10-06 under the real backend: with only
- * the environment consulted, a PTY shell came up as the distribution's default user even
- * when the workspace named another one.
+ * A bound terminal uses its own session, including an explicit default user.
+ * Standalone probes and older presets fall back to a registration at the cwd.
  * @param distro - the selected launch distribution.
  * @param storedUser - the username stored for this workspace, if any.
  * @returns the username, or undefined for the distribution default user.
@@ -87,7 +81,13 @@ function resolveUser(distro: string, storedUser: string | undefined): string | u
 
 const cwd = process.cwd()
 const host = hostDirectory(cwd)
-const stored = host?.distro ? { distro: host.distro, username: worktreeUsername(cwd) } : workspaceTarget(cwd)
+const bound = process.env.DSH_WSL_PTY_BOUND === '1'
+const sessionDistro = process.env.DSH_WSL_DISTRO
+if (bound && (!sessionDistro || (host?.distro && !sameDistro(host.distro, sessionDistro)))) {
+  fail('terminal directory and owner distribution do not agree')
+}
+const stored = bound ? { distro: sessionDistro, username: process.env.DSH_WSL_USER }
+  : host?.distro ? { distro: host.distro, username: worktreeUsername(cwd) } : workspaceTarget(cwd)
 const distro = resolveDistro(stored.distro)
 const user = resolveUser(distro, sameDistro(stored.distro, distro) ? stored.username : undefined)
 // The PTY's cwd is what `wsl.exe` inherits; it accepts both the UNC form of its
@@ -95,6 +95,7 @@ const user = resolveUser(distro, sameDistro(stored.distro, distro) ? stored.user
 // through unchanged and only the login shell's `cd` needs the Linux spelling.
 const linuxCwd = host?.linuxPath
 const ready = bridgeReadiness(process.env)
+delete ready.DSH_WSL_PTY_BOUND
 setShellTarget(ready, distro, user)
 const env = bridgeEnv(ready, ['DSH_WSL_DISTRO', 'DSH_WSL_USER'])
 // The login pass can rewrite the readiness contract — a distribution whose profile turns

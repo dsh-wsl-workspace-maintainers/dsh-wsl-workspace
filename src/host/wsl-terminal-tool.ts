@@ -166,10 +166,10 @@ const READ_LINES = 40
  * @param sessionCwd - the session workspace path.
  * @returns the backend cwd, or undefined to let the backend use the session workspace.
  */
-export function backendCwd(requested: string | undefined, sessionCwd: string | undefined): string | undefined {
+export function backendCwd(requested: string | undefined, sessionCwd: string | undefined, root = sessionCwd): string | undefined {
   if (requested === undefined || requested === '') return sessionCwd
   const unc = sessionCwd === undefined ? null : parseWslUnc(sessionCwd)
-  const stored = unc === null && sessionCwd !== undefined ? getWindowsWorkspace(sessionCwd) : undefined
+  const stored = unc === null && root !== undefined ? getWindowsWorkspace(root) : undefined
   const distro = unc !== null ? unc.distro : stored?.distro
   const explicit = parseWslUnc(requested)
   if (explicit && distro && !sameDistro(explicit.distro, distro)) {
@@ -333,7 +333,7 @@ export function apply(ctx: Context, config?: Config): void {
       const action = args.action
 
       if (action === 'open') {
-        const cwd = backendCwd(args.cwd, sessionDirectory(ctx, owner.session))
+        const cwd = backendCwd(args.cwd, sessionDirectory(ctx, owner.session), owner.session?.header?.cwd)
         const spawned = await terminals.spawn(owner, {
           // The door's own backend type, registered by the world row that names this plugin's
           // relay. The session `bash` tool never touches a PTY, so this type exists only here.
@@ -358,7 +358,7 @@ export function apply(ctx: Context, config?: Config): void {
       // reached for the keyboard has already decided it wants one, and an extra round trip
       // is exactly the "extra workload" this door exists to remove.
       if (current === undefined && action === 'send') {
-        const cwd = backendCwd(args.cwd, sessionDirectory(ctx, owner.session))
+        const cwd = backendCwd(args.cwd, sessionDirectory(ctx, owner.session), owner.session?.header?.cwd)
         current = await terminals.spawn(owner, { type: 'wsl', ...cwd === undefined ? {} : { cwd } }, exec.signal)
       }
       if (current === undefined) {

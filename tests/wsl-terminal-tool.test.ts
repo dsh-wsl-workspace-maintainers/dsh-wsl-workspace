@@ -10,6 +10,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
+import { workspaceStore } from './support/workspace-store.ts'
 import { apply, backendCwd, pickSession, settleNote } from '../src/host/wsl-terminal-tool.ts'
 
 /** One published session, as the registry reports it. */
@@ -225,4 +226,15 @@ test('new terminals follow the live checkout, including a relative cwd', async (
   await tool.execute({ action: 'open' }, exec)
   const paths = calls.filter(c => c.method === 'spawn').map(c => (c.args[1] as { cwd: string }).cwd)
   assert.deepEqual(paths, [checkout + '\\docs', UNC])
+})
+
+test('the drive registration belongs to the original workspace after a checkout move', async t => {
+  workspaceStore(t, { 'd:\\project': { distro: 'Ubuntu', username: 'first' } })
+  const root = 'D:\\Project'
+  const { calls, tool } = harness({ directory: () => root + '\\trees\\feature' })
+  const owner = { agent: { id: 'one', session: { header: { cwd: root } } } }
+  await tool.execute({ action: 'open', cwd: '/srv/shared' }, owner)
+  assert.equal((callArgs(calls, 'spawn')[1] as { cwd: string }).cwd, '\\\\wsl.localhost\\Ubuntu\\srv\\shared')
+  await assert.rejects(tool.execute({ action: 'open', cwd: '//wsl$/Debian/tmp' }, owner), /Debian.*Ubuntu/)
+  assert.equal(calls.length, 1)
 })

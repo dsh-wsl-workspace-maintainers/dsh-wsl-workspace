@@ -535,7 +535,7 @@ test('an explicit watch setting wins', () => {
 
 test('the session tier mounts the pipe tool and the keyboard door, never the host tool', () => {
   const out = transformPresetForWsl(STANDARD_LIKE, SHELL, FS,
-    { relayPath: RELAY, nodePath: NODE, sandboxPath: SANDBOX, bashPath: BASH, terminalTool: TERMINAL, terminalService: TERMINAL_SERVICE, mode: 'session' }, SEARCH, 'D:/plugin/lib/wsl-jobs.js')
+    { relayPath: RELAY, nodePath: NODE, sandboxPath: SANDBOX, bashPath: BASH, terminalTool: TERMINAL, terminalService: TERMINAL_SERVICE, terminalBackend: 'D:/plugin/lib/wsl-terminal-backend.js', mode: 'session' }, SEARCH, 'D:/plugin/lib/wsl-jobs.js')
   assert.ok(out.includes(`- id: bash-wsl\n      name: '${BASH}'`), 'our bash tool row is mounted')
   assert.ok(!out.includes('dsh-tool-bash-persistent'), 'the host persistent tool is gone — it is the thing that hangs')
   assert.ok(!out.includes(`'@deepseek-ai/dsh-tool-bash'`), 'the one-shot bash is replaced, not added beside it')
@@ -544,6 +544,7 @@ test('the session tier mounts the pipe tool and the keyboard door, never the hos
   // but with this plugin's tool at the keyboard instead of the host tool whose completion check hangs.
   assert.ok(out.includes('    - id: terminal-door'), 'the door group is mounted beside the pipe shell')
   assert.ok(out.includes('- id: terminal-wsl'), 'the door uses the host PTY backend')
+  assert.ok(out.includes("name: 'D:/plugin/lib/wsl-terminal-backend.js'"), 'the backend binds the owner before starting the relay')
   assert.ok(out.includes(`name: '${TERMINAL_SERVICE}'`), 'and this realm\'s fence-free terminal registry (issue #70)')
   assert.ok(!out.includes("name: '@deepseek-ai/dsh-terminal'"), 'the host registry is not mounted in the door realm')
   assert.ok(out.includes(`name: '${TERMINAL}'`), 'the door row points at this installation\'s tool')

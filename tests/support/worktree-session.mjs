@@ -109,6 +109,16 @@ async function run() {
     const pending = await ctx.worktrees.cleanupOf(id, null)
     assert.ok(pending, 'native archive cleanup was not scheduled')
     const result = await ctx.worktrees.cleanupOf(id, pending.revision)
+    if (result.status === 'failed') {
+      // The native service reports only a status. Keep arbitrary paths, Git
+      // stderr and environment data out of the public Actions log.
+      const entry = ctx.logger.buffer.findLast(({ args }) => String(args[0]).includes('cleanup of its worktree'))
+      const error = entry?.args.at(-1)
+      const message = String(error?.message ?? error)
+      const hint = message.match(/worktree command failed \([-\w]+\)|not canonical|Ambiguous legacy worktree listing|permission denied|timed out|invalid argument|unable to access|not a git repository|no such file or directory|dubious ownership|broken pipe|instance is terminating|WSL\/[A-Za-z0-9_/]+/i)
+      const code = value => /^[A-Z0-9_]{1,48}$/.test(String(value)) ? value : undefined
+      console.error('Archive inspection failed', code(error?.code), code(error?.cause?.code), hint?.[0])
+    }
     assert.equal(result.status, expected)
     assert.equal(existsSync(panelPath), expected === 'retained')
     assert.equal(git('rev-parse', '--verify', 'refs/heads/panel-first'), git('rev-parse', 'HEAD'))
