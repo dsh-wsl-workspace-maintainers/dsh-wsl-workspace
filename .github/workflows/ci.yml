@@ -159,11 +159,9 @@ jobs:
         with:
           path: ci/deps/node_modules
           key: pinned-deps-${{ runner.os }}-${{ hashFiles('ci/deps/package-lock.json') }}
-      - name: install root pins, isolated npm host and real Ubuntu WSL2 in parallel
+      - name: Install pins and isolated host, test native Windows worktrees and Forge, prepare Ubuntu
         id: prepare
         run: ./acceptance/prepare-core.ps1
-      - name: Native Windows worktree tools and Forge panel
-        run: npm run test:worktree
       - name: provision Ubuntu-24.04 when direct import is unavailable
         if: steps.prepare.outputs.imported != 'true'
         uses: Vampire/setup-wsl@v3
@@ -182,7 +180,13 @@ jobs:
         run: ./acceptance/run-l3.ps1 -Root "$PWD"
       # Only the disposable runner provisions a second distribution. Keep
       # the existing L2 and L3 defaults untouched until those probes finish.
-      - name: Add a second Ubuntu for simultaneous worktree sessions
+      - name: Import the verified Ubuntu 22.04 image as the second WSL2 guest
+        if: steps.prepare.outputs.jammy == 'true'
+        run: |
+          . ./acceptance/lib/ubuntu-image.ps1
+          Import-UbuntuImage -Release '22.04'
+      - name: Add Ubuntu 22.04 when its image is unavailable
+        if: steps.prepare.outputs.jammy != 'true'
         uses: Vampire/setup-wsl@v3
         with:
           distribution: Ubuntu-22.04
@@ -190,7 +194,7 @@ jobs:
           use-cache: 'false'
       - name: Concurrent worktrees in two WSL2 distributions and Windows
         run: |
-          # The 22.04 Store launcher registers "Ubuntu". Check both the
+          # Both 22.04 paths register "Ubuntu". Check both the
           # WSL generation and guest release instead of trusting the label.
           $guests = [ordered]@{'Ubuntu-24.04' = '24.04'; 'Ubuntu' = '22.04'}
           foreach ($distro in $guests.Keys) {
@@ -208,15 +212,27 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Missing guest Git' }
           }
           # Verify the actual guest has no Linux Node. Exercise native allocation,
-          # denied grants, reload and restoration before the concurrent matrix.
+          # denied grants, reload and restoration in an independent profile.
           wsl.exe -d Ubuntu --cd /tmp --exec /bin/sh -ec 'PATH=/usr/bin:/bin; test ! -e /usr/bin/node && ! command -v node'
           if ($LASTEXITCODE -ne 0) { throw 'Expected Ubuntu 22.04 without Linux Node' }
-          $env:DSH_TEST_WSL_DISTRO = 'Ubuntu'
-          npm run test:worktree
-          if ($LASTEXITCODE -ne 0) { throw 'Ubuntu 22.04 worktree lifecycle failed' }
-          Remove-Item Env:DSH_TEST_WSL_DISTRO
-          $env:DSH_TEST_WORKTREE_MATRIX = '1'
-          npm run test:worktree
+          # Each process creates its own DSH_HOME, guest directories and
+          # ephemeral server. Never change users or the default guest globally.
+          $matrix = Start-Job -WorkingDirectory $PWD -ScriptBlock {
+            $ErrorActionPreference = 'Stop'
+            $env:DSH_TEST_WORKTREE_MATRIX = '1'
+            npm.cmd run test:worktree 2>&1 | Out-String -Stream
+            if ($LASTEXITCODE) { throw 'Concurrent worktree matrix failed' }
+          }
+          try {
+            $env:DSH_TEST_WSL_DISTRO = 'Ubuntu'
+            npm run test:worktree
+            $lifecycle = $LASTEXITCODE
+            Receive-Job -Job $matrix -Wait -ErrorAction Stop
+            if ($matrix.State -ne 'Completed') { throw 'Concurrent worktree matrix did not complete' }
+            if ($lifecycle) { throw 'Ubuntu 22.04 worktree lifecycle failed' }
+          } finally {
+            Remove-Job -Job $matrix -Force
+          }
       - name: Fetch the selected public PR branch in restricted WSL and reopen it
         if: github.event_name == 'pull_request' && !github.event.repository.private && github.event.pull_request.head.repo.full_name == github.repository
         env:

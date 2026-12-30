@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { detachedSession } from '../../tests/support/profile-fixture.mjs'
 import { load } from './plane.mjs'
 import {
   distro, frame, hostContext, linuxHome, mount, mountSession, mountShell,
@@ -33,11 +34,12 @@ if (tool === undefined) {
 
 // Keep agent scopes separate. An effect runs setup immediately and the
 // agent-ending cell must find and invoke the returned disposer.
-function makeOwner(id) {
+async function makeOwner(id) {
   const collected = []
   return {
     id, disposers: collected,
-    session: { id: `${id}-session`, cwd: sessionCwd, header: { cwd: sessionCwd, id: `${id}-session` } },
+    // The native workingDirectory service projects the session's event history.
+    session: await detachedSession(ctx, `${id}-session`, sessionCwd),
     ctx: {
       on: () => () => {},
       effect: (setup) => {
@@ -48,7 +50,7 @@ function makeOwner(id) {
     },
   }
 }
-const owner = makeOwner('agent-bash-session')
+const owner = await makeOwner('agent-bash-session')
 
 // WSL1 can consume the entire keyboard deadline. Sharing one abort
 // signal across the file used to cut off 28 later checks on that kernel.
@@ -449,7 +451,7 @@ try {
     `rss=${rssKb} kB (bound 20480, measured floor 3372)`)
 
   // Two owners start at the same location. Only A has changed its shell state.
-  const ownerB = makeOwner('agent-bash-session-b')
+  const ownerB = await makeOwner('agent-bash-session-b')
   await call('cd /tmp && export DSHISO=from_A_$(( 6 * 7 ))')
   const foreign = await call('pwd; echo ISO=[$DSHISO]', {}, ownerB)
   check('a second agent does not inherit the first one’s directory or exports',
