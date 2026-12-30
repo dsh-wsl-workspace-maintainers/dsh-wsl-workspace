@@ -22,7 +22,7 @@ export function deferred(flush, wrap = value => value) {
   return { promise, release }
 }
 
-export function observable(getSnapshot) {
+export function observable(getSnapshot, flush) {
   const listeners = new Set()
   function subscribe(fn) {
     listeners.add(fn)
@@ -30,6 +30,7 @@ export function observable(getSnapshot) {
   }
   function notify() {
     for (const listener of [...listeners]) listener()
+    return flush?.()
   }
-  return { list: { getSnapshot, subscribe }, notify }
+  return { list: { getSnapshot, subscribe }, notify, subscribers: () => listeners.size }
 }

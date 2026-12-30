@@ -6,8 +6,9 @@ import { tmpdir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { hostRoots, packageManifest, repoRoot } from './support/host-closure.mjs'
+import { fail } from '../scripts/gate-files.mjs'
 import { checks } from './support/checks.mjs'
-import { already, boot, declarations, variantPath, waitFor, write } from './support/plugin-host.mjs'
+import { already, boot, declarations, findRow, variantPath, waitFor, write } from './support/plugin-host.mjs'
 import {
   compose, dataExport, dataPreset, fs, minimalPreset, pty, pwsh, skill, source, standardPersona, winDisabled,
 } from './support/preset-source.ts'
@@ -15,7 +16,6 @@ import {
 const NAME = 'HOST PROFILE ISOLATION'
 const isWin = process.platform === 'win32'
 const [, depsModules] = hostRoots()
-const conflictModules = join(repoRoot, 'ci', 'deps-conflict', 'node_modules')
 const report = checks(NAME)
 const { check } = report
 // A healthy Windows boot can report that no subprocess service was available.
@@ -38,15 +38,13 @@ const INCLUDE_NAME = 'cordis-plugin-include'
 
 const versionOf = dir => existsSync(join(dir, 'package.json')) ? packageManifest(dir).version : null
 const YAML4_DIR = join(depsModules, 'js-yaml')
-const YAML5_DIR = join(conflictModules, 'js-yaml')
-const YAML4 = versionOf(YAML4_DIR)
-const YAML5 = versionOf(YAML5_DIR)
+const YAML5_DIR = join(repoRoot, 'ci', 'deps-conflict', 'node_modules', 'js-yaml')
+const [YAML4, YAML5] = [YAML4_DIR, YAML5_DIR].map(versionOf)
 if (YAML4 === null || YAML5 === null) {
-  console.error(`${NAME} NOT VERIFIED — this file needs a 4.x copy under ci/deps AND the hostile copy under`
-    + ` ci/deps-conflict (measured: ci/deps js-yaml=${YAML4 ?? 'MISSING'}, ci/deps-conflict js-yaml=${YAML5 ?? 'MISSING'})`)
-  console.error('  repair direction: run `node ci/install-pinned.mjs`. It refuses rather than skipping, because an')
-  console.error('  arm without the hostile major cannot answer the question that arm was built to ask.')
-  process.exit(1)
+  fail(`${NAME} NOT VERIFIED — this file needs a 4.x copy under ci/deps AND the hostile copy under`
+    + ` ci/deps-conflict (measured: ci/deps js-yaml=${YAML4 ?? 'MISSING'}, ci/deps-conflict js-yaml=${YAML5 ?? 'MISSING'})\n`
+    + '  repair direction: run `node ci/install-pinned.mjs`. It refuses rather than skipping, because an\n'
+    + '  arm without the hostile major cannot answer the question that arm was built to ask.')
 }
 
 // These are the caret ranges the plugin manifest uses. Refuse unknown shapes.
@@ -93,8 +91,8 @@ function buildArm(spec) {
   cpSync(join(repoRoot, 'package.json'), join(pkgDir, 'package.json'))
   cpSync(join(repoRoot, 'lib'), join(pkgDir, 'lib'), { recursive: true })
 
-  for (const name of HOST_PACKAGES) link(join(depsModules, '@deepseek-ai', name), join(nm, '@deepseek-ai', name))
-  if (spec.include) link(join(depsModules, '@deepseek-ai', INCLUDE_NAME), join(nm, '@deepseek-ai', INCLUDE_NAME))
+  const packages = spec.include ? [...HOST_PACKAGES, INCLUDE_NAME] : HOST_PACKAGES
+  for (const name of packages) link(join(depsModules, '@deepseek-ai', name), join(nm, '@deepseek-ai', name))
   link(COPIES[spec.hoisted], join(nm, 'js-yaml'))
 
   // Play installer for the plugin's OWN declared dependencies, reading the copied
@@ -104,9 +102,8 @@ function buildArm(spec) {
     const forced = spec.nested === '5' && name === 'js-yaml' ? YAML5_DIR : null
     const pick = forced ?? Object.values(COPIES).find(dir => satisfies(range, versionOf(dir)) === true)
     if (pick === undefined) {
-      console.error(`${NAME} NOT VERIFIED — the manifest declares ${name}@${range} and no local copy satisfies it`
+      fail(`${NAME} NOT VERIFIED — the manifest declares ${name}@${range} and no local copy satisfies it`
         + ` (4.x=${YAML4}, hostile=${YAML5})`)
-      process.exit(1)
     }
     link(pick, join(pkgDir, 'node_modules', name))
   }
@@ -126,8 +123,9 @@ function inside(child, parent) {
   } catch { return false }
 }
 
+const load = file => import(pathToFileURL(file).href)
 async function runArm(arm, failFor) {
-  const { apply } = await import(pathToFileURL(arm.entry).href)
+  const { apply } = await load(arm.entry)
   process.env.DSH_HOME = arm.home
   const { registered, agentPresets } = declarations(SOURCES, [already], failFor)
   const captured = []
@@ -181,7 +179,7 @@ function attempt(specifier) {
 export const yaml = attempt('js-yaml')
 export const include = attempt('@deepseek-ai/cordis-plugin-include')
 `)
-  return import(pathToFileURL(file).href)
+  return load(file)
 }
 
 // The pinned Host schema, for the equivalence control. Resolved out of ci/deps by
@@ -189,14 +187,13 @@ export const include = attempt('@deepseek-ai/cordis-plugin-include')
 const includeDir = join(depsModules, '@deepseek-ai', INCLUDE_NAME)
 const includeEntry = join(includeDir, packageManifest(includeDir).main ?? 'lib/index.js')
 if (!existsSync(includeEntry)) {
-  console.error(`${NAME} NOT VERIFIED — the pinned Host schema is not where its own manifest says it is (${includeEntry})`)
-  process.exit(1)
+  fail(`${NAME} NOT VERIFIED — the pinned Host schema is not where its own manifest says it is (${includeEntry})`)
 }
-const hostIncludeModule = await import(pathToFileURL(includeEntry).href)
+const hostIncludeModule = await load(includeEntry)
 const hostEntryListSchema = hostIncludeModule.entryListSchema ?? hostIncludeModule.default?.entryListSchema
 const hostParseEntryYaml = hostIncludeModule.parseEntryYaml ?? hostIncludeModule.default?.parseEntryYaml
 const esm = join(YAML4_DIR, 'dist', 'js-yaml.mjs')
-const yaml4 = await import(pathToFileURL(existsSync(esm) ? esm : join(YAML4_DIR, 'index.js')).href)
+const yaml4 = await load(existsSync(esm) ? esm : join(YAML4_DIR, 'index.js'))
 
 // ── the arms ───────────────────────────────────────────────────────────────
 const ARMS = [
@@ -209,10 +206,15 @@ const ARMS = [
 ]
 
 const EXPECTED_IDS = 'wsl-data,wsl-minimal,wsl-standard'
-// Arm 4 poisons the FIRST source on purpose: with the last one poisoned an aborted
-// loop still leaves the earlier registrations behind, and "all or nothing" would
-// measure green on the very shape it is supposed to reproduce.
+// Poison the first source. A loop that stops on the first error must lose both subsequent variants.
 const ARM4_IDS = 'wsl-data,wsl-minimal'
+
+function* providers(rows) {
+  for (const row of rows ?? []) {
+    if (typeof row.name === 'string' && row.name.startsWith('file://')) yield row
+    if (Array.isArray(row.config)) yield* providers(row.config)
+  }
+}
 
 for (const spec of ARMS) {
   const arm = buildArm(spec)
@@ -276,40 +278,24 @@ for (const spec of ARMS) {
   }
 
   if (spec.n === 0) {
-    // ── A4: the inlined dialect has to be the Host's dialect, not a self-consistent
-    // paraphrase of it. Compare the rows the pinned Host schema produces for the same
-    // source document against the rows the product published, for every id both carry.
+    // Compare the pinned Host's schema against the rows published under the same ids.
     const hostRows = typeof hostParseEntryYaml === 'function'
       ? hostParseEntryYaml(STANDARD_SRC)
       : yaml4.load(STANDARD_SRC, { schema: hostEntryListSchema })
-    const standard = outcome.registered.find(d => d.id === 'wsl-standard')
-    const productRows = standard?.plugins ?? []
-    const pairs = hostRows.filter(host => productRows.some(p => p.id === host.id))
+    const productRows = findRow(outcome.registered, 'wsl-standard')?.plugins ?? []
+    const pairs = hostRows.map(host => [host, findRow(productRows, host.id)]).filter(([, product]) => product)
     check(pairs.length > 0, `A4 some source row survives the transform, so the dialect comparison is not vacuous (pairs: ${pairs.length})`)
-    const mismatched = pairs.filter(host => {
-      const product = productRows.find(p => p.id === host.id)
-      return JSON.stringify(product.disabled ?? null) !== JSON.stringify(host.disabled ?? null)
-    })
+    const mismatched = pairs.filter(([host, product]) =>
+      JSON.stringify(product.disabled ?? null) !== JSON.stringify(host.disabled ?? null))
     check(mismatched.length === 0,
-      `A4 the pinned Host schema and the product emit the same nodes for the same rows (differing: ${mismatched.map(r => r.id).join(',') || 'none'})`)
+      `A4 the pinned Host schema and the product emit the same nodes for the same rows (differing: ${mismatched.map(([host]) => host.id).join(',') || 'none'})`)
 
-    // ── A5: the failure must not be allowed to move one step later. Every provider row
-    // a declaration names by file: URL is imported the way the registry would import it.
-    const fileRows = []
-    const walk = (rows) => {
-      for (const row of rows ?? []) {
-        if (typeof row.name === 'string' && row.name.startsWith('file://')) fileRows.push(row)
-        if (Array.isArray(row.config)) walk(row.config)
-      }
-    }
-    for (const definition of outcome.registered) walk(definition.plugins)
+    // Import every nested file URL in declaration order. A missing provider must name the exact row.
+    const fileRows = outcome.registered.flatMap(def => [...providers(def.plugins)])
     const unimportable = []
     for (const row of fileRows) {
-      try {
-        await import(row.name)
-      } catch (error) {
-        unimportable.push(`${row.id}: ${error.code ?? error.message}`)
-      }
+      try { await import(row.name) }
+      catch (error) { unimportable.push(`${row.id}: ${error.code ?? error.message}`) }
     }
     check(fileRows.length > 0 && unimportable.length === 0,
       `A5 every file: provider row the declarations name imports from inside the arm (${fileRows.length} row(s)${unimportable.length ? `; failed: ${unimportable.join(' | ')}` : ''})`)
@@ -317,8 +303,7 @@ for (const spec of ARMS) {
     check(failures === 0, `A0c the control arm says nothing on a healthy frame (failure lines: ${failures}, diagnostics: ${outcome.captured.length - failures})`)
   }
 
-  // A red has to carry its own reason: what the product wrote is the measurement, and
-  // without it a red line only says "a count was short".
+  // Include the recorded product diagnostics on any failing arm.
   if (report.failures > armFailuresAt) {
     console.log(outcome.captured.length > 0
       ? `# arm ${spec.n}: the product said —\n#${outcome.captured.join('\n#')}`
@@ -326,9 +311,7 @@ for (const spec of ARMS) {
   }
 }
 
-// ── the sink is not decoration ─────────────────────────────────────────────
-// Every "nothing was captured" above only means something if the sink demonstrably
-// records a line when the product writes one. This arm makes the product write one.
+// Positive control for empty diagnostics on the healthy arms.
 {
   const probe = buildArm({ n: 9, include: true, hoisted: '4' })
   const outcome = await runArm(probe, 'standard')

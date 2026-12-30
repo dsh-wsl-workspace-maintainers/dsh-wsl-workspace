@@ -4,45 +4,46 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { hostModule } from './host-closure.mjs'
 
-function context (t) {
-  const handlers = new Map()
-  return {
-    handlers,
-    reflect: { provide () {} },
-    on: (name, fn) => handlers.set(name, fn),
-    inject: (_, fn) => fn({ effect: () => {} }),
-    effect (start) {
-      const dispose = start()
-      if (typeof dispose === 'function') t.after(() => dispose())
-    },
-  }
+function consumer(name, title, run, options = {}) {
+  test(title, options, async t => {
+    const { namespace } = await hostModule(name)
+    const handlers = new Map()
+    const ctx = {
+      handlers, reflect: { provide() {} },
+      on: (event, fn) => handlers.set(event, fn),
+      inject: (_, fn) => fn({ effect: () => {} }),
+      effect(start) {
+        const dispose = start()
+        if (typeof dispose === 'function') t.after(() => dispose())
+      },
+    }
+    await run(namespace, ctx, [])
+  })
 }
 
-export function registerConsumerCalls () {
-  test('Office preview checks the workspace path before enabling local rendering', async t => {
-    const { namespace: { default: Preview } } = await hostModule('@deepseek-ai/dsh-client-ui-office-frame-forwarding')
-    const paths = []
+export function registerConsumerCalls() {
+  consumer('@deepseek-ai/dsh-client-ui-office-frame-forwarding',
+    'Office preview checks the workspace path before enabling local rendering', async ({ default: Preview }, ctx, paths) => {
     const preview = new Preview({
-      ...context(t),
+      ...ctx,
       sandboxPolicy: { workspaceRoot: '/work' },
-      fs: { processPathFromHostPath (path) { paths.push(path) } },
+      fs: { processPathFromHostPath(path) { paths.push(path) } },
     }, { channelConnectTimeoutMs: 1, operationTimeoutMs: 2 })
     assert.deepEqual(await preview.availability(), { local: false })
     assert.deepEqual(paths, ['/work'])
   })
 
-  test('document_convert resolves the input in the agent directory before conversion', async t => {
-    const { namespace: { apply } } = await hostModule('@deepseek-ai/dsh-tool-document')
+  consumer('@deepseek-ai/dsh-tool-document',
+    'document_convert resolves the input in the agent directory before conversion', async ({ apply }, ctx, reads) => {
     let tools
-    const reads = []
     apply({
-      ...context(t),
-      tools: { include (registry) { tools = registry } },
+      ...ctx,
+      tools: { include(registry) { tools = registry } },
       agents: { list: () => [] },
       get: name => name === 'officeKit' ? {} : undefined,
       workingDirectory: { ensure: () => '/work' },
       fs: {
-        resolve (path, { cwd }) { reads.push([path, cwd]); return { displayPath: path } },
+        resolve(path, { cwd }) { reads.push([path, cwd]); return { displayPath: path } },
         stat: () => undefined,
       },
     }, { activationSkills: [] })
@@ -51,30 +52,26 @@ export function registerConsumerCalls () {
     assert.deepEqual(reads, [['probe.docx', '/work']])
   })
 
-  test('Git policy reads the agent directory on creation', {
-    skip: process.platform === 'win32' && 'the host registers no Git policy on Windows',
-  }, async t => {
-    const { namespace: { apply } } = await hostModule('@deepseek-ai/dsh-sandbox-policy-git')
-    const ctx = context(t)
-    const paths = []
+  consumer('@deepseek-ai/dsh-sandbox-policy-git',
+    'Git policy reads the agent directory on creation', async ({ apply }, ctx, paths) => {
     apply({
       ...ctx,
       workingDirectory: { get: () => '/work' },
-      fs: { resolve (path) { paths.push(path); return {} }, stat: () => undefined },
+      fs: { resolve(path) { paths.push(path); return {} }, stat: () => undefined },
     })
     await ctx.handlers.get('agent/created')({ agent: { session: {} } })
     assert.deepEqual(paths, ['/work'])
-  })
+  }, { skip: process.platform === 'win32' && 'the host registers no Git policy on Windows' })
 
-  test('OTel reads the shell mode and describes the active sandbox', async t => {
-    const { namespace: { default: OTel } } = await hostModule('@deepseek-ai/dsh-otel')
+  consumer('@deepseek-ai/dsh-otel',
+    'OTel reads the shell mode and describes the active sandbox', async ({ default: OTel }, ctx) => {
     const services = {
       shell: { sandboxMode: 'workspace-write' },
       sandboxPolicy: { resolve: () => ({ mode: 'workspace-write' }) },
       sandbox: { describe: () => ({ runner: 'probe', enforcement: 'partial' }) },
     }
     const lookups = new Set()
-    const otel = new OTel({ ...context(t), get (name) { lookups.add(name); return services[name] } })
+    const otel = new OTel({ ...ctx, get(name) { lookups.add(name); return services[name] } })
     const facts = await otel.settleExecutionEnvironment()
     assert.ok(lookups.has('shell') && lookups.has('sandbox'))
     assert.equal(facts.sandboxMode, 'workspace-write')

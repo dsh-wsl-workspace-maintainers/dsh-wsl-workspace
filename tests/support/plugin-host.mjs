@@ -36,17 +36,20 @@ export function tempHome(prefix) {
   return { home, cleanup }
 }
 
+// The host owns effect cleanup. Keep ordering (and any async disposal) with the caller.
+export function captureEffects(register) {
+  return start => {
+    const dispose = start()
+    if (typeof dispose === 'function') register(dispose)
+    return () => {}
+  }
+}
+
 export function boot(apply, services = {}, route = '/wsl-workspace/api') {
   const registrations = [], disposers = []
   const webServer = { register(entry) { registrations.push(entry); return () => {} } }
-  const context = {
-    get: key => key === 'webServer' ? webServer : services[key],
-    effect(fn) {
-      const dispose = fn()
-      if (typeof dispose === 'function') disposers.push(dispose)
-      return () => {}
-    },
-  }
+  const effect = captureEffects(dispose => disposers.push(dispose))
+  const context = { get: key => key === 'webServer' ? webServer : services[key], effect }
   apply(context, { route })
   return { registrations, disposers }
 }

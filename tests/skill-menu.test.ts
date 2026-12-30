@@ -9,21 +9,16 @@ const a = { sessionId: 'a' }
 const b = { sessionId: 'b' }
 function fixture() {
   const native = {
-    candidates: async () => [{ name: 'native', description: 'native' }],
-    lexicon: () => ['native'],
-    openReference: () => true,
+    candidates: async (_session: typeof a, _options: ReturnType<typeof query>) => [{ name: 'native', description: 'native' }],
+    lexicon: (_session: typeof a) => ['native'],
+    openReference: (_session: typeof a, _options: { ref: string }) => true,
   }
-  const source = { name: 'skill', trigger: '/', ...native } as {
-    name: string; trigger: string
-    candidates(session: typeof a, options: ReturnType<typeof query>): ReturnType<typeof native.candidates>
-    lexicon(session: typeof a): string[]
-    openReference(session: typeof a, options: { ref: string }): boolean
-  }
+  const source = { name: 'skill', trigger: '/', ...native }
   const sources = [source]
   const state = { preset: 'wsl-standard', subagent: false, open: true, refreshes: 0 }
-  const bindings = new Map(['a', 'b'].map(id => [id, { session: {
-    getSnapshot: () => ({ openState: state.open ? 'open' : 'closed' }),
-  } }]))
+  const session = () => ({ getSnapshot: () => ({ openState: state.open ? 'open' : 'closed' }) })
+  const bindings = new Map(['a', 'b'].map(id => [id, { session: session() }]))
+  const binding = (id: string) => bindings.get(id)
   const opened: string[][] = []
   const calls: string[] = []
   const rows = new Map([['a', [item('alpha')]], ['b', [item('beta')]]])
@@ -40,11 +35,10 @@ function fixture() {
     inputTriggers: { live: { sources }, sessionOf: () => ({ refreshLexicon() { state.refreshes++ } }) },
     sessions: {
       subagentAddress: () => state.subagent ? 'child' : undefined,
-      binding: (id: string) => bindings.get(id),
-      scope: (id: string) => bindings.get(id),
-      using: (id: string, opts: { source: string }, read: Function) => {
+      binding, scope: binding,
+      using: (id: string, opts: { source: string }, read: (ref: { binding: ReturnType<typeof binding> }) => unknown) => {
         assert.equal(opts.source, 'skillCatalog')
-        return read({ binding: bindings.get(id) })
+        return read({ binding: binding(id) })
       },
     },
   }
@@ -81,7 +75,7 @@ test('slash queries refresh edits, additions, removals, user-only labels and ref
 
 test('native input, unretained, closed and child sessions never trigger a WSL listing', async () => {
   const { source, native, services, state, calls } = fixture()
-  assert.deepEqual(await source.candidates({ sessionId: 'windows' }, query()), await native.candidates())
+  assert.deepEqual(await source.candidates({ sessionId: 'windows' }, query()), await native.candidates({ sessionId: 'windows' }, query()))
   assert.deepEqual(await source.candidates({ sessionId: 'missing' }, query()), [])
   state.open = false
   assert.deepEqual(await source.candidates(a, query()), [])
@@ -91,7 +85,7 @@ test('native input, unretained, closed and child sessions never trigger a WSL li
   state.subagent = false
   assert.deepEqual(await source.candidates(a, query('', AbortSignal.abort())), [])
   services['remote.skills'] = undefined
-  assert.deepEqual(await source.candidates(a, query()), await native.candidates())
+  assert.deepEqual(await source.candidates(a, query()), await native.candidates(a, query()))
   assert.deepEqual(calls, [])
 })
 

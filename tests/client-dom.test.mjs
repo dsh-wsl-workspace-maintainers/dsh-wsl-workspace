@@ -3,6 +3,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
+import { captureEffects } from './support/plugin-host.mjs'
 import { deferred, healthy, observable, ok, partial, presets, source, standard } from './support/client-host.mjs'
 
 // CommonJS resolution also supports the maintainer checkout via NODE_PATH.
@@ -72,7 +73,7 @@ function view() {
     input: (selector, value) => interact(selector, 'input', value),
     escape: () => update(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))),
     draw: (component, props) => update(() => root.render(createElement(component, props))),
-    async dispose() {
+    async [Symbol.asyncDispose]() {
       await act(async () => root.unmount())
       container.remove()
     },
@@ -85,14 +86,19 @@ const directory = path => ({ path, parent: null, entries: [{ name: 'home', kind:
 const response = body => ({ ok: true, status: 200, json: async () => body })
 const deferredReply = () => deferred(flush, value => response(ok(value)))
 
-function mount(options, wide) {
+// Each row owns its roots. Even on a failed mount, unmount React before
+// disposing the host effects and restore fetch last.
+async function usingClient(options, check, { wide = true, open = true, before, render = true } = {}) {
+  using cleanup = new DisposableStack()
+  await using views = new AsyncDisposableStack()
+  const originalFetch = globalThis.fetch
+  cleanup.defer(() => { globalThis.fetch = originalFetch })
   const scenario = {
     variantStatus: healthy(), listDistros: [distro], listDir: directory('/'), describe: { version: '0.7.8', releases: [] },
     wslConnectionCheck: ({ distro, username }) => ({ status: 'connected', distro, ...(username ? { username } : {}) }),
     ...options,
   }
-  const originalFetch = globalThis.fetch
-  const calls = [], checks = [], selectCalls = [], disposers = []
+  const calls = [], checks = [], selectCalls = []
   try { window.sessionStorage.clear() } catch { /* storage unavailable */ }
   globalThis.fetch = async (_, init) => {
     const { method, params = {} } = JSON.parse(init.body)
@@ -106,7 +112,7 @@ function mount(options, wide) {
   let plugin, dictionaries = {}
   const seats = new Map()
   const listState = scenario.listState ?? { ids: [], byId: {} }
-  const { list, notify: notifyList } = observable(() => listState)
+  const { list, notify: notifyList } = observable(() => listState, flush)
   const services = {
     sessions: { list },
     workspaces: { create: async () => ({ workspaceId: 'w1' }), startSession() {}, list: scenario.workspaceList },
@@ -120,11 +126,7 @@ function mount(options, wide) {
     },
     uiWorkspace: { startSession() {} },
   }
-  function effect(fn) {
-    const dispose = fn()
-    if (typeof dispose === 'function') disposers.push(dispose)
-    return () => {}
-  }
+  const effect = captureEffects(dispose => cleanup.defer(dispose))
   const ctx = {
     effect, get: key => services[key],
     inject(deps, callback) { if (deps.every(dep => services[dep] !== undefined)) callback(ctx) },
@@ -150,16 +152,12 @@ function mount(options, wide) {
   try {
     new Function('window', 'document', 'require', source)(window, document, hostRequire)
     plugin.apply(ctx)
-  } catch (error) {
-    globalThis.fetch = originalFetch
-    throw error
   } finally {
     Object.assign(window, { setInterval, clearInterval, __ModuleLoader__ })
   }
-  const main = view()
+  const main = views.use(view())
   const { Component, props: face } = seats.get('sidebar.footer.action')
-  const extras = []
-  return {
+  const c = {
     ...main, face, seats, calls, checks, scenario, selectCalls, listState, notifyList,
     zh: key => dictionaries.zh[key],
     state: () => main.find('.dww-connection-chip')?.getAttribute('data-state'),
@@ -169,31 +167,16 @@ function mount(options, wide) {
     async notice() {
       const seat = seats.get('shell.overlay')
       assert.ok(seat !== undefined, 'nothing was contributed to shell.overlay')
-      const notice = view()
-      extras.push(notice)
+      const notice = views.use(view())
       await notice.draw(seat.Component, { ...seat.props })
       if (notice.find('.host-toast')) await notice.click('.host-toast')
       return notice
     },
-    async unmount() {
-      try {
-        for (const extra of extras) await extra.dispose()
-        await main.dispose()
-        for (const dispose of disposers.reverse()) dispose()
-      } finally { globalThis.fetch = originalFetch }
-    },
   }
-}
-
-// Every row, even inside a table, owns a new client and all its roots.
-async function usingClient(options, check, { wide = true, open = true, before, render = true } = {}) {
-  const c = mount(options, wide)
-  try {
-    before?.(c)
-    if (render) await c.render()
-    if (open) await c.click('.dww-action')
-    await check(c)
-  } finally { await c.unmount() }
+  before?.(c)
+  if (render) await c.render()
+  if (open) await c.click('.dww-action')
+  await check(c)
 }
 const dialog = (name, options, check, settings) =>
   test(name, { timeout: 10_000 }, () => usingClient(options, check, settings))
@@ -560,10 +543,8 @@ sidebar('a blank session the user moved off a WSL variant is not bound back', bl
   await flush()
   assert.equal(c.selectCalls.length, 0, 'already a WSL variant')
   c.listState.byId.s1.projectionValues = { agentPreset: 'standard' }
-  for (let i = 0; i < 2; i++) {
-    c.notifyList()
-    await flush()
-  }
+  await c.notifyList()
+  await c.notifyList()
   assert.deepEqual(c.selectCalls.filter(call => call.sessionId === 's1'), [],
     `the binder recomposed the mode the user just chose: ${JSON.stringify(c.selectCalls)}`)
 })
@@ -575,15 +556,14 @@ test('a registration the host no longer has a workspace for is cleared once the 
     ['loading', [], [], false], ['last removed', present, [], true],
   ]) {
     let items = initial
-    const { list, notify } = observable(() => ({ items }))
+    const { list, notify } = observable(() => ({ items }), flush)
     const options = registration({ path: 'd:\\temp\\gone-ws', distro: 'Ubuntu' }, list)
     await usingClient(options, async c => {
       await flush()
       if (next !== null) {
         assert.ok(!c.calls.includes('removeWorkspace'), scenario + ': premature removal')
         items = next
-        notify()
-        await flush()
+        await notify()
       }
       assert.equal(c.calls.includes('removeWorkspace'), expected, scenario)
     }, { open: false })

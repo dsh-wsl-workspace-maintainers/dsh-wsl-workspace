@@ -1,11 +1,4 @@
-/**
- * Locale dictionary parity. The `wslWorkspace` namespace is registered from
- * both dictionaries at once, so a key that exists in only one of them renders
- * as a bare key (or an untranslated string) in the other language.
- *
- * Run with `node --test --experimental-strip-types tests/locales.test.ts`.
- */
-
+// Missing keys render literally. Check both locale dictionaries as well as the shape of the help text.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { en, zh } from '../src/client/locales.ts'
@@ -15,11 +8,8 @@ test('zh and en expose exactly the same keys', () => {
 })
 
 test('no dictionary value is blank', () => {
-  for (const [key, value] of Object.entries(zh)) {
-    assert.ok(value.trim() !== '', `zh ${key} is blank`)
-  }
-  for (const [key, value] of Object.entries(en)) {
-    assert.ok(value.trim() !== '', `en ${key} is blank`)
+  for (const [language, dictionary] of Object.entries({ zh, en })) {
+    for (const [key, value] of Object.entries(dictionary)) assert.ok(value.trim() !== '', `${language} ${key} is blank`)
   }
 })
 
