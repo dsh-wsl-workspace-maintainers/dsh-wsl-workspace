@@ -35,7 +35,7 @@ function hang(signal) {
 }
 
 function fixture(t, {
-  legacy = false, late, startService = legacy ? 'legacy' : 'ui', sidebarRight, workspaceList,
+  sessionCreate, legacy = false, late, startService = legacy ? 'legacy' : 'ui', sidebarRight, workspaceList,
   records = [], roster = fullRoster(), variantStatus = 'absent', referenceBindings, apiHttpStatus, apiHangs,
 } = {}) {
   let plugin, dialog, tick
@@ -55,7 +55,7 @@ function fixture(t, {
     return () => subscribers.delete(fn)
   } }
   const services = {
-    sessions: { list },
+    sessions: { list, ...(sessionCreate && { create: sessionCreate }) },
     workspaces: { list: workspaceList, async create() {
       calls.push(['create'])
       return { workspaceId: 'w1' }
@@ -300,7 +300,8 @@ const url = (id, path) => `dsh-resource://file/session/${id}/${path}`
 function addressFor(id, cwd, path) {
   const normalized = path.replaceAll('\\', '/')
   const root = cwd.replaceAll('\\', '/').replace(/\/+$/, '')
-  return url(id, root && normalized.startsWith(root + '/') ? normalized.slice(root.length + 1) : normalized)
+  const absolute = root && !/^(?:[a-z]:)?\//i.test(normalized) ? root + '/' + normalized.replace(/^(?:\.\/)+/, '') : normalized
+  return url(id, absolute)
 }
 const local = (f, path) => addressFor('s1', f.summary.cwd, path)
 const opened = (f, address, options, reason) => assert.deepEqual(f.opened, [['openResource', address, options]], reason)
@@ -310,7 +311,7 @@ client('current: a WSL reference is translated to the file the model named', sid
   f.opened.length = 0
   f.open(local(f, '/tmp/fixture/VERSION'))
   await flush()
-  opened(f, url('s1', 'VERSION'))
+  opened(f, url('s1', '//wsl.localhost/Ubuntu/tmp/fixture/VERSION'))
 })
 client('current: a session the user took out of the WSL world keeps its Windows addresses', sidebar, f => {
   assert.equal(f.summary.projectionValues.agentPreset, 'wsl-standard', 'the blank WSL session was composed onto its variant')
@@ -335,7 +336,7 @@ client('current: a drive workspace is translated from the registered distributio
   records: [{ path: 'd:\\aorus\\documents\\deepseek-harness\\default-workspace', distro: 'Ubuntu', username: 'mille' }],
 }, async f => {
   f.open(local(f, '/mnt/d/AORUS/Documents/deepseek-harness/default-workspace/pkg/a.json'))
-  opened(f, url('s1', 'pkg/a.json'))
+  opened(f, url('s1', 'D:/AORUS/Documents/deepseek-harness/default-workspace/pkg/a.json'))
   f.opened.length = 0
   f.open(local(f, '/etc/hosts'))
   await flush()
@@ -380,7 +381,8 @@ client('current: a session outside the WSL world keeps its references untouched'
   opened(f, address)
 })
 client('a release without a right Sidebar loads, and the hook simply does not install', {}, f => {
-  assert.equal(f.pending.length, 1)
+  assert.deepEqual(f.pending.flatMap(entry => entry.deps).sort(),
+    ['inputTriggers', 'remote.forgePanel', 'remote.workspace', 'sidebarRight'])
   assert.equal(f.services.sidebarRight, undefined)
   assert.deepEqual(selected(f), ['wsl-standard'])
 })
@@ -426,14 +428,14 @@ for (const legacy of [false, true]) {
     { ...driveSession, legacy }, f => {
       const options = { line: 7, column: 2, reveal: true }
       f.open(local(f, driveLink), options)
-      opened(f, url('s1', 'report.md'), options)
+      opened(f, url('s1', project + '/report.md'), options)
       assert.deepEqual(selected(f), [], 'reference handling must not recompose the session')
     })
 }
 client('references keep the source session, not the visible or target session', sidebar, async f => {
   f.state.byId.source = session('wsl-standard', driveSession.cwd)
   f.tab('s1', addressFor('source', '', driveLink), { line: 12 })
-  assert.deepEqual(f.opened, [['openResourceIn', 's1', url('source', 'report.md'), { line: 12 }]])
+  assert.deepEqual(f.opened, [['openResourceIn', 's1', url('source', project + '/report.md'), { line: 12 }]])
   f.opened.length = 0
   const internal = addressFor('source', '', '/home/user/report.md')
   f.open(internal)
@@ -478,7 +480,7 @@ client('reference world requires the source preset in the healthy host roster, n
       expectOpen(f, address, address, String(preset))
     }
     f.setPreset('wsl-standard')
-    expectOpen(f, address, url('s1', 'report.md'))
+    expectOpen(f, address, url('s1', project + '/report.md'))
     f.summary.cwd = '/projects/demo'
     expectOpen(f, address, address, 'a native POSIX workspace is not a Windows-host boundary')
     f.dispose()
@@ -489,7 +491,7 @@ test('[invariant] link translation follows the source execution world, never wor
   for (const records of [[], [{ path: 'd:\\projects\\demo', distro: 'Ubuntu', username: 'me' }]]) {
     const f = await start(t, { ...driveSession, records })
     const address = local(f, driveLink)
-    expectOpen(f, address, url('s1', 'report.md'), `WSL session must not depend on registration (${records.length})`)
+    expectOpen(f, address, url('s1', project + '/report.md'), `WSL session must not depend on registration (${records.length})`)
     f.opened.length = 0
     f.setPreset('standard')
     await flush()
@@ -524,7 +526,8 @@ test('a real ordinary file has one address for metadata, contents, native and Li
     const paths = f.opened.map(call => {
       const parsed = parseSessionFileAddress(call[call[0] === 'openResource' ? 1 : 2])
       assert.equal(parsed.sessionId, 's1')
-      const absolute = path.win32.resolve(nativeCwd, parsed.path)
+      assert.ok(path.win32.isAbsolute(parsed.path), 'Desktop rejects relative paths in document previews')
+      const absolute = path.win32.resolve(nativeCwd, 'another-tree', parsed.path)
       return windows ? absolute : toLinux(absolute)
     })
     assert.equal(paths[0], paths[1])
@@ -663,7 +666,7 @@ client('same-instance comparison: recorded preset, not session age, controls Lin
         const finalAddress = f.opened[0][2]
         const expectedPath = path === internal
           ? `//wsl.localhost/Ubuntu-20.04${internal}`
-          : 'report.md'
+          : 'D:/projects/demo/report.md'
         assert.equal(finalAddress, wsl ? fileAddressFor(id, cwd, expectedPath) : original)
         const final = parseSessionFileAddress(finalAddress)
         assert.equal(final.sessionId, id, 'visible/target session must never become source')
@@ -684,3 +687,54 @@ client('same-instance comparison: recorded preset, not session age, controls Lin
     assert.ok(!f.calls.some(call => call[0] === 'referenceSession' && ['fresh-standard', 'historical-standard'].includes(call[1])),
       'native mode must not acquire a WSL binding simply because a link looks Linux')
   })
+
+test('reopening a WSL blank for review preserves its mode before it is retained', async t => {
+  const requests = []
+  const original = function (input) { requests.push([this, input]); return Promise.resolve(input.sessionId); }
+  const f = fixture(t, { sessionCreate: original })
+  const sessions = f.services.sessions
+  const item = { workspaceId: 'w1', path: f.summary.cwd, sessionIds: ['s1'] }
+  const archivedSessionIds = []
+  f.services.workspaces.list = { getSnapshot: () => ({ items: [item], archivedSessionIds }) }
+  await flush()
+  f.summary.retainedBy = { mainView: 1 }
+  void f.emit()
+  const request = Object.freeze({ workspaceId: 'w1', sessionId: 's1' })
+  assert.equal(await sessions.create(request), 's1')
+  assert.equal(requests[0][0], sessions)
+  assert.equal(requests[0][1].agentPreset, 'wsl-standard')
+  const passesThrough = async input => {
+    await sessions.create(input)
+    assert.equal(requests.at(-1)[1], input)
+  }
+  await passesThrough({ ...request, agentPreset: 'standard' })
+  await passesThrough({ ...request, workspaceId: 'w2' })
+  await passesThrough({ workspaceId: 'w1' })
+  archivedSessionIds.push('s1')
+  await passesThrough(request)
+  archivedSessionIds.pop()
+  f.summary.blank = false
+  await passesThrough(request)
+  f.summary.blank = true
+  item.path = f.summary.cwd = 'D:/native'
+  await passesThrough(request)
+  f.dispose()
+  assert.equal(sessions.create, original)
+  f.reapply()
+  const other = sessions.create = () => Promise.resolve('other')
+  f.dispose()
+  assert.equal(sessions.create, other)
+})
+
+test('an explicit plain choice inside review chat is respected', async t => {
+  const f = fixture(t)
+  await flush()
+  f.summary.retainedBy = { forgeReview: 1 }
+  void f.emit()
+  f.setPreset('standard')
+  void f.emit()
+  void f.emit()
+  await flush()
+  assert.deepEqual(selected(f), ['wsl-standard'])
+  f.dispose()
+})

@@ -30,6 +30,7 @@
  * @module dsh-wsl-workspace/fs
  */
 
+import { sessionDirectory } from './shared/session-directory.ts'
 import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -52,9 +53,11 @@ import {
   windowsToMntPath,
   workspaceKey,
 } from './shared/paths.ts'
-import { pollWatch, directorySignature, fileSignature } from './shared/poll-watch.ts'
+import { watchTarget } from './host/wsl-preview.ts'
+import { directorySignature, fileSignature } from './shared/poll-watch.ts'
+import { previewSignature } from './shared/wsl-observe.ts'
 import { getWindowsWorkspace } from './shared/wsl-credentials.ts'
-import { defaultDistroSync, distroRunningCached } from './shared/wsl.ts'
+import { defaultDistroSync } from './shared/wsl.ts'
 import { inReferenceExecution, observeReferenceDistro, ownsReferenceWorld } from './shared/reference-world.ts'
 
 /** Plugin config. `cwd`/`distro` are optional because UNC workdirs carry both. */
@@ -70,10 +73,8 @@ export interface Config {
    * cannot start a filesystem watcher, so observation polls; `0` refuses a
    * watch instead, leaving automatic refresh to the caller's manual reload.
    *
-   * The default is 5 s: every tick is one `lstat`/`readdir` on the 9P share,
-   * and on machines with WSLg on, touching the share can wake an idle
-   * distribution (issue #130), so the feed should be cheap by default and
-   * tunable per deployment.
+   * The default is 5 seconds. WSL subscriptions read metadata only from an
+   * existing instance, including during initial attachment and resubscription.
    */
   watchPollMs?: number
 }
@@ -116,7 +117,8 @@ export class WslFileSystem extends LocalFileSystem {
 
   private readonly distro: string | undefined
   private readonly watchPollMs: number | undefined
-  private readonly executionCwd = new AsyncLocalStorage<string | undefined>()
+  private readonly observePreview = previewSignature
+  private readonly executionCwd = new AsyncLocalStorage<{ cwd: string | undefined; root: string | undefined }>()
 
   constructor(ctx: Context, config: Config) {
     // schemastery fills the defaults before construction; the parent validates
@@ -142,9 +144,10 @@ export class WslFileSystem extends LocalFileSystem {
       const agent = ctx.get('agents')?.get(sessionId)
       if (agent !== undefined) initialize(agent)
     })
-    ctx.on('tools/execute', (exec: ToolDispatchExecution, next: () => Promise<ToolExecutionResult>) => (
-      inReferenceExecution(exec.agent?.session.id, () => this.executionCwd.run(exec.agent?.session.header.cwd, next))
-    ))
+    ctx.on('tools/execute', (exec: ToolDispatchExecution, next: () => Promise<ToolExecutionResult>) => {
+      const cwd = sessionDirectory(ctx, exec.agent?.session)
+      return inReferenceExecution(exec.agent?.session.id, () => this.executionCwd.run({ cwd, root: exec.agent?.session.header.cwd }, next))
+    })
     // The 9P/drvfs substrate has no hard links and no Win32 security semantics:
     // replace the atomic-publication boundaries the parent's fsio defaults to.
     this.internals = {
@@ -202,7 +205,7 @@ export class WslFileSystem extends LocalFileSystem {
     // `observeReferenceDistro` makes conflicting evidence sticky, so one `\\wsl.localhost\Debian\…`
     // read inside an Ubuntu session would turn that session `ambiguous` for good and refuse every
     // later internal path. Reading another distribution's file is not a change of world.
-    try { observeReferenceDistro(this.distroFor(cwd ?? this.executionCwd.getStore())) } catch {
+    try { observeReferenceDistro(this.distroFor(cwd ?? this.executionCwd.getStore()?.cwd)) } catch {
       // No resolvable coordinate stays unknown.
     }
     return this.translatePath(path, cwd)
@@ -238,11 +241,11 @@ export class WslFileSystem extends LocalFileSystem {
 
   /** A base for absolute inputs (unused by resolution, but the parent needs one). */
   private cwdOr(cwd?: string): string {
-    return cwd ?? this.executionCwd.getStore() ?? this.config.cwd ?? process.cwd()
+    return cwd ?? this.executionCwd.getStore()?.cwd ?? this.config.cwd ?? process.cwd()
   }
 
   private uncCwd(cwd?: string): string {
-    const base = cwd ?? this.executionCwd.getStore() ?? this.config.cwd
+    const base = cwd ?? this.executionCwd.getStore()?.cwd ?? this.config.cwd
     if (base === undefined || base === '') {
       throw new FsError('wsl-fs: no cwd and no configured base for relative resolution', 'FS_IO_ERROR')
     }
@@ -262,12 +265,12 @@ export class WslFileSystem extends LocalFileSystem {
   private distroFor(cwd?: string): string {
     const fromCwd = parseWslUnc(cwd ?? '')
     if (fromCwd !== null) return fromCwd.distro
-    const execution = this.executionCwd.getStore()
+    const execution = this.executionCwd.getStore()?.cwd
     const fromExecution = parseWslUnc(execution ?? '')
     if (fromExecution !== null) return fromExecution.distro
     const distro = this.distro
     if (distro !== undefined && distro !== '') return distro
-    const registered = getWindowsWorkspace(execution ?? cwd ?? this.config.cwd ?? '')?.distro
+    const registered = getWindowsWorkspace(this.executionCwd.getStore()?.root ?? execution ?? cwd ?? this.config.cwd ?? '')?.distro
     if (registered) return registered
     const fallback = defaultDistroSync()
     if (fallback !== undefined) return fallback
@@ -468,33 +471,20 @@ export class WslFileSystem extends LocalFileSystem {
     if (!Number.isFinite(intervalMs) || intervalMs <= 0) {
       throw new FsError('wsl-fs: change observation is disabled (watchPollMs is 0)', 'FS_IO_ERROR')
     }
-    // Read through a call: TypeScript narrows `signal.aborted` to `false` after the first check and
-    // would reject the post-await re-check as unreachable, which is the interleaving it exists for.
-    const aborted = () => signal?.aborted === true
-    if (aborted()) throw new FsError('watch aborted', 'FS_ABORTED')
-    // A target that does not exist yet is still observable: its signature reads
-    // as absent and its creation becomes the first change.
-    const info = await this.stat(target, signal).catch(() => undefined)
-    if (aborted()) throw new FsError('watch aborted', 'FS_ABORTED')
     const path = String(target.targetKey)
-    const raw = info?.type === 'directory' ? directorySignature(path) : fileSignature(path)
-    const distro = parseWslUnc(path)?.distro
-    if (distro === undefined) return pollWatch({ intervalMs, signature: raw, changed })
-    // Issue #130: a poll over `\\wsl.localhost\…` wakes an idle-stopped distribution, and WSLg's
-    // `msrdc.exe` window then steals the foreground. Keep the watch alive but stop reading 9P
-    // while the distribution is asleep; the last signature stands until it runs again (the next
-    // real use wakes it, and the first poll after that compares against the old signature).
-    let last: string | undefined
-    const signature = async (): Promise<string> => {
-      if (last !== undefined) {
-        let running = false
-        try { running = await distroRunningCached(distro) } catch { running = false }
-        if (!running) return last
+    const unc = parseWslUnc(path)
+    if (unc) return watchTarget(intervalMs, lifetime =>
+      this.observePreview(unc.distro, unc.linuxPath, lifetime), changed, signal)
+    let raw: ReturnType<typeof fileSignature> | undefined
+    return watchTarget(intervalMs, async lifetime => {
+      if (lifetime.aborted) return undefined
+      if (!raw) {
+        const info = await this.stat(target, signal).catch(() => undefined)
+        if (lifetime.aborted) return undefined
+        raw = info?.type === 'directory' ? directorySignature(path) : fileSignature(path)
       }
-      last = await raw()
-      return last
-    }
-    return pollWatch({ intervalMs, signature, changed })
+      return raw()
+    }, changed, signal)
   }
 
   /**

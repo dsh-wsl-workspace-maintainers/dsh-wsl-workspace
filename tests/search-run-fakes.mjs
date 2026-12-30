@@ -8,6 +8,8 @@ import { childProbe } from './support/child-probe.mjs'
 
 const { check: assert, finish } = checks('SEARCH RUN FAKES')
 const RAW_MAX = 100, TIMEOUT_MS = 12345
+const CHECKOUT = '/project/.agents/worktrees/review'
+const ROOT_HEADER = CHECKOUT + '\0'
 const config = { distro: 'Ubuntu', timeoutMs: TIMEOUT_MS, rawOutputMaxBytes: RAW_MAX, wslPath: 'wsl.exe' }
 const nulFree = text => text.replace(/\u0000/g, '')
 const nulCount = text => text.length - nulFree(text).length
@@ -15,14 +17,15 @@ const work = mkdtempSync(join(tmpdir(), 'dsh-search-run-fakes-'))
 const scenarios = []
 function runScenario(label, entry, options = {}) {
   const script = { calls: [{ match: { file: 'wsl.exe' }, ...entry }], default: 'error' }
-  const report = childProbe('./search-execute.mjs', work, label, script, { config, ...options })
+  const report = childProbe('./search-execute.mjs', work, label, script, { config, cwd: CHECKOUT, ...options })
   scenarios.push([label, report])
   return report
 }
 
 try {
   const empty = { code: 0, stdout: '', stderr: '' }
-  const plain = runScenario('contract', empty)
+  const hit = ROOT_HEADER + './src/file.ts\0' + '7:TODO\n'
+  const plain = runScenario('contract', { ...empty, stdout: hit })
   const call = plain.calls[0]
   assert(plain.calls?.length === 1, `exactly one spawn per search (got ${plain.calls?.length})`)
   assert(call?.file === 'wsl.exe', `the spawn targets config.wslPath (got ${call?.file})`)
@@ -39,7 +42,7 @@ try {
     assert(call?.options?.[option] === expected,
       `execFile ${option} must be ${expected} (got ${call?.options?.[option]})`)
   }
-  const withSignal = runScenario('contract-signal', empty, { signal: true })
+  const withSignal = runScenario('contract-signal', { ...empty, stdout: hit }, { signal: true })
   assert(withSignal.calls[0]?.hasSignal === true, 'the signal key IS spread in when the caller passed one')
   assert(withSignal.calls[0]?.signalIdentity === true,
     'the forwarded signal is the very AbortSignal the tool execution carried, not a copy')
@@ -83,6 +86,17 @@ try {
     `grep exiting 1 returns a result, it does not throw (outcome kind ${JSON.stringify(noMatch.outcome?.kind)})`)
   assert(Array.isArray(noMatch.outcome?.value?.matches) && noMatch.outcome.value.matches.length === 0,
     'the exiting-1 result is the honest empty match list')
+  const noHits = runScenario('exit1-framed', { ...empty, code: 1, stdout: ROOT_HEADER })
+  assert(noHits.outcome?.value?.matches?.length === 0, 'the wrapper header alone on exit 1 also means no matches')
+  for (const [label, code, stdout] of [
+    ['missing-root', 0, 'not framed'],
+    ['empty-root', 0, '\0' + hit],
+    ['relative-root', 0, 'src\0' + hit],
+    ['invalid-exit1', 1, 'not framed'],
+  ]) {
+    const result = runScenario(label, { ...empty, code, stdout })
+    assert(result.outcome?.code === 'SEARCH_FAILED', `${label}: malformed grep output must fail`)
+  }
   const globOne = runScenario('glob-exit1', { ...empty, code: 1 }, { tool: 'glob' })
   assert(globOne.outcome?.code === 'SEARCH_FAILED',
     `glob exiting 1 is still a failure, not a silent empty listing (got ${JSON.stringify(globOne.outcome?.code)})`)
@@ -145,7 +159,7 @@ try {
     assert(reason?.outcome?.code === 'SEARCH_FAILED' && reason.outcome.message.endsWith(missingDistro),
       'localized error survives on ' + stream)
   }
-  const bytes = 'R/work/real\0/work/real/src/a.ts\0' + '2:needle 中文\n/work/real/other/b.js\0' + '3:needle\n'
+  const bytes = '/work/real\0/work/real/src/a.ts\0' + '2:needle 中文\n/work/real/other/b.js\0' + '3:needle\n'
   for (const [i, include, count] of [[1, 'src/*.ts', 1], [2, 'real/src/*.ts', 0], [3, '{other/*.js,*.ts}', 2]]) {
     const reply = runScenario('include-' + i, { code: 0, stdout: bytes }, {
       cwd: '/work', input: { path: 'link', include },
@@ -155,12 +169,22 @@ try {
       'physical search root and all include branches: ' + include)
   }
 
-  for (const n of [RAW_MAX, RAW_MAX + 1]) {
-    const outcome = runScenario('size-' + n, { code: 0, stdout: 'x'.repeat(n) })?.outcome
-    if (n === RAW_MAX) assert(outcome?.kind === 'result', 'exact budget is accepted')
-    else assert(outcome?.kind === 'thrown' && outcome.code === 'SEARCH_RAW_OUTPUT_OVERFLOW'
-      && outcome.message.includes(String(RAW_MAX)), 'one byte over budget identifies the limit')
-  }
+  // The root and both NUL separators count against the wire budget.
+  const padding = 'x'.repeat(RAW_MAX - Buffer.byteLength(hit))
+  const exact = hit.replace('TODO', 'TODO' + padding)
+  const over = exact.replace('TODO', 'TODOx')
+  assert(Buffer.byteLength(exact) === RAW_MAX && Buffer.byteLength(over) === RAW_MAX + 1,
+    'the two valid grep records straddle the byte limit exactly')
+  const overflow = runScenario('overflow', { ...empty, stdout: over }).outcome
+  assert(overflow?.kind === 'thrown' && overflow.code === 'SEARCH_RAW_OUTPUT_OVERFLOW',
+    `one byte past the raw-output budget is SEARCH_RAW_OUTPUT_OVERFLOW (got ${overflow?.code})`)
+  assert(String(overflow?.message).includes(String(RAW_MAX)), `the overflow message names the budget (${overflow?.message})`)
+  const atBudget = runScenario('at-budget', { ...empty, stdout: exact }).outcome
+  assert(atBudget?.kind === 'result', `exact budget is accepted (got ${atBudget?.code ?? 'result'})`)
+  const matches = atBudget?.value?.matches
+  assert(matches?.length === 1 && matches[0].path === 'src/file.ts'
+    && matches[0].lineNumber === 7 && matches[0].line === 'TODO' + padding,
+    'the at-budget match is complete and relative to the active worktree')
 
   for (const [label, report] of scenarios) {
     assert(report.armedAfter === true, `${label}: fakeArmed() was true once the probe ran (positive control)`)

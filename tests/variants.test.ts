@@ -17,7 +17,10 @@ const paths = {
   terminalTool: 'D:/plugin/lib/wsl-terminal-tool.js',
 } as const
 const pty = { ...paths, mode: 'pty' } as const
-const session = { ...paths, terminalService: 'D:/plugin/lib/wsl-terminal-service.js', mode: 'session' } as const
+const session = {
+  ...paths, mode: 'session', terminalService: 'D:/plugin/lib/wsl-terminal-service.js',
+  terminalBackend: 'D:/plugin/lib/wsl-terminal-backend.js',
+} as const
 const transform = (source: string, ...args: [
   persistent?: typeof pty | typeof session, search?: string, jobs?: string, image?: string,
   options?: { dropSubagentDelegation?: boolean; subprocessPath?: string },
@@ -246,6 +249,7 @@ test('the session tier mounts the pipe tool and the keyboard door, never the hos
   has(out, `- id: bash-wsl\n      name: '${session.bashPath}'`,
     '    - id: terminal-door', '- id: terminal-wsl', provider(session.terminalService), provider(session.terminalTool),
     'idleSilenceMs: 1200', 'quietMs: 1200')
+  assert.ok(out.includes("name: 'D:/plugin/lib/wsl-terminal-backend.js'"), 'the backend binds the owner before starting the relay')
   absent(out, 'dsh-tool-bash-persistent', "'@deepseek-ai/dsh-tool-bash'", "name: '@deepseek-ai/dsh-terminal'")
   count(out, /id: bash-wsl/g)
   count(out, /- id: pty\n/g)

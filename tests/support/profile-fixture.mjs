@@ -21,7 +21,7 @@ function deadline(work, ms, label, referenced) {
 export const within = (work, ms, label) => deadline(work, ms, label, true)
 export const bounded = (work, ms, label) => deadline(work, ms, label, false)
 
-export function profileDir(home, profile, { scope, dependencies = {} } = {}) {
+export function profileDir(home, profile, { scope, dependencies = {}, bundles = [] } = {}) {
   const dir = join(home, 'profiles', profile)
   mkdirSync(dir, { recursive: true })
   if (scope) {
@@ -33,7 +33,7 @@ export function profileDir(home, profile, { scope, dependencies = {} } = {}) {
       if (!existsSync(link)) symlinkSync(join(scope, pkg), link, 'junction')
     }
   }
-  const manifest = { name: `dsh-profile-${profile}`, private: true, dependencies, dsh: { profile: { bundles: [] } } }
+  const manifest = { name: `dsh-profile-${profile}`, private: true, dependencies, dsh: { profile: { bundles } } }
   writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest, null, 2) + '\n')
   return dir
 }

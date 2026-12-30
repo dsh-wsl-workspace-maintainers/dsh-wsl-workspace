@@ -27,7 +27,7 @@ interface Options {
   nonDirStat?: boolean
   poll?: number
   discovery?: number
-  running?: () => boolean
+  observe?: (op: string) => void
   beforeList?: () => Promise<void>
   warnings?: boolean
 }
@@ -110,7 +110,21 @@ function fixture(t: TestContext, options: Options = {}) {
       return real && unc(real.key)
     })
   }
-  if (options.running) io.distroRunning = async () => options.running!()
+  // Keep guest metadata independent of foreground share calls, including when stopped mid-walk.
+  if (options.observe) io.observe = async () => async (op, path) => {
+    options.observe!(op)
+    const entry = entries.get(path)
+    if (!entry) return ['missing']
+    if (op === 'list') {
+      if (!entry.directory) return ['missing']
+      const children = [...entry.children].map(([name, child]) =>
+        (child.symlink ? 'l' : child.directory ? 'd' : 'f') + name)
+      return ['directory', ...children]
+    }
+    if (entry.directory) return ['directory']
+    const { mtimeMs, size } = stamp(entry.content)
+    return ['file', new Date(mtimeMs).toISOString() + '|' + size]
+  }
   const life = new AbortController()
   t.after(() => life.abort())
   const warnings: string[] = []
@@ -354,7 +368,7 @@ test('stops watching when the registration is disposed', async t => {
 })
 test('does not poll a stopped distribution, and resumes when it runs again (issue #130)', async t => {
   let running = false
-  const f = watched(t, { running: () => running })
+  const f = watched(t, { observe: () => { if (!running) throw Error('stopped') } })
   assert.deepEqual(await f.names(), ['first'])
   const initial = f.calls.reads
   f.file(folder + '/second.md', md('second', 'Added while the distribution sleeps'))
@@ -363,7 +377,37 @@ test('does not poll a stopped distribution, and resumes when it runs again (issu
   assert.equal(f.calls.invalidations, 0)
   running = true
   await f.afterPoll(80, 1, 'the first poll after it runs sees the change')
-  assert.equal(f.calls.reads > initial, true)
+  assert.equal(f.calls.reads, initial, 'live ticks also avoid the share')
+})
+async function pollTicks(t: TestContext, count: number) {
+  for (let i = 0; i < count; i++) {
+    t.mock.timers.tick(3000)
+    await new Promise<void>(done => setImmediate(done))
+  }
+}
+test('#130 a shutdown mid-walk suspends the sample and preserves the catalog for three discovery periods', async t => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'] })
+  let running = true, suspendOnListing = false, reads = 0
+  const f = fixture(t, { observe(op) {
+    if (!running) throw Error('distribution stopped before the read')
+    reads++
+    if (suspendOnListing && op === 'list') running = false
+  } })
+  f.file(folder + '/one.md', md('one', 'First'))
+  assert.equal((await f.list()).length, 1)
+  await pollTicks(t, 9)
+  const before = reads
+  suspendOnListing = true
+  await pollTicks(t, 1)
+  await pollTicks(t, 30)
+  assert.equal(reads, before + 1, 'no descent or subsequent reads while stopped')
+  assert.equal(f.calls.invalidations, 0)
+  suspendOnListing = false
+  running = true
+  f.file(folder + '/two.md', md('two', 'Second'))
+  await pollTicks(t, 1)
+  assert.equal(f.calls.invalidations, 1)
+  assert.equal((await f.list()).length, 2)
 })
 for (const [title, discovery, expected] of [
   ['publishes a project skill added mid-session as a new scan root too', 10, 1],
@@ -457,6 +501,21 @@ async function warningsAt(t: TestContext, count: number, kind: 'directory' | 'li
   await f.list()
   return f.warnings
 }
+test('#130 a slow 4096-directory discovery publishes the last new root on its first walk', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'] })
+  let probes = 0
+  const f = fixture(t, { observe(op) {
+    if (op === 'list' && ++probes % 16 === 0) t.mock.timers.tick(300)
+  } })
+  for (let i = 0; i < 4095; i++) f.dir('d' + i)
+  assert.deepEqual(await f.list(), [])
+  f.file('d4094/.dsh/skills/late.md', md('late', 'New at the end'))
+  await pollTicks(t, 10)
+  assert.ok(Date.now() > 60000)
+  assert.equal(probes, 4097, '4096 directories and one skill listing')
+  assert.equal(f.calls.invalidations, 1)
+  assert.deepEqual(await f.names(), ['late'])
+})
 test('directory visit budget warns at 4097 directories but not on an exact 4096-directory fit', async t => {
   assert.deepEqual(await warningsAt(t, 4095, 'directory'), [], '4095 children plus root exactly fit 4096 visits')
   const cut = await warningsAt(t, 4097, 'directory')

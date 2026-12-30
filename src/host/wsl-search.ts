@@ -40,6 +40,7 @@
  * @module dsh-wsl-workspace/host/wsl-search
  */
 
+import { sessionDirectory } from '../shared/session-directory.ts'
 import { execFile } from 'node:child_process'
 import { posix } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -92,15 +93,15 @@ import { workspaceTarget } from '../shared/wsl-credentials.ts'
  *    caller passed no filter of its own (repeated includes are OR-ed) and only
  *    for a *directory* target, because a file the caller named explicitly is
  *    exactly what it asked for.
- *  - `--exclude-dir` excludes the search root itself when its base name starts
- *    with a dot, so that flag is skipped for a dot-rooted target.
+ *  - GNU grep can match a hidden ancestor of an absolute operand (notably
+ *    .agents/worktrees). Enter the physical root and search '.' with a
+ *    pattern requiring a character after the dot, excluding hidden children.
  *  - `head -c` bounds the transfer in-distro, `PIPESTATUS[0]` keeps grep's own
  *    status rather than head's, and the search root is resolved physically first
  *    so a linked-in directory is searched where the file tools would read it.
  *
- * The search root is resolved physically first, so the printed paths are
- * absolute and a linked-in directory is searched at its real path — the same
- * place the file tools read and write.
+ * A NUL-framed physical root precedes the records, including for a path
+ * containing newlines. Resolve grep's relative names against that root.
  *
  * A distribution whose `grep` is not GNU's exits 3 with a diagnostic instead of
  * framing records the parser cannot read. Every mainstream WSL distribution
@@ -112,7 +113,8 @@ const GREP_SCRIPT = [
   'pattern=$1; include=$2; target=$3; cap=$4',
   '[ -n "$target" ] || target=.',
   'if [ -d "$target" ]; then',
-  '  target=$(cd -- "$target" && pwd -P)',
+  '  CDPATH= cd -P -- "$target" || exit 3',
+  '  target=.',
   '  dir=1',
   'else',
   '  case $target in /*) ;; *) target=$PWD/$target ;; esac',
@@ -124,15 +126,13 @@ const GREP_SCRIPT = [
   'fi',
   'opts=(-rnIEH -Z)',
   'if [ "$dir" = 1 ]; then',
-  '  opts+=(--exclude-dir=node_modules)',
-  '  case ${target##*/} in .*) ;; *) opts+=(--exclude-dir=".*") ;; esac',
+  '  opts+=(--exclude-dir=node_modules --exclude-dir=".?*")',
   '  [ -n "$include" ] || opts+=(--include="[!.]*")',
   'fi',
   'if [ -n "$include" ]; then',
   '  while IFS= read -r one; do [ -n "$one" ] && opts+=(--include="$one"); done <<<"$include"',
   'fi',
-  // pwd -P supplies the physical search root even for a directory symlink.
-  'if [ "$5" = paths ]; then printf "R%s\\0" "$target"; fi',
+  'printf "%s\\0" "$PWD"',
   'grep "${opts[@]}" --regexp="$pattern" -- "$target" | head -c "$cap"',
   'exit "${PIPESTATUS[0]}"',
 ].join('\n')
@@ -774,15 +774,19 @@ export interface WslSearchTarget {
  * the registration the dialog wrote.
  * @param cwd - the calling session's cwd.
  * @param configured - the world's configured distribution, when any.
+ * @param workspace - the session root owns the registration even after a checkout move.
  * @returns the target, or undefined when the cwd is not in a WSL world.
  */
-export function resolveTarget(cwd: string | undefined, configured: string | undefined): WslSearchTarget | undefined {
+export function resolveTarget(cwd: string | undefined, configured: string | undefined, workspace = cwd): WslSearchTarget | undefined {
   if (cwd === undefined || cwd === '') return undefined
   const unc = parseWslUnc(cwd)
   const mnt = windowsToMntPath(cwd)
   const linuxCwd = unc?.linuxPath ?? mnt ?? (isAbsoluteLinuxPath(cwd) ? cwd : undefined)
   if (linuxCwd === undefined) return undefined
-  const target = workspaceTarget(cwd, configured)
+  const target = workspaceTarget(workspace, configured)
+  if (unc && !sameDistro(unc.distro, target.distro)) {
+    throw new SearchError('Search checkout belongs to another distribution', 'SEARCH_FAILED')
+  }
   const distro = target.distro ?? defaultDistroSync()
   if (distro === undefined || distro === '') return undefined
   return target.username ? { distro, linuxCwd, username: target.username } : { distro, linuxCwd }
@@ -842,7 +846,7 @@ interface WslRun {
    * Bytes, not text. `wsl.exe` answers in UTF-16LE on most Windows builds, and decoding here is what
    * put a NUL between every character of the detail, made the 300-character budget count bytes, and
    * stopped the invalid-pattern classifier from ever matching. One decode policy
-   * ({@link decodeWslOutput}) runs where the text is used.
+   * ({@link decodeWslDiagnostic}) runs where the text is used.
    */
   stderr: Buffer
   aborted: boolean
@@ -1041,7 +1045,7 @@ function registerGrep(ctx: Context, tools: ToolsRegistryFace, config: ResolvedCo
     },
     async execute(args: { pattern: string; path?: string; include?: string }, exec: ToolExecution) {
       const input = parseGrepArgs(args)
-      const target = resolveTarget(exec.agent?.session.header.cwd, config.distro)
+      const target = resolveTarget(sessionDirectory(ctx, exec.agent?.session), config.distro, exec.agent?.session.header.cwd)
       if (target === undefined) {
         throw new SearchError('grep is only available in a WSL workspace session', 'SEARCH_FAILED')
       }
@@ -1064,20 +1068,18 @@ function registerGrep(ctx: Context, tools: ToolsRegistryFace, config: ResolvedCo
           needsRoot ? '' : globs.join('\n'),
           searchPath,
           String(config.rawOutputMaxBytes + 1),
-          needsRoot ? 'paths' : 'names',
         ],
       )
       const run = await runInDistro(argv, config.wslPath, config.timeoutMs, config.rawOutputMaxBytes, exec.signal)
-      let root = posix.resolve(target.linuxCwd, searchPath)
-      if (needsRoot && (run.code === 0 || run.code === 1) && run.stdout[0] === 'R'.charCodeAt(0)) {
-        const end = run.stdout.indexOf(0)
-        if (end > 1) {
-          root = run.stdout.toString('utf8', 1, end)
-          run.stdout = run.stdout.subarray(end + 1)
-        }
-      }
       const stdout = acceptRun(run, 'grep', config.rawOutputMaxBytes)
-      const matches: GrepMatch[] = parseGrepRecords(stdout)
+      // A bare grep exit 1 carries no matches and needs no path resolution.
+      // Any output still has to follow the wrapper's absolute-root protocol.
+      if (run.code === 1 && stdout.length === 0 && run.stderr.length === 0) return { matches: [] }
+      const end = stdout.indexOf(0)
+      const root = end < 0 ? '' : stdout.toString('utf8', 0, end)
+      if (!posix.isAbsolute(root)) throw new SearchError('Missing absolute grep directory', 'SEARCH_FAILED')
+      const matches: GrepMatch[] = parseGrepRecords(stdout.subarray(end + 1))
+        .map(record => ({ ...record, path: posix.resolve(root, record.path) }))
         .filter((record) => {
           if (!needsRoot) return true
           const name = posix.basename(record.path)
@@ -1156,7 +1158,7 @@ function registerGlob(ctx: Context, tools: ToolsRegistryFace, config: ResolvedCo
     },
     async execute(args: { pattern: string; path?: string }, exec: ToolExecution) {
       const input = parseGlobArgs(args)
-      const target = resolveTarget(exec.agent?.session.header.cwd, config.distro)
+      const target = resolveTarget(sessionDirectory(ctx, exec.agent?.session), config.distro, exec.agent?.session.header.cwd)
       if (target === undefined) {
         throw new SearchError('glob is only available in a WSL workspace session', 'SEARCH_FAILED')
       }

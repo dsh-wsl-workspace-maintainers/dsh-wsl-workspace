@@ -11,3 +11,4 @@
 # Built bundles (lib/) are generated artifacts shipped byte-for-byte: never
 # normalise them, in either direction.
 lib/** -text
+vendor/landlock/linux-* -text

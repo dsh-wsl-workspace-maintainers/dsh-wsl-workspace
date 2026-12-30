@@ -15,6 +15,7 @@ const store = workspaceStore(test, workspaceStoreEntries())
 const { resolveTarget } = await import('../src/host/wsl-search.ts')
 const { buildSessionSpec, PROBE_CONFIG } = await import('../src/host/wsl-bash-tool.ts')
 const { backendCwd } = await import('../src/host/wsl-terminal-tool.ts')
+const { worktreeCommand } = await import('../src/host/wsl-worktree-context.ts')
 const { WslSkillsProvider } = await import('../src/host/wsl-skills.ts')
 const { fileAddressFor, isWslWorkspace, distroOfWorkspace, rewriteReferenceAddress } = await import('../src/client/references.ts')
 const { joinUnc } = await import('../src/shared/paths.ts')
@@ -32,6 +33,19 @@ function bashOf(cwd, distro = '') {
   const at = flag => argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined
   const linuxCwd = at('--cd')
   return linuxCwd === undefined ? refused : { kind: 'world', distro: at('-d'), linuxCwd }
+}
+
+// The profile routes only WSL shares. Native drive repositories stay on the
+// host even when a shell session has a configured distribution.
+function worktreeOf(cwd) {
+  if (cwd === undefined) return refused
+  try {
+    const args = worktreeCommand(cwd, ['git', 'status'], {})
+    return { kind: 'world', distro: args[args.indexOf('-d') + 1], linuxCwd: args[args.indexOf('--cd') + 1] }
+  } catch (error) {
+    assert.match(error.message, /Missing WSL worktree coordinate/)
+    return refused
+  }
 }
 
 function terminalOf(cwd) {
@@ -62,7 +76,7 @@ async function skillsOf(cwd) {
   }
 }
 
-const probes = { search: searchOf, bash: bashOf, terminal: terminalOf, skills: skillsOf }
+const probes = { worktree: worktreeOf, search: searchOf, bash: bashOf, terminal: terminalOf, skills: skillsOf }
 async function isolated(run) {
   const saved = { ...process.env }
   try {
@@ -187,7 +201,7 @@ test('the client half agrees with the tool half about the same session', () => {
 
   assert.equal(
     rewriteReferenceAddress(address('/mnt/f/TechEnergy/Code/Scanner/pkg/a.json'), sessionOf),
-    'dsh-resource://file/session/s1/pkg/a.json',
+    'dsh-resource://file/session/s1/F:/TechEnergy/Code/Scanner/pkg/a.json',
   )
   assert.equal(
     rewriteReferenceAddress(address('/etc/hosts'), sessionOf),
@@ -204,7 +218,17 @@ const WORLD_REGISTRY = [
   { file: 'src/host/wsl-search.ts', probed: 'search' },
   { file: 'src/host/wsl-bash-tool.ts', probed: 'bash' },
   { file: 'src/host/wsl-terminal-tool.ts', probed: 'terminal' },
+  { file: 'src/host/wsl-terminal-backend.ts', why: 'The PTY backend needs a registered live Agent. tests/wsl-terminal-service.test.ts checks simultaneous owners, explicit directories and cross-distribution rejection.' },
   { file: 'src/host/wsl-skills.ts', probed: 'skills' },
+  { file: 'src/host/wsl-worktree-context.ts', probed: 'worktree' },
+  {
+    file: 'src/host/wsl-preview.ts',
+    why: 'Desktop supplies a resolved FsTarget rather than an agent cwd. tests/fs-execution-context.test.ts checks both native and UNC watches and cancellation.',
+  },
+  {
+    file: 'src/host/wsl-skill-watches.ts',
+    why: 'The preset supplies resolved project roots. tests/fs-execution-context.test.ts checks the Cordis registration, local roots and reload.',
+  },
   { file: 'src/client/references.ts', probed: 'client' },
   { file: 'src/fs.ts', why: 'Host LocalFileSystem is covered by smoke.ts and real WSL fs probes.' },
   { file: 'src/shell.ts', why: 'shell.test.ts checks spawn, env and fallback. smoke.ts runs the executor.' },

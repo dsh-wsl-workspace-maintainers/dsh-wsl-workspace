@@ -2,20 +2,10 @@
 // The unit bucket checks positive claims. Here a known debt must still
 // fail for a measurable reason. A throw used to count as outstanding debt
 // and let an unreadable source pass, so classify it first.
-import { APPLICABLE_CLAIMS, DECLARED_RED_CLAIMS, GREEN_CLAIMS } from '../tests/parity/claims.mjs'
+import { classifyClaims, APPLICABLE_CLAIMS, DECLARED_RED_CLAIMS, GREEN_CLAIMS } from '../tests/parity/claims.mjs'
 import { writeFileSync } from 'node:fs'
 
-const report = {
-  claims: APPLICABLE_CLAIMS.length,
-  mustHold: GREEN_CLAIMS.length,
-  declaredRed: DECLARED_RED_CLAIMS.length,
-  held: 0,
-  regressions: [],
-  notEvaluated: [],
-  owed: [],
-  retired: [],
-}
-
+const observations = []
 async function evaluate(claim) {
   try {
     return await claim.run()
@@ -26,14 +16,21 @@ async function evaluate(claim) {
 
 for (const claim of APPLICABLE_CLAIMS) {
   const { ok, detail, evaluated } = await evaluate(claim)
-  const row = { id: claim.id, detail }
-  if (evaluated === false) report.notEvaluated.push(row)
-  else if (claim.debt) (ok ? report.retired : report.owed).push(row)
-  else if (ok) report.held++
-  else report.regressions.push(row)
+  observations.push({ id: claim.id, detail, ok, evaluated: evaluated !== false, declared: claim.debt !== null })
 }
 
-const { regressions, notEvaluated: unevaluable, owed, retired: paid } = report
+const { undeclared, regressions, unevaluable, owed, paid } = classifyClaims(observations)
+const details = rows => rows.map(({ id, detail }) => ({ id, detail }))
+const report = {
+  claims: observations.length,
+  mustHold: GREEN_CLAIMS.length,
+  declaredRed: DECLARED_RED_CLAIMS.length,
+  held: undeclared.filter(o => o.evaluated && o.ok).length,
+  regressions: details(regressions),
+  notEvaluated: details(unevaluable),
+  owed: details(owed),
+  retired: details(paid),
+}
 const debts = new Map(DECLARED_RED_CLAIMS.map(c => [c.id, c.debt]))
 console.log(`docs-claims: ${report.claims} claim(s) — ${report.mustHold} must hold, ${report.declaredRed} declared red`)
 console.log(`  held: ${report.held}/${report.mustHold}`)

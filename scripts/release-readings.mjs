@@ -1,6 +1,7 @@
 // The two readings a release has to carry, recorded and then checked by a gate.
 //
 //   node scripts/release-readings.mjs --record    # maintainer: run the ruler and the contract gate, write ci/release-readings.json
+//   node scripts/release-readings.mjs --record-contract  # refresh only the host measurement for an existing release
 //   node scripts/release-readings.mjs --check     # CI / pre-publish: the recorded readings must exist and still hold
 //
 // Why this is a gate and not a paragraph. Issue #101 measured the suite against 20 real defects and got
@@ -67,6 +68,7 @@ function contractReading() {
     services: Number(match[1]),
     worlds: Number(match[2]),
     collisions: Number(match[3]),
+    green: run.status === 0,
     driftLines: drift,
   }
 }
@@ -128,6 +130,11 @@ function recorded() {
   return JSON.parse(readFileSync(readingsPath, 'utf8')).versions ?? {}
 }
 
+if (['--record', '--record-replay', '--record-contract', '--check'].filter(want).length > 1) {
+  console.error('release-readings: select a single operation')
+  process.exit(2)
+}
+
 // Re-measure the offline ruler independently of an expensive browser/WSL calibration.
 // Keep the existing version's drill provenance explicit. Never create a drill reading here.
 if (want('--record') || want('--record-replay')) {
@@ -163,12 +170,14 @@ if (want('--record') || want('--record-replay')) {
   process.exit(0)
 }
 
-if (!want('--check')) {
-  console.error('release-readings: expected --record or --check')
+const refreshContract = want('--record-contract')
+if (!want('--check') && !refreshContract) {
+  console.error('release-readings: expected --record, --record-replay, --record-contract or --check')
   process.exit(2)
 }
 
-const row = recorded()[version]
+const record = existsSync(readingsPath) ? JSON.parse(readFileSync(readingsPath, 'utf8')) : {}
+const row = record.versions?.[version]
 const problems = []
 if (row === undefined) {
   problems.push(`no recorded readings for ${version} — run \`npm run release:readings\` and commit ci/release-readings.json`)
@@ -177,6 +186,16 @@ if (row === undefined) {
     problems.push(`${version}'s replay row was taken against a different ruler (recorded ${row.tableSha}, this tree ${tableSha()}) — the number no longer describes these units; re-record`)
   }
   const contract = contractReading()
+  if (!contract.green) problems.push('the contract gate is red on this tree — the release cannot carry its own reading')
+  if (refreshContract) {
+    // Keep the original replay and drill provenance. Validate all three
+    // readings before writing, and require a matching host-contract.json.
+    if (contract.driftLines) problems.push('update the host contract before refreshing its reading')
+    row.contract = {
+      services: contract.services, worlds: contract.worlds, collisions: contract.collisions,
+      head: execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: repoRoot, encoding: 'utf8' }).trim(),
+    }
+  }
   if (contract.collisions !== row.contract.collisions || contract.services !== row.contract.services || contract.worlds !== row.contract.worlds) {
     problems.push(`the contract reading moved since it was recorded: now ${contract.services} names / ${contract.worlds} worlds / ${contract.collisions} collision(s), recorded ${row.contract.services} / ${row.contract.worlds} / ${row.contract.collisions}`)
   }
@@ -213,5 +232,9 @@ if (row === undefined) {
 if (problems.length > 0) {
   for (const problem of problems) console.error(`release-readings: ${problem}`)
   process.exit(1)
+}
+if (refreshContract) {
+  writeFileSync(readingsPath, JSON.stringify(record, null, 2) + '\n')
+  console.log(`release-readings: refreshed host contract at ${row.contract.head}, retained replay and drills at ${row.head}`)
 }
 console.log('release-readings: both readings are present, current, and clean')

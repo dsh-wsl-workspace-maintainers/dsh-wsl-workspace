@@ -178,17 +178,6 @@ export const CLAIMS = [
     not_applicable_without: BASH,
     issue: '#52 (baseline: the merged issue51 tip)',
     anchors: [/后台任务/, /background job/, 'the sentence about work that outlives a call'],
-    debt: {
-      owed: 'src/client/locales.ts help.usage.body tells the user that `bash` has no '
-        + '`run_in_background` parameter and ignores one. `src/host/wsl-bash-tool.ts` declares the '
-        + 'parameter in `BashArgs`, puts it in the tool\'s `parameters` schema, branches on it to '
-        + 'return `kind: \'background\'`, and the same tool\'s own description tells the model to '
-        + 'pass `run_in_background: true` for work that must outlive one call. The panel contradicts '
-        + 'the tool it documents, and the model reads the other side of that contradiction.',
-      repair: 'Correct the panel sentence in both languages: drop the denial and describe the '
-        + 'parameter, as the tool description already does. Owned by whoever next touches the help '
-        + 'text — this round ships tests only, so the red is declared rather than fixed.',
-    },
     patterns: DENIES_RUN_IN_BACKGROUND,
     exempt: scopesTheParameterItself,
     skip: () => !bashSchemaDeclaresRunInBackground()
@@ -200,16 +189,6 @@ export const CLAIMS = [
     id: 'panel-claims-a-ten-second-cache',
     issue: '#52 (baseline: the merged issue51 tip)',
     anchors: [/技能目录/, /skill catalog/i, 'the sentence describing skill-catalog discovery'],
-    debt: {
-      owed: 'src/client/locales.ts says the skill catalog is "cached per scan root for 10 seconds". '
-        + 'The skills provider has no TTL: `src/host/wsl-skills.ts` re-checks a served scan root '
-        + 'every `REFRESH_POLL_MS` (3 s) and runs a full re-discovery every `DISCOVERY_POLL_MS` '
-        + '(30 s), and its own comment records that 10 s was the *old* value of the refresh poll '
-        + 'before the two-tier split. The sentence describes a mechanism that was replaced.',
-      repair: 'Restate the sentence as the two cadences it actually has (re-check ~3 s, full '
-        + 're-discovery ~30 s) — the same two numbers `help.known.body` already states. Owned by '
-        + 'whoever next touches the help text.',
-    },
     patterns: CLAIMS_CACHE_TTL,
     exempt: deniesTheLifetime,
     success: 'no sentence claims a cache lifetime the provider does not have',
@@ -252,3 +231,15 @@ export const INAPPLICABLE_CLAIMS = CLAIMS.filter(claim => !APPLICABLE_CLAIMS.inc
 export const GREEN_CLAIMS = APPLICABLE_CLAIMS.filter(claim => claim.debt === null)
 
 export const DECLARED_RED_CLAIMS = APPLICABLE_CLAIMS.filter(claim => claim.debt !== null)
+
+/** Classify evaluated claims even when the last known discrepancy has been fixed. */
+export function classifyClaims(observations) {
+  const declared = observations.filter(o => o.declared)
+  const undeclared = observations.filter(o => !o.declared)
+  // An unreadable source is neither a regression nor a known discrepancy.
+  const unevaluable = observations.filter(o => !o.evaluated)
+  const owed = declared.filter(o => o.evaluated && !o.ok)
+  const paid = declared.filter(o => o.evaluated && o.ok)
+  const regressions = undeclared.filter(o => o.evaluated && !o.ok)
+  return { undeclared, unevaluable, owed, paid, regressions }
+}

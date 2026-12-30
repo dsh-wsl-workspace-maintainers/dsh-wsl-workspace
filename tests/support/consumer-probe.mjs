@@ -53,7 +53,7 @@ export async function consumerProbe({ tag, label, summary, skip, scratch, finish
   // rc.2 validates the entire fixed profile before selecting arms.
   const fixed = root === undefined ? undefined : profileRows('danger-full-access', root)
 
-  async function arm(label, extraRows, measure, { mode = 'danger-full-access', workspaceRoot, inside = [] }) {
+  async function arm(label, extraRows, measure, { mode = 'danger-full-access', workspaceRoot, inside = [], bundles }) {
     if (process.env[filter] !== undefined && process.env[filter] !== label) {
       armsFiltered++
       return
@@ -61,7 +61,7 @@ export async function consumerProbe({ tag, label, summary, skip, scratch, finish
     armsRun++
     const home = mkdtempSync(join(scratch, `home-${label}-`))
     const profile = tag + label.replace(/[^a-z0-9]/gi, '')
-    profileDir(home, profile)
+    profileDir(home, profile, { bundles })
     let handle
     try {
       // Resolve optional providers after filtering. A missing Office package

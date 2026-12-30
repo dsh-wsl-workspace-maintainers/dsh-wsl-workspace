@@ -27,6 +27,9 @@
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { workspaceTarget } from '../shared/wsl-credentials.ts'
+import { setShellTarget } from '../shared/wsl-env.ts'
+import { jobDirectory, sessionDirectory } from '../shared/session-directory.ts'
 
 /** The tool name this plugin registers. */
 export const TOOL_NAME = 'bash_background'
@@ -236,12 +239,17 @@ export function startBackgroundJob(
     throw error
   }
   const shellEnv = ctx.get('shellEnv') as unknown as ShellEnvFace | undefined
-  const dshEnv = typeof shellEnv?.collect === 'function' ? shellEnv.collect(exec) : undefined
+  const managed = shellEnv?.collect?.(exec)
+  // Capture the root account when enqueuing. A later move, or a Linux
+  // workdir without a distribution, cannot change which user owns the job.
+  const target = workspaceTarget(exec.agent?.session?.header?.cwd)
+  const dshEnv = target.distro ? { ...managed } : managed
+  if (dshEnv && target.distro) setShellTarget(dshEnv, target.distro, target.username)
   // The session workspace is the default, exactly as the persistent `bash`
   // tool's shell starts there: this plugin's shell provider falls back to its
   // own configured cwd (or the host process's), which in a WSL world is a
   // Windows directory the distribution cannot use.
-  const workdir = args.workdir ?? exec.agent?.session?.header?.cwd
+  const workdir = jobDirectory(sessionDirectory(ctx, exec.agent?.session), args.workdir)
   const request = {
     command: args.command,
     // A job is started precisely so it can outlive one command's timeout:

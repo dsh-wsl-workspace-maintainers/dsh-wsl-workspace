@@ -32,7 +32,7 @@ const SOURCES = {
 // service base class must resolve before generation can even be exercised.
 const HOST_PACKAGES = [
   'cordis', 'schemastery', 'dsh-shell', 'dsh-timeout', 'dsh-fs', 'dsh-fs-local',
-  'dsh-sandbox', 'dsh-tools', 'dsh-tool-fs-search', 'dsh-terminal',
+  'dsh-sandbox', 'dsh-tools', 'dsh-tool-fs-search', 'dsh-terminal', 'dsh-terminal-bash',
 ]
 const INCLUDE_NAME = 'cordis-plugin-include'
 

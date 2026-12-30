@@ -158,6 +158,7 @@ function* generatedWorlds(resolveNames) {
       const output = transformPresetForWsl(input, lib('shell'), lib('fs'), {
         mode, relayPath: lib('wsl-relay'), nodePath: process.execPath.replaceAll('\\', '/'),
         sandboxPath: lib('wsl-sandbox'), bashPath: lib('wsl-bash-tool'), terminalTool: lib('wsl-terminal-tool'),
+        terminalService: lib('wsl-terminal-service'), terminalBackend: lib('wsl-terminal-backend'),
       }, lib('wsl-search'), lib('wsl-jobs'), lib('wsl-image-tool'))
       yield* parseWorlds(output, file.replace(/\.patch\.yml$/, ''), mode, resolveNames)
     }
@@ -209,7 +210,9 @@ const observed = {
   ...plugin,
   worlds: worlds.map(world => ({
     key: worldKey(world),
-    rows: world.rows.map(({ id, name, claims, ...rest }) => ({ id, name, claims: claims.names, ...rest })),
+    rows: world.rows.map(({ id, name, claims, ...rest }) => ({
+      id, name: name.replace(root.replaceAll('\\', '/') + '/lib/', 'lib/'), claims: claims.names, ...rest,
+    })),
   })),
   collisions: collisions.map(hit => `${hit.variant} ${hit.tool} ${hit.rows.join('+')}`).sort(),
 }

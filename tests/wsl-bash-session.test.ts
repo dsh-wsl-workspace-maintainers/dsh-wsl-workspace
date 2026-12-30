@@ -19,12 +19,13 @@ function tool(t: TestContext, script: Script) {
   let execute!: Execute
   const tools = { register(tool: { execute: Execute }) { execute = tool.execute } }
   const ctx = { effect: (fn: () => () => void) => { t.after(fn()) } }
-  apply(fakeContext({ ...host, tools }))
+  const events = new EventEmitter()
+  apply(Object.assign(fakeContext({ ...host, tools }), { on: events.on.bind(events) }))
   function call(command: string, description: string, dir = cwd, workdir?: string, id?: string) {
     const session = { header: { cwd: dir }, ...(id ? { id } : {}) }
     return execute({ command, description, ...(workdir ? { workdir } : {}) }, { agent: { ctx, id: 'fixed', session } })
   }
-  return { call, shells }
+  return { call, shells, events }
 }
 
 test('a live shell accepts aliases but never executes in a different workspace', async t => {
@@ -37,7 +38,20 @@ test('a live shell accepts aliases but never executes in a different workspace',
   await assert.rejects(run(alias, '//wsl$/Alpine/repo'), /Alpine.*Debian/)
   await assert.rejects(run('//wsl$/Debian/Repo'), /workspace changed/)
   assert.equal(shells.length, 1)
-  assert.deepEqual(shells[0]!.commands, [boot, 'pwd', 'pwd', 'cd "/mnt/d/Work/Repo" && { pwd\n}', 'cd "/repo/docs" && { pwd\n}'])
+  assert.deepEqual(shells[0]!.commands, [boot, 'pwd', 'pwd', "cd -- '/mnt/d/Work/Repo' && { pwd\n}", "cd -- '/repo/docs' && { pwd\n}"])
+})
+
+test('replacing a checkout at the same path never reuses the removed shell directory', async t => {
+  const { call, shells, events } = tool(t, () => ({}))
+  const run = () => call('pwd', 'check restored directory', alias + '/trees/review', undefined, 'review')
+  await run()
+  events.emit('workspace/session-archived', { sessionId: 'other' })
+  await run()
+  assert.equal(shells.length, 1)
+  events.emit('workspace/session-archived', { sessionId: 'review' })
+  await run()
+  assert.equal(shells[0]!.terminated, true)
+  assert.equal(shells.filter(shell => shell.frames.length > 0).length, 2)
 })
 
 test('concurrent first calls share one bootstrap instead of writing before the shell is ready', async t => {

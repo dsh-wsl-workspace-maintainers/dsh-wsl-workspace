@@ -3,6 +3,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { apply, outcomeOf, renderRead, TOOL_NAME } from '../src/host/wsl-jobs.ts'
+import { workspaceStore } from './support/workspace-store.ts'
 import { fakeContext } from './support/fake-context.ts'
 
 const config = { timeoutMs: 15_000 }
@@ -45,6 +46,7 @@ type Process = Parameters<typeof outcomeOf>[0] & {
   observed: { stdout: ReturnType<typeof reader>, stderr: ReturnType<typeof reader> }
 }
 function harness(options: {
+  directory?: () => string
   process?: Partial<Process>
   jobs?: { resolveOwner?: typeof resolveOwner, start?: (job: Job) => string }
   unavailable?: 'jobs' | 'shell' | 'start'
@@ -75,6 +77,7 @@ function harness(options: {
   }
   apply(fakeContext({
     tools, shellEnv: { collect: () => ({ DSH_SESSION_ID: 's' }) },
+    workingDirectory: options.directory && { get: options.directory },
     shell: options.unavailable === 'shell' ? undefined : shell,
     jobs: options.unavailable === 'jobs' ? undefined : jobs,
   }), config)
@@ -138,7 +141,7 @@ test('the producer runs through this world\u2019s shell, with the caller\u2019s 
   assert.equal(resolved.length, 1)
   assert.equal(request.command, 'pwd')
   assert.equal(request.workdir, '/tmp')
-  assert.deepEqual(request.dshEnv, { DSH_SESSION_ID: 's' }, 'managed DSH_* facts ride along')
+  assert.deepEqual(request.dshEnv, { DSH_SESSION_ID: 's', DSH_WSL_DISTRO: 'Ubuntu' }, 'managed DSH_* facts ride along')
   assert.equal(request.onExpiry, 'none', '#51 a job must outlive the 120 s foreground deadline')
   assert.equal(spawned.length, 1, 'run starts exactly one process')
 })
@@ -235,4 +238,30 @@ test('the produced job feeds the registry\'s pull-source output channel, so job_
   assert.equal(first.nextOffset, 'tick 1\ntick 2\n'.length, 'the cursor advances past what was read')
   assert.equal(stdout.read(first.nextOffset).text, '', 'nothing past the end')
   assert.equal(stderr.read(0).text, 'warn\n', 'stderr yields its own stream')
+})
+
+test('a queued job captures the checkout at dispatch and keeps its own directory after exit', async () => {
+  const base = exec.agent.session.header.cwd
+  const checkout = base + '\\.agents\\worktrees\\review'
+  let directory = checkout
+  const { started, resolved, tool } = harness({ directory: () => directory })
+  await tool.execute({ command: 'pwd', workdir: 'docs' }, exec)
+  directory = base
+  await tool.execute({ command: 'pwd' }, exec)
+  for (const job of started) job.run()
+  assert.deepEqual(resolved.map(request => request.workdir), [checkout + '\\docs', base])
+})
+
+test('background jobs capture the root registration for a custom pool and Linux workdirs', async t => {
+  const base = exec.agent.session.header.cwd
+  workspaceStore(t, { [base]: { username: 'daemon' } })
+  const { started, resolved, tool } = harness({ directory: () => base + '/trees/topic' })
+  for (const workdir of ['docs', '/tmp']) await tool.execute({ command: 'pwd', workdir }, exec)
+  for (const job of started) job.run()
+  assert.equal(resolved.length, 2)
+  for (const request of resolved) {
+    assert.deepEqual(request.dshEnv, { DSH_SESSION_ID: 's', DSH_WSL_DISTRO: 'Ubuntu', DSH_WSL_USER: 'daemon' })
+  }
+  await assert.rejects(tool.execute({ command: 'pwd', workdir: '//wsl$/Other/tmp' }, exec), /distribution or user/)
+  assert.equal(started.length, 2)
 })

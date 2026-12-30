@@ -63,8 +63,8 @@ export function directorySignature(path: string): Signature {
 export interface PollWatchOptions {
   /** Milliseconds between signature reads. */
   intervalMs: number
-  /** The signature reader; its first settling is what makes observation ready. */
-  signature: Signature
+  /** A suspended watch returns undefined. Its first real read requests a refresh. */
+  signature: () => Promise<string | undefined>
   /**
    * An observed change. Called with no argument only.
    *
@@ -105,7 +105,7 @@ export async function pollWatch(options: PollWatchOptions): Promise<() => Promis
 
   const tick = async () => {
     if (state.closed) return
-    let next: string
+    let next: string | undefined
     try {
       next = await signature()
     } catch {
@@ -117,7 +117,7 @@ export async function pollWatch(options: PollWatchOptions): Promise<() => Promis
     // The read may finish after `close()` cleared the timer; that close must still be final, so
     // neither the change nor a new tick may happen once the close has been asked for.
     if (state.closed) return
-    if (next !== current) {
+    if (next !== undefined && next !== current) {
       current = next
       changed()
     }

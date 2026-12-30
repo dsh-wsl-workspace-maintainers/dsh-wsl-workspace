@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { hostConst, objectBody, panelText, subjectExists } from './parity/derive.mjs'
 import {
-  APPLICABLE_CLAIMS, APPLICABLE_WATCHED_CONSTANTS, CLAIMS, DECLARED_RED_CLAIMS,
+  classifyClaims, APPLICABLE_CLAIMS, APPLICABLE_WATCHED_CONSTANTS, CLAIMS, DECLARED_RED_CLAIMS,
   GREEN_CLAIMS, INAPPLICABLE_CLAIMS,
 } from './parity/claims.mjs'
 import { zh, en } from '../src/client/locales.ts'
@@ -77,11 +77,10 @@ test('the completeness half is populated', () => {
   }
 })
 
-test('both halves of the registry are populated', () => {
+test('the registry retains the required checks', () => {
   assert.ok(GREEN_CLAIMS.length >= 8,
     `${GREEN_CLAIMS.length} claim(s) must hold; an empty set reports the same green as one that all hold`)
-  assert.ok(DECLARED_RED_CLAIMS.length >= 1,
-    'no declared red is registered, so the runner\'s owed/retired arithmetic is never exercised')
+  assert.equal(GREEN_CLAIMS.length + DECLARED_RED_CLAIMS.length, APPLICABLE_CLAIMS.length)
 })
 
 test('a constant that is not there throws instead of resolving to nothing', () => {
@@ -119,9 +118,24 @@ test('a claim whose subject is absent here is neither passing nor failing', () =
   }
 })
 
-test('the four outcomes a claim can have are all reachable from this registry', async () => {
-  // Filtering by debt alone would pass even if every declared defect had been fixed.
-  assert.ok(DECLARED_RED_CLAIMS.length >= 1, 'no declared red exists, so `owed` and `retired` are unreachable')
+test('owed, retired, unevaluable and newly failing claims remain distinct without real defects', () => {
+  const rows = [
+    { declared: true, evaluated: true, ok: false },
+    { declared: true, evaluated: true, ok: true },
+    { declared: true, evaluated: false, ok: false },
+    { declared: false, evaluated: true, ok: false },
+    { declared: false, evaluated: true, ok: true },
+    { declared: false, evaluated: false, ok: false },
+  ]
+  const { owed, paid, unevaluable, regressions } = classifyClaims(rows)
+  assert.deepEqual(owed, [rows[0]])
+  assert.deepEqual(paid, [rows[1]])
+  assert.deepEqual(unevaluable, [rows[2], rows[5]])
+  assert.deepEqual(regressions, [rows[3]])
+})
+
+test('the help describes background mode and any remaining debt still fails its check', async () => {
+  for (const lang of [zh, en]) assert.match(lang['help.usage.body'], /run_in_background: true/)
   for (const claim of DECLARED_RED_CLAIMS) {
     let verdict
     try {
