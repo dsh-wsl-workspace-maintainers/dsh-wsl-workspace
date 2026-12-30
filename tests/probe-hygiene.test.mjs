@@ -1,61 +1,20 @@
-/**
- * Probe hygiene: the two instrument failures that cost a whole evening must be un-writable, not merely
- * fixed once.
- *
- * On 2026-10-19 three probes each carried a private way of resolving host packages, and two of those ways
- * lied:
- *   · a loader row mounted by package NAME resolved a second copy of the same class, so `instanceof` was
- *     false for the host's own provider (w78's two reds);
- *   · a probe printed its verdict and then stayed alive, so `run-seams` read `ETIMEDOUT` and reported a
- *     `harness-exit` red for a suite that had already answered (w92), and the leaked process held a native
- *     DLL that made the next `npm ci` fail with EPERM.
- *
- * Both are now structural: probes mount host rows through `host-closure.mjs` (which asserts the release and
- * canonicalises the module URL) and exit through `report.mjs`.
- *
- * The scan covers the probes named by `scripts/run-seams.mjs` (the PR seam gate) and by
- * `test:host-seams` in `package.json` (the nightly host-boot gate), derived from those files rather
- * than listed here, so a probe added to either gate is covered the day it is wired in and a probe
- * removed from both stops being checked. `host-probe` and `command-census` are older manual probes
- * that still mount rows by name; they are out of scope until they join a gate, and this test says so
- * by not naming them.
- *
- * The checker carries its own positive control: a scan that can only ever say "clean" is the failure mode
- * these files exist to prevent.
- */
+// #78: loading a second package instance broke instanceof. #92: a probe
+// that printed its verdict without exiting timed out and held a native DLL
+// open across npm ci. Guard both seam gates and prove each rule on a sample.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, existsSync, readdirSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { existsSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { json, read, root } from '../scripts/gate-files.mjs'
 
-const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const RUN_SEAMS = join(repoRoot, 'scripts', 'run-seams.mjs')
-const MANIFEST = join(repoRoot, 'package.json')
+const support = join(root, 'tests', 'support')
+// Renaming a ticket-prefixed probe used to make it invisible to this check.
+// Follow the PR and nightly rosters. Manual host-probe and command-census
+// only come under these rules when added to a gate.
+const runners = [read('scripts/run-seams.mjs'), json('package.json').scripts?.['test:host-seams'] ?? '']
+const names = runners.flatMap(text => Array.from(text.matchAll(/tests\/support\/([\w.-]+\.mjs)/g), m => m[1]))
+const probes = [...new Set(names)].filter(name => !name.endsWith('.test.mjs'))
 
-/**
- * Probe files the seam gates run, read out of the manifests that run them.
- *
- * A probe is an **entry point a seam gate actually runs**, not a file whose name carries an issue
- * number. The previous pattern matched `w[\w-]+\.mjs` only, so the moment a probe was renamed to say
- * what it measures instead of what ticket produced it, this scan looked at nothing and still printed
- * "clean" — the exact vacuous green the floor below exists to catch. The governed set is the probes
- * named by `run-seams.mjs` or by `test:host-seams`. Shared helpers are imported, and `*.test.mjs`
- * files are their own gate, so neither appears there.
- */
-function gatedProbes () {
-  const runner = readFileSync(RUN_SEAMS, 'utf8')
-  const manifest = JSON.parse(readFileSync(MANIFEST, 'utf8'))
-  const sources = [runner, manifest.scripts?.['test:host-seams'] ?? '']
-  const names = [...new Set(
-    sources.flatMap(text => [...text.matchAll(/tests\/support\/([\w.-]+\.mjs)/g)]
-      .map(match => match[1]))
-      .filter(name => !name.endsWith('.test.mjs')),
-  )]
-  return names.map(name => ({ name, path: join(repoRoot, 'tests', 'support', name) }))
-}
-
-/** The two shapes, as matchers a caller can run against any text — that is what makes the control possible. */
 const RULES = [
   {
     id: 'exit-through-finish',
@@ -70,25 +29,20 @@ const RULES = [
 ]
 
 test('a probe is named for what it measures, not for the ticket that produced it', () => {
-  // Stage 1 of the slimming round: `w51-…`, `w54-…`, `w78-…`, `w92-…` were file names that told a
-  // reader nothing unless they opened a tracker, and the enumeration rule above had grown to depend
-  // on that prefix — so the archaeology was load-bearing. The issue stays where it belongs: in the
-  // file's own header and in `docs/CHECK-CATALOG.md`.
-  const offenders = readdirSync(join(repoRoot, 'tests', 'support'))
-    .filter(name => /^w\d+-/.test(name))
+  // Keep issue numbers in headers and docs/CHECK-CATALOG.md.
+  const offenders = readdirSync(support).filter(name => /^w\d+-/.test(name))
   assert.deepEqual(offenders, [], `tests/support carries issue-numbered file names: ${offenders.join(', ')}`)
 })
 
 test('the gate actually names probes, so a clean scan means something', () => {
-  const probes = gatedProbes()
   assert.ok(probes.length >= 3, `run-seams names ${probes.length} probe file(s) — a scan over nothing is vacuously green`)
-  for (const probe of probes) assert.ok(existsSync(probe.path), `run-seams names a probe that does not exist: ${probe.name}`)
+  for (const name of probes) assert.ok(existsSync(join(support, name)), `run-seams names a probe that does not exist: ${name}`)
 })
 
 test('no gated probe uses the two shapes the shared helpers replaced', () => {
   const violations = []
-  for (const { name, path } of gatedProbes()) {
-    const text = readFileSync(path, 'utf8')
+  for (const name of probes) {
+    const text = read(join(support, name))
     for (const rule of RULES) {
       if (rule.hook.test(text)) violations.push(`${name}: ${rule.id} — ${rule.why}`)
     }
@@ -98,8 +52,8 @@ test('no gated probe uses the two shapes the shared helpers replaced', () => {
 
 test('every gated probe takes rows from host-closure and exits through report', () => {
   const missing = []
-  for (const { name, path } of gatedProbes()) {
-    const text = readFileSync(path, 'utf8')
+  for (const name of probes) {
+    const text = read(join(support, name))
     if (!text.includes("from './report.mjs'")) missing.push(`${name}: does not import ./report.mjs`)
     if (/@deepseek-ai\/dsh-/.test(text) && !text.includes("from './host-closure.mjs'")) {
       missing.push(`${name}: names a host package but does not import ./host-closure.mjs`)

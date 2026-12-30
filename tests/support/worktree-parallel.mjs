@@ -1,6 +1,6 @@
 // Runs in the disposable Windows CI VM. Never provisions a distribution here.
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { guest, repository } from './worktree-git.mjs'
 import { existsSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { workspaceKey } from '../../src/shared/paths.ts'
@@ -26,9 +26,7 @@ export async function parallelWorktrees(ctx, fixture, call, signal, windowsRoot,
   process.env.DSH_WSL_USER = 'daemon'
   try {
     for (const [distro, user] of targets) {
-      const run = (...args) => execFileSync('wsl.exe', ['-d', distro, '-u', user, '--cd', '/tmp', '--exec', ...args], {
-        windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', timeout: 30000,
-      }).trim()
+      const run = guest(distro, user)
       const linux = run('/usr/bin/mktemp', '-d', '/tmp/dsh-matrix-XXXXXXXXXX')
       assert.match(linux, /^\/tmp\/dsh-matrix-[A-Za-z0-9]{10}$/)
       release.push(() => run('/bin/rm', '-rf', '--', linux))
@@ -37,7 +35,7 @@ export async function parallelWorktrees(ctx, fixture, call, signal, windowsRoot,
       const root = user === 'daemon'
         ? '\\\\wsl$\\' + distro.toLowerCase() + linux.replaceAll('/', '\\')
         : registered
-      const git = (...args) => run('/usr/bin/git', '-C', linux, ...args)
+      const { git, location } = repository(linux, run)
       git('init', '-q', '-b', 'main')
       git('-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-q', '-m', 'initial')
       checkouts.push({
@@ -47,8 +45,7 @@ export async function parallelWorktrees(ctx, fixture, call, signal, windowsRoot,
         present: () => git('worktree', 'list', '--porcelain').includes('worktree ' + linux + '/' + relative + '\n'),
         verify() {
           assert.equal(run('/usr/bin/stat', '-c', '%U', linux + '/' + relative), user)
-          assert.equal(git('-C', relative, 'rev-parse', '--show-toplevel'), linux + '/' + relative)
-          assert.ok(git('-C', relative, 'rev-parse', '--absolute-git-dir').startsWith(linux + '/.git/worktrees/'))
+          location(relative)
         },
       })
     }

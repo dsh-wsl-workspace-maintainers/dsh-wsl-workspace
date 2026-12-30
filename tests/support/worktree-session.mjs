@@ -1,11 +1,12 @@
 // One isolated, real profile per process. Reopen the same JSONL log after shutdown.
 import assert from 'node:assert/strict'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import yaml from 'js-yaml'
+import { guest, repository } from './worktree-git.mjs'
 import { Context } from '@deepseek-ai/cordis'
 import { runProfile } from '@deepseek-ai/dsh/profile-boot'
 import { createLaunchEnvironmentSnapshot } from '@deepseek-ai/dsh-launch-environment'
@@ -39,11 +40,7 @@ if (reviewRef) {
 // The Windows runner can spell TEMP with a short (8.3) alias. Git and the
 // native worktree service return canonical paths, including the long name.
 const scratch = phase ? process.env.DSH_HOME : realpathSync.native(mkdtempSync(join(tmpdir(), 'test-worktrees-')))
-function wsl(...args) {
-  return execFileSync('wsl.exe', ['-d', distro, '--cd', '/tmp', '--exec', ...args], {
-    encoding: 'utf8', windowsHide: true, timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'],
-  }).trim()
-}
+const wsl = distro && guest(distro)
 const linux = !distro ? undefined : phase ? process.env.DSH_FIXTURE_DIR
   : wsl('/usr/bin/mktemp', '-d', '/tmp/dsh-worktree test-XXXXXXXXXX')
 if (distro && !/^\/tmp\/dsh-worktree test-[A-Za-z0-9]{10}$/.test(linux)) throw Error('Unexpected test directory')
@@ -52,13 +49,12 @@ const profile = 'worktrees'
 const dir = join(scratch, 'profiles', profile)
 const plugin = 'dsh-wsl-workspace'
 const bundle = '@deepseek-ai/dsh-experimental-forge-bundle'
-const panelPath = join(root, '.agents', 'worktrees', 'panel-first')
-
-function git(...args) {
-  if (distro) return wsl('/usr/bin/git', '-C', linux, ...args)
-  return execFileSync('git', args, {
-    cwd: root, encoding: 'utf8', windowsHide: true, timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'],
-  }).trim()
+const { git, read, location } = repository(linux ?? root, wsl)
+const panelDir = '.agents/worktrees/panel-first'
+const panelPath = join(root, panelDir)
+const refsMatch = (...query) => {
+  const [branch, head] = read(query, ['rev-parse', 'HEAD'])
+  assert.equal(branch, head)
 }
 
 function profilePatch(mode) {
@@ -121,10 +117,10 @@ async function run() {
     }
     assert.equal(result.status, expected)
     assert.equal(existsSync(panelPath), expected === 'retained')
-    assert.equal(git('rev-parse', '--verify', 'refs/heads/panel-first'), git('rev-parse', 'HEAD'))
+    refsMatch('rev-parse', '--verify', 'refs/heads/panel-first')
   }
   async function remote(session) {
-    const url = process.env.DSH_TEST_WORKTREE_PR
+    const url = reviewUrl
     if (!url) {
       assert.notEqual(phase, 'remote', 'Remote-only mode needs DSH_TEST_WORKTREE_PR')
       return
@@ -250,12 +246,12 @@ async function run() {
       const agent = await fixture('remote-review', phase === 'reopen-review')
       const { session } = agent
       const expected = eventHead ?? await remote(session)
-      const local = git('rev-parse', 'HEAD')
+      const [local, tracked] = read(['rev-parse', 'HEAD'], ['ls-tree', '--name-only', 'HEAD', '--', reviewFile])
       assert.notEqual(local, expected)
-      assert.equal(git('ls-tree', '--name-only', 'HEAD', '--', reviewFile), '')
+      assert.equal(tracked, '')
       const checkout = '.agents/worktrees/review'
       if (phase === 'review') {
-        const before = () => [git('worktree', 'list', '--porcelain'), git('show-ref', '--heads'), git('rev-parse', reviewRef)]
+        const before = () => read(['worktree', 'list', '--porcelain'], ['show-ref', '--heads'], ['rev-parse', reviewRef])
         const initial = before()
         assert.equal(initial[2], local, 'start with a stale remote-tracking ref')
         await panel.requestWorktree(session, reviewRef, 'cancel-review', signal)
@@ -266,15 +262,19 @@ async function run() {
         await ctx.waterfall('agent/pre-step', { agent, step: 1, signal }, async () => ({ kind: 'accept', messages: [] }))
       }
       assert.equal(ctx.workingDirectory.get(session), join(root, checkout))
-      assert.equal(git('rev-parse', reviewRef), expected)
-      assert.equal(git('-C', checkout, 'rev-parse', 'HEAD'), expected)
-      assert.equal(git('-C', checkout, 'branch', '--show-current'), 'review')
-      assert.equal(git('-C', checkout, 'hash-object', '--', reviewFile), git('rev-parse', expected + ':' + reviewFile))
-      assert.equal(git('-C', checkout, 'status', '--porcelain'), '')
-      assert.doesNotMatch(git('worktree', 'list', '--porcelain'), /prunable/)
+      const [remoteHead, head, branch, file, blob, status, listing] = read(
+        ['rev-parse', reviewRef], ['-C', checkout, 'rev-parse', 'HEAD'], ['-C', checkout, 'branch', '--show-current'],
+        ['-C', checkout, 'hash-object', '--', reviewFile], ['rev-parse', expected + ':' + reviewFile],
+        ['-C', checkout, 'status', '--porcelain'], ['worktree', 'list', '--porcelain'],
+      )
+      assert.equal(remoteHead, expected)
+      assert.equal(head, expected)
+      assert.equal(branch, 'review')
+      assert.equal(file, blob)
+      assert.equal(status, '')
+      assert.doesNotMatch(listing, /prunable/)
       if (distro) {
-        assert.equal(git('-C', checkout, 'rev-parse', '--show-toplevel'), linux + '/' + checkout)
-        assert.ok(git('-C', checkout, 'rev-parse', '--absolute-git-dir').startsWith(linux + '/.git/worktrees/'))
+        location(checkout)
         await checkShell(agent, linux + '/' + checkout)
       }
       console.log('Verified selected remote branch, local HEAD, checkout HEAD and unique file', phase, local, expected, reviewFile)
@@ -300,7 +300,7 @@ async function run() {
       const enter = params => call(agent, 'enter_worktree', params)
       const exit = () => call(agent, 'exit_worktree', {})
       await assert.rejects(enter({ name: 'existing', from: 'HEAD' }), { code: 'WORKTREE_ALREADY_EXISTS' })
-      assert.equal(git('rev-parse', 'existing'), git('rev-parse', 'HEAD'))
+      refsMatch('rev-parse', 'existing')
       await checkShell(agent, linux)
       const created = await enter({ name: 'tool-first', from: 'HEAD' })
       assert.equal(created.created, true)
@@ -337,7 +337,7 @@ async function run() {
       await panel.requestWorktree(session, null, 'panel-first', signal)
       await ctx.waterfall('agent/pre-step', { agent: other, step: 1, signal }, async () => ({ kind: 'accept', messages: [] }))
       assert.equal(ctx.workingDirectory.get(session), panelPath)
-      assert.equal(git('-C', '.agents/worktrees/panel-first', 'branch', '--show-current'), 'panel-first')
+      assert.equal(git('-C', panelDir, 'branch', '--show-current'), 'panel-first')
       writeFileSync(join(panelPath, 'example.txt'), 'panel change\n')
       writeFileSync(join(panelPath, 'added.txt'), 'new\n')
       const diff = await panel.localDiff(session, { kind: 'unstaged' }, signal)
@@ -350,14 +350,14 @@ async function run() {
       assert.equal(phase, 'restart')
       const restored = await fixture('panel-test', true)
       const { session } = restored
-      await checkShell(restored, linux + '/.agents/worktrees/panel-first')
+      await checkShell(restored, linux + '/' + panelDir)
       assert.equal(ctx.workingDirectory.get(session), panelPath)
       assert.match(JSON.stringify(await panel.localDiff(session, { kind: 'unstaged' }, signal)), /added\.txt/)
       await remote(session)
       await archive(session.id, 'retained')
       assert.equal(readFileSync(join(panelPath, 'example.txt'), 'utf8'), 'panel change\n')
       await ctx.workspaceRegistry.unarchiveSession(session.id)
-      git('-C', '.agents/worktrees/panel-first', 'restore', 'example.txt')
+      git('-C', panelDir, 'restore', 'example.txt')
       await archive(session.id, 'retained')
       assert.equal(readFileSync(join(panelPath, 'added.txt'), 'utf8'), 'new\n')
       await ctx.workspaceRegistry.unarchiveSession(session.id)
@@ -365,15 +365,14 @@ async function run() {
       await archive(session.id, 'removed')
       await ctx.workspaceRegistry.unarchiveSession(session.id)
       await panel.restoreWorktree(session, signal)
-      assert.equal(git('-C', '.agents/worktrees/panel-first', 'branch', '--show-current'), 'panel-first')
+      assert.equal(git('-C', panelDir, 'branch', '--show-current'), 'panel-first')
       console.log('JSONL restart, dirty retention, clean archive, branch retention and restore OK')
     }
     const listing = git('worktree', 'list', '--porcelain')
     assert.doesNotMatch(listing, /prunable/)
     if (distro && phase !== 'denied') {
       assert.doesNotMatch(listing, /wsl\.localhost|wsl\$/i)
-      assert.equal(git('-C', '.agents/worktrees/panel-first', 'rev-parse', '--show-toplevel'), linux + '/.agents/worktrees/panel-first')
-      assert.equal(git('-C', '.agents/worktrees/panel-first', 'rev-parse', '--absolute-git-dir').startsWith(linux + '/.git/worktrees/'), true)
+      location(panelDir)
     }
     ok = true
   } finally {

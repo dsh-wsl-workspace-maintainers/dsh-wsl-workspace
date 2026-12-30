@@ -155,11 +155,21 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: Start WSL and the isolated host before restoring checkout dependencies
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "dsh-host-$([guid]::NewGuid())"
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          $env:DSH_HOST_CACHE_ROOT = $dir
+          $worker = Start-Process pwsh -PassThru -WindowStyle Hidden -WorkingDirectory $PWD `
+            -ArgumentList '-NoProfile -NonInteractive -File ./acceptance/prepare-core.ps1 -Provision'
+          "DSH_HOST_CACHE_ROOT=$dir" >> $env:GITHUB_ENV
+          "DSH_PREPARE_PID=$($worker.Id)" >> $env:GITHUB_ENV
+          "DSH_PREPARE_STARTED=$($worker.StartTime.Ticks)" >> $env:GITHUB_ENV
       - uses: actions/cache@v4
         with:
           path: ci/deps/node_modules
           key: pinned-deps-${{ runner.os }}-${{ hashFiles('ci/deps/package-lock.json') }}
-      - name: Install pins and isolated host, test native Windows worktrees and Forge, prepare Ubuntu
+      - name: Install pins, test native Windows worktrees and Forge, wait for host and Ubuntu
         id: prepare
         run: ./acceptance/prepare-core.ps1
       - name: provision Ubuntu-24.04 when direct import is unavailable
@@ -174,10 +184,28 @@ jobs:
         run: ./acceptance/provision-wsl.ps1 -Distro Ubuntu-24.04 -WslVersion 2
       - name: Windows-only route coverage for the Ubuntu seam exclusions
         run: node tests/route-envelope.mjs
-      - name: L2 real WSL boundary probes (including real ConPTY relay)
-        run: node acceptance/run-l2.mjs
-      - name: L3 real host integration probes (npm-installed pinned host)
-        run: ./acceptance/run-l3.ps1 -Root "$PWD"
+      - name: L2 real WSL boundary and L3 real host integration probes
+        run: |
+          # L2 uses independent guest markers. L3 owns its web port, profile
+          # and app data. Both finish on the original default before import.
+          $boundary = Start-Job -WorkingDirectory $PWD -ScriptBlock {
+            $ErrorActionPreference = 'Stop'
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            node acceptance/run-l2.mjs 2>&1 | Out-String -Stream
+            if ($LASTEXITCODE) { throw "L2 failed ($LASTEXITCODE)" }
+            "L2 completed in $($clock.ElapsedMilliseconds) ms"
+          }
+          try {
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            ./acceptance/run-l3.ps1 -Root "$PWD"
+            $status = $LASTEXITCODE
+            "L3 completed in $($timer.ElapsedMilliseconds) ms"
+          } finally {
+            Receive-Job -Job $boundary -Wait -ErrorAction Continue
+            Remove-Job -Job $boundary
+          }
+          if ($boundary.State -ne 'Completed') { throw 'L2 boundary probes failed' }
+          if ($status) { throw "L3 integration probes failed ($status)" }
       # Only the disposable runner provisions a second distribution. Keep
       # the existing L2 and L3 defaults untouched until those probes finish.
       - name: Import the verified Ubuntu 22.04 image as the second WSL2 guest
@@ -215,74 +243,46 @@ jobs:
           # denied grants, reload and restoration in an independent profile.
           wsl.exe -d Ubuntu --cd /tmp --exec /bin/sh -ec 'PATH=/usr/bin:/bin; test ! -e /usr/bin/node && ! command -v node'
           if ($LASTEXITCODE -ne 0) { throw 'Expected Ubuntu 22.04 without Linux Node' }
-      - name: Select the public PR branch for restricted WSL fetch and reopen
-        id: review
+      - name: Concurrent worktrees in two WSL2 distributions and Windows
+        run: |
+          # Each process has a private profile and workspace. Keep the
+          # network-dependent review in its own step after both cleanups.
+          $matrix = Start-Job -WorkingDirectory $PWD -ScriptBlock {
+            $ErrorActionPreference = 'Stop'
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            $env:DSH_TEST_WORKTREE_MATRIX = '1'
+            npm.cmd run test:worktree 2>&1 | Out-String -Stream
+            if ($LASTEXITCODE) { throw "Concurrent worktree matrix failed ($LASTEXITCODE)" }
+            "matrix worktree completed in $($timer.ElapsedMilliseconds) ms"
+          }
+          try {
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            $env:DSH_TEST_WSL_DISTRO = 'Ubuntu'
+            npm.cmd run test:worktree
+            $status = $LASTEXITCODE
+            "lifecycle worktree completed in $($timer.ElapsedMilliseconds) ms"
+          } finally {
+            Receive-Job -Job $matrix -Wait -ErrorAction Continue
+            Remove-Job -Job $matrix
+          }
+          if ($matrix.State -ne 'Completed') { throw 'Concurrent worktree matrix failed' }
+          if ($status) { throw "Ubuntu 22.04 worktree lifecycle failed ($status)" }
+      - name: Fetch the selected public PR branch in restricted WSL and reopen it
         if: github.event_name == 'pull_request' && !github.event.repository.private && github.event.pull_request.head.repo.full_name == github.repository
         env:
+          DSH_TEST_WSL_DISTRO: Ubuntu
           DSH_TEST_WORKTREE_PR: ${{ github.event.pull_request.html_url }}
           DSH_TEST_WORKTREE_HEAD: ${{ github.event.pull_request.head.sha }}
           DSH_TEST_WORKTREE_FROM: refs/remotes/origin/${{ github.event.pull_request.head.ref }}
           DSH_TEST_WORKTREE_FILE: src/host/wsl-worktree-router.ts
         run: |
-          # Only this step receives event data. Pass it as data, never as PowerShell source.
-          $review = @{}
           foreach ($field in 'PR', 'HEAD', 'FROM', 'FILE') {
-            $name = "DSH_TEST_WORKTREE_$field"
-            $value = [Environment]::GetEnvironmentVariable($name)
-            if (!$value) { throw "Missing $name" }
-            $review[$name] = $value
+            if (![Environment]::GetEnvironmentVariable("DSH_TEST_WORKTREE_$field")) { throw "Missing PR field $field" }
           }
-          "fixture=$($review | ConvertTo-Json -Compress)" >> $env:GITHUB_OUTPUT
-      - name: Concurrent worktrees in two WSL2 distributions and Windows, including public PR fetch and reopen
-        env:
-          REVIEW_STATUS: ${{ steps.review.outcome }}
-          REVIEW_FIXTURE: ${{ steps.review.outputs.fixture }}
-        run: |
-          # Each invocation owns its DSH_HOME, guest directories and ephemeral server.
-          # Start jobs before setting any DSH_TEST_* variables in the parent.
-          $review = $env:REVIEW_FIXTURE
-          Remove-Item Env:REVIEW_FIXTURE -ErrorAction SilentlyContinue
-          $worker = {
-            param($arm, $fixture)
-            $ErrorActionPreference = 'Stop'
-            $timer = [Diagnostics.Stopwatch]::StartNew()
-            if ($arm -eq 'matrix') {
-              $env:DSH_TEST_WORKTREE_MATRIX = '1'
-            } else {
-              $env:DSH_TEST_WSL_DISTRO = 'Ubuntu'
-              if ($arm -eq 'review') {
-                $values = $fixture | ConvertFrom-Json -AsHashtable
-                foreach ($field in 'PR', 'HEAD', 'FROM', 'FILE') {
-                  $name = "DSH_TEST_WORKTREE_$field"
-                  if (!$values[$name]) { throw "Missing $name" }
-                  [Environment]::SetEnvironmentVariable($name, $values[$name])
-                }
-              }
-            }
-            npm.cmd run test:worktree 2>&1 | Out-String -Stream
-            if ($LASTEXITCODE) { throw "$arm worktree failed ($LASTEXITCODE)" }
-            "$arm worktree completed in $($timer.ElapsedMilliseconds) ms"
-          }
-          $jobs = @()
-          try {
-            $arms = @('matrix', 'lifecycle')
-            if ($env:REVIEW_STATUS -eq 'success') {
-              if (!$review) { throw 'Missing public PR fixture' }
-              $arms += 'review'
-            } elseif ($env:REVIEW_STATUS -ne 'skipped' -or $review) {
-              throw 'Unexpected PR selection result'
-            }
-            foreach ($arm in $arms) {
-              $fixture = if ($arm -eq 'review') { $review }
-              $jobs += Start-Job -Name $arm -WorkingDirectory $PWD -ScriptBlock $worker -ArgumentList $arm,$fixture
-            }
-            # Always drain all outputs, including fixture cleanup, before reporting failures.
-            Receive-Job -Job $jobs -Wait -ErrorAction Continue
-            $failed = $jobs.Where({ $_.State -ne 'Completed' })
-            if ($failed) { throw "Worktree checks failed: $($failed.Name -join ', ')" }
-          } finally {
-            $jobs | Remove-Job -Force
-          }
+          $timer = [Diagnostics.Stopwatch]::StartNew()
+          npm.cmd run test:worktree
+          if ($LASTEXITCODE) { throw "Public PR fetch and reopen failed ($LASTEXITCODE)" }
+          "review worktree completed in $($timer.ElapsedMilliseconds) ms"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

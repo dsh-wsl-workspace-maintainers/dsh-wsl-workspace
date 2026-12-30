@@ -3,9 +3,8 @@
 import assert from 'node:assert/strict'
 import { statSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
-import ts from 'typescript'
 import { fail, flag, read, root } from './gate-files.mjs'
-import { inspectSource } from './source-tree.mjs'
+import { moduleImports } from './source-tree.mjs'
 
 const pkg = JSON.parse(read('package.json').replace(/^\uFEFF/, ''))
 const installed = new Set(Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }))
@@ -13,13 +12,7 @@ const installed = new Set(Object.keys({ ...pkg.dependencies, ...pkg.devDependenc
 export function externalImports(entry, seen = new Set(), found = []) {
   if (seen.has(entry)) return found
   seen.add(entry)
-  const imports = []
-  inspectSource(entry, read(entry), node => {
-    const specifier = ts.isImportDeclaration(node) || ts.isExportDeclaration(node) ? node.moduleSpecifier
-      : ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword ? node.arguments[0] : undefined
-    if (specifier && ts.isStringLiteralLike(specifier)) imports.push(specifier.text)
-  })
-  for (const specifier of imports) {
+  for (const { specifier } of moduleImports(entry, read(entry))) {
     if (specifier.startsWith('node:')) continue
     if (specifier.startsWith('.')) {
       const base = resolve(dirname(entry), specifier)
