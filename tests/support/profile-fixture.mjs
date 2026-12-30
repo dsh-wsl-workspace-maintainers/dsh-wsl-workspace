@@ -21,6 +21,12 @@ function deadline(work, ms, label, referenced) {
 export const within = (work, ms, label) => deadline(work, ms, label, true)
 export const bounded = (work, ms, label) => deadline(work, ms, label, false)
 
+// Search nested groups too. loader.resolve only walks the root store.
+export function entryOf(loader, id, parent) {
+  return [...loader.entries()].find(entry => entry.options.id === id
+    && (parent === undefined || (entry.parent?.ctx?.fiber?.entry?.options?.id ?? 'root') === parent))
+}
+
 export function profileDir(home, profile, { scope, dependencies = {}, bundles = [] } = {}) {
   const dir = join(home, 'profiles', profile)
   mkdirSync(dir, { recursive: true })

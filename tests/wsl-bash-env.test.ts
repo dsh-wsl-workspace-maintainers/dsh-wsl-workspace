@@ -14,6 +14,7 @@
  * @module dsh-wsl-workspace/tests/wsl-bash-env
  */
 
+import { testEnv } from './support/scratch.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { buildSessionSpec } from '../src/host/wsl-bash-tool.ts'
@@ -83,17 +84,11 @@ test('an empty session id is treated as absent', () => {
   assert.equal('DSH_SESSION_ID' in (spec?.env ?? {}), false)
 })
 
-test('an ambient WSLENV entry is preserved and never duplicated', () => {
-  const previous = process.env.WSLENV
-  process.env.WSLENV = 'DSH_SHELL:/p'
-  try {
-    const spec = buildSessionSpec(CONFIG, UNC, 'session-abc')
-    const named = (spec?.env.WSLENV ?? '').split(':')
-    assert.equal(named.filter(entry => entry.replace(/\/[plu]$/, '') === 'DSH_SHELL').length, 1,
-      'the ambient spelling is kept rather than named twice')
-    assert.ok(named.includes('DSH_SESSION_ID'), 'the new fact is still added')
-  } finally {
-    if (previous === undefined) delete process.env.WSLENV
-    else process.env.WSLENV = previous
-  }
+test('an ambient WSLENV entry is preserved and never duplicated', t => {
+  testEnv(t, { WSLENV: 'DSH_SHELL:/p' })
+  const spec = buildSessionSpec(CONFIG, UNC, 'session-abc')
+  const named = (spec?.env.WSLENV ?? '').split(':')
+  assert.equal(named.filter(entry => entry.replace(/\/[plu]$/, '') === 'DSH_SHELL').length, 1,
+    'the ambient spelling is kept rather than named twice')
+  assert.ok(named.includes('DSH_SESSION_ID'), 'the new fact is still added')
 })

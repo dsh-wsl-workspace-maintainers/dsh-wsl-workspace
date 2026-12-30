@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { hostFile, canonicalUrl, mountedRow, repoRoot } from './host-closure.mjs'
 import {
-  bounded as within, composition, libPath, message, overlay, pluginRow,
+  bounded as within, composition, entryOf, libPath, message, overlay, pluginRow,
   profileDir, sandboxRows, sessionWorld, snapshot,
 } from './profile-fixture.mjs'
 import { finish } from './report.mjs'
@@ -100,13 +100,10 @@ try {
   const loader = ctx.get('loader')
   await within(loader.await(), 60_000, 'loader settle')
 
-  const entries = () => [...loader.entries()]
-  const entryOf = (id, parent) => entries().find(e => e.options.id === id
-    && (parent === undefined || (e.parent?.ctx?.fiber?.entry?.options?.id ?? 'root') === parent))
   const resolveSandbox = (ectx) => {
     const key = ectx?.[ISOLATE]?.sandbox
     const impl = key === undefined ? undefined : ectx.reflect.store[key]
-    return { realm: key === undefined ? 'none' : String(key), provider: impl?.value, state: impl?.fiber?.state }
+    return { realm: key === undefined ? 'none' : String(key), provider: impl?.value, fiber: impl?.fiber }
   }
   const identity = provider => ({
     constructor: provider === undefined ? 'none' : provider.constructor?.name,
@@ -121,7 +118,7 @@ try {
   const ptcPath = hostFile('@deepseek-ai/dsh-ptc-runtime-node')
   if (ptcPath === null) ptcClassError = missing('@deepseek-ai/dsh-ptc-runtime-node')
   else try { await import(canonicalUrl(ptcPath)) } catch (error) { ptcClassError = message(error) }
-  const ptcEntry = entryOf('ptc-runtime')
+  const ptcEntry = entryOf(loader, 'ptc-runtime')
   const ptcScope = ptcEntry === undefined ? { realm: 'no entry', provider: undefined } : resolveSandbox(ptcEntry.ctx)
   const ptcIdentity = identity(ptcScope.provider)
   add('0-provider-in-plain-host-boot', ptcIdentity.constructor === 'LocalSandboxProvider'
@@ -145,16 +142,15 @@ try {
     register: () => { routeRegistrations += 1; return () => {} },
   }, () => true)
   await within(loader.await(), 30_000, 'loader settle after webServer seam')
-  const ourEntry = entryOf('dsh-wsl-workspace')
+  const ourEntry = entryOf(loader, 'dsh-wsl-workspace')
   const scopeAfterPlugin = resolveSandbox(ptcEntry.ctx)
   const identityAfterPlugin = identity(scopeAfterPlugin.provider)
   // Ownership is fiber identity. Equal constructor names alone are insufficient.
-  const key = ctx[ISOLATE]?.sandbox
-  const impl = key === undefined ? undefined : ctx.reflect.store[key]
-  const hostRow = entryOf('sandbox')
+  const { fiber } = resolveSandbox(ctx)
+  const hostRow = entryOf(loader, 'sandbox')
   const rootStillOurs = {
-    fiberUid: impl?.fiber?.uid ?? null,
-    ownedByHostSandboxRow: !!hostRow && impl?.fiber === hostRow.fiber,
+    fiberUid: fiber?.uid ?? null,
+    ownedByHostSandboxRow: !!hostRow && fiber === hostRow.fiber,
   }
   add('1-provider-with-our-plugin-mounted',
     identityAfterPlugin.constructor === ptcIdentity.constructor && ourEntry !== undefined
@@ -174,8 +170,8 @@ try {
     })
 
   // Inspect our live provider's returned argv and enforcement metadata.
-  const worldEntry = entryOf('wsl-world')
-  const inGroupConsumer = entryOf('fs-wsl', 'wsl-world')
+  const worldEntry = entryOf(loader, 'wsl-world')
+  const inGroupConsumer = entryOf(loader, 'fs-wsl', 'wsl-world')
   const realmProvider = inGroupConsumer === undefined ? undefined : inGroupConsumer.ctx.get('sandbox')
   let ourConfined = null
   let ourConfineError = null
@@ -280,7 +276,7 @@ try {
   else try {
     await within(worldEntry.update(mutated, false, true), 60_000, 'group update')
     await within(loader.await(), 60_000, 'loader settle after mutation')
-    const consumerAfter = entryOf('fs-wsl', 'wsl-world')
+    const consumerAfter = entryOf(loader, 'fs-wsl', 'wsl-world')
     realmAfter = resolveSandbox(consumerAfter?.ctx)
     rootAfter = resolveSandbox(ctx)
   } catch (error) { mutationError = message(error).split('\n')[0] }

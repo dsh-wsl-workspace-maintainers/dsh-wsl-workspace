@@ -6,6 +6,7 @@ import { worktreeCommand } from '../src/host/wsl-worktree-context.ts'
 import { backendCwd } from '../src/host/wsl-terminal-tool.ts'
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { testEnv } from './support/scratch.ts'
 import { workspaceStore } from './support/workspace-store.ts'
 import { fakeContext } from './support/fake-context.ts'
 import { ItemRetainer } from '@deepseek-ai/dsh-output-retention'
@@ -421,29 +422,20 @@ for (const [name, root, folder, ambient, configured] of [
 ] as const) {
   it('Git, persistent Bash and search agree on the checkout and user: ' + name, t => {
     workspaceStore(t, { [registered]: { username: 'daemon' } })
-    const saved = [process.env.DSH_WSL_DISTRO, process.env.DSH_WSL_USER]
-    try {
-      process.env.DSH_WSL_DISTRO = ambient
-      process.env.DSH_WSL_USER = ambient ? 'nobody' : ''
-      const tree = root + '/' + folder + '/topic'
-      const cwd = sessionDirectory(fakeContext({ workingDirectory: { get: () => tree } }), { header: { cwd: root } })
-      assert.equal(cwd, tree)
-      const git = worktreeCommand(tree, ['git', 'status'], {})
-      const bash = buildSessionSpec({ ...PROBE_CONFIG, distro: configured }, root, 'review', cwd)!
-      const search = resolveTarget(cwd, configured, root)!
-      const expected = ['ubuntu', 'daemon', '/home/Project/' + folder + '/topic']
-      for (const argv of [git, bash.argv]) {
-        const at = (flag: string) => argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined
-        assert.deepEqual([at('-d')?.toLowerCase(), at('-u'), at('--cd')], expected)
-      }
-      assert.deepEqual([search.distro.toLowerCase(), search.username, search.linuxCwd], expected)
-      assert.equal(bash.env.DSH_WSL_USER, 'daemon')
-    } finally {
-      for (const [i, key] of ['DSH_WSL_DISTRO', 'DSH_WSL_USER'].entries()) {
-        if (saved[i] === undefined) delete process.env[key]
-        else process.env[key] = saved[i]
-      }
+    testEnv(t, { DSH_WSL_DISTRO: ambient, DSH_WSL_USER: ambient ? 'nobody' : '' })
+    const tree = root + '/' + folder + '/topic'
+    const cwd = sessionDirectory(fakeContext({ workingDirectory: { get: () => tree } }), { header: { cwd: root } })
+    assert.equal(cwd, tree)
+    const git = worktreeCommand(tree, ['git', 'status'], {})
+    const bash = buildSessionSpec({ ...PROBE_CONFIG, distro: configured }, root, 'review', cwd)!
+    const search = resolveTarget(cwd, configured, root)!
+    const expected = ['ubuntu', 'daemon', '/home/Project/' + folder + '/topic']
+    for (const argv of [git, bash.argv]) {
+      const at = (flag: string) => argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined
+      assert.deepEqual([at('-d')?.toLowerCase(), at('-u'), at('--cd')], expected)
     }
+    assert.deepEqual([search.distro.toLowerCase(), search.username, search.linuxCwd], expected)
+    assert.equal(bash.env.DSH_WSL_USER, 'daemon')
   })
 }
 
@@ -457,18 +449,9 @@ it('refuses a foreign explicit UNC target before translation for search, jobs an
 
 it('does not import a foreign ambient user into an unregistered UNC, or fold Linux case', t => {
   workspaceStore(t, { [registered]: { username: 'daemon' } })
-  const saved = [process.env.DSH_WSL_DISTRO, process.env.DSH_WSL_USER]
-  try {
-    process.env.DSH_WSL_DISTRO = 'Debian'
-    process.env.DSH_WSL_USER = 'nobody'
-    const other = alias.toLowerCase()
-    assert.equal(worktreeCommand(other, ['git', 'status'], {}).includes('-u'), false)
-    assert.equal(buildSessionSpec({ ...PROBE_CONFIG, distro: '' }, other)!.argv.includes('-u'), false)
-    assert.equal(resolveTarget(other, undefined)?.username, undefined)
-  } finally {
-    for (const [i, key] of ['DSH_WSL_DISTRO', 'DSH_WSL_USER'].entries()) {
-      if (saved[i] === undefined) delete process.env[key]
-      else process.env[key] = saved[i]
-    }
-  }
+  testEnv(t, { DSH_WSL_DISTRO: 'Debian', DSH_WSL_USER: 'nobody' })
+  const other = alias.toLowerCase()
+  assert.equal(worktreeCommand(other, ['git', 'status'], {}).includes('-u'), false)
+  assert.equal(buildSessionSpec({ ...PROBE_CONFIG, distro: '' }, other)!.argv.includes('-u'), false)
+  assert.equal(resolveTarget(other, undefined)?.username, undefined)
 })

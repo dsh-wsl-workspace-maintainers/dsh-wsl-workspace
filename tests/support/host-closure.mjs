@@ -10,13 +10,15 @@ export const hostRoots = () => [join(repoRoot, 'node_modules'), join(repoRoot, '
 const isFile = file => existsSync(file) && statSync(file).isFile()
 
 // Overrides let #54 repair missing peers in a scratch closure.
-export function hostFile(name, { subpath = [], overrides = [] } = {}) {
-  for (const root of [...overrides, ...hostRoots()]) {
-    const file = join(root, ...name.split('/'), ...(subpath.length ? subpath : ['lib', 'index.js']))
-    if (isFile(file)) return file
-  }
-  return null
+export function hostCandidates(name, { subpath = [], overrides = [] } = {}) {
+  const parts = subpath.length ? subpath : ['lib', 'index.js']
+  return [...overrides, ...hostRoots()].map(root => join(root, name, ...parts))
 }
+
+export const hostFile = (name, options) => hostCandidates(name, options).find(isFile) ?? null
+export const bootFile = (available = isFile) =>
+  hostCandidates('@deepseek-ai/dsh', { subpath: ['lib', 'profile-boot.js'] }).find(available)
+export const packageManifest = dir => JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
 
 export function hostFileOrThrow (name, options = {}) {
   const file = hostFile(name, options)
@@ -26,14 +28,14 @@ export function hostFileOrThrow (name, options = {}) {
 
 /** A package's own version, read beside the file that will be mounted. */
 export function versionOf (file) {
-  try { return JSON.parse(readFileSync(join(dirname(file), '..', 'package.json'), 'utf8')).version }
+  try { return packageManifest(join(dirname(file), '..')).version }
   catch { return '(no package.json beside it)' }
 }
 
 /** The release under test: whatever `@deepseek-ai/dsh` this tree actually carries. */
 export function releaseUnderTest () {
-  const boot = hostFile('@deepseek-ai/dsh', { subpath: ['lib', 'profile-boot.js'] })
-  return boot === null ? undefined : versionOf(boot)
+  const file = bootFile()
+  return file && versionOf(file)
 }
 
 export function canonicalUrl (file) {

@@ -1,14 +1,13 @@
 // #54 and G5 use the same host file suite. Resolve in the same order, with
 // #54's scratch peer overrides or G5's release-checked imports. Mount order
 // differs: workingDirectory and sessionProjections must share the tool's fs.
-import { join } from 'node:path'
-import { hostRoots } from './host-closure.mjs'
+import { bootFile } from './host-closure.mjs'
 import { fileRow, sessionPackages, toolPackages } from './profile-fixture.mjs'
 
 export const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
 
 export function profileBootFile(available) {
-  const file = hostRoots().map(root => join(root, '@deepseek-ai', 'dsh', 'lib', 'profile-boot.js')).find(available)
+  const file = bootFile(available)
   if (!file) throw new Error('@deepseek-ai/dsh/lib/profile-boot.js is in neither linked tree — run `node ci/install-pinned.mjs`')
   return file
 }

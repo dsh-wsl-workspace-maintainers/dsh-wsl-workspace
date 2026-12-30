@@ -3,13 +3,13 @@
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync } from 'node:fs'
 import { join } from 'node:path'
-import { canonicalUrl, hostFile, mountedRow } from './host-closure.mjs'
+import { bootFile, canonicalUrl, hostFile, mountedRow } from './host-closure.mjs'
 import {
-  composition, detachedSession, message, overlay, pluginRow, profileDir,
+  composition, detachedSession, entryOf, message, overlay, pluginRow, profileDir,
   sandboxRows, sessionWorld, snapshot, toolPackages, webConfig, within, worldRows,
 } from './profile-fixture.mjs'
 
-export const entryOf = (loader, id) => [...loader.entries()].find(entry => entry.options.id === id)
+export { entryOf }
 
 export async function consumerProbe({ tag, label, summary, skip, scratch, finish, workspaceRoot: root, sessionId, cleanup = () => {} }) {
   const rows = []
@@ -31,9 +31,9 @@ export async function consumerProbe({ tag, label, summary, skip, scratch, finish
     console.log(`${label} PASSED (1 skipped — a skip is not a pass)`)
     process.exit(0)
   }
-  const boot = hostFile('@deepseek-ai/dsh', { subpath: ['lib', 'profile-boot.js'] })
+  const boot = bootFile()
   const preset = hostFile('@deepseek-ai/dsh-web-app', { subpath: ['presets', 'standard.patch.yml'] })
-  if (boot === null || preset === null) {
+  if (!boot || preset === null) {
     add('closure', false, 'the @deepseek-ai/dsh profile-boot entry or the shipped standard preset is absent — run `node ci/install-pinned.mjs`')
     report()
   }

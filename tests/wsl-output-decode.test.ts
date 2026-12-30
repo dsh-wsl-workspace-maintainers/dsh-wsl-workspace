@@ -1,4 +1,5 @@
 // Synthetic capture and child-process cases run offline, including on Ubuntu.
+import { testEnv } from './support/scratch.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { decodeWslDiagnostic, decodeWslOutput, textOf, wslExecutableCandidates } from '../src/shared/wsl.ts'
@@ -50,22 +51,14 @@ test('textOf reads a captured stream as UTF-8 text', () => {
   for (const input of [Buffer.from('ok', 'utf8'), 'ok']) assert.equal(textOf(input), 'ok')
 })
 
-test('the PATH-name spelling gains an absolute fallback, an explicit path does not', () => {
+test('the PATH-name spelling gains an absolute fallback, an explicit path does not', t => {
   // #36 Desktop can omit System32 from PATH. Restore both Windows variables.
-  const { SystemRoot, windir } = process.env
-  try {
-    process.env.SystemRoot = 'C:\\Windows'
-    assert.deepEqual(wslExecutableCandidates('wsl.exe'), ['wsl.exe', 'C:\\Windows\\System32\\wsl.exe'])
-    assert.deepEqual(wslExecutableCandidates('D:\\tools\\wsl.exe'), ['D:\\tools\\wsl.exe'])
-    delete process.env.SystemRoot
-    process.env.windir = 'D:\\Win'
-    assert.deepEqual(wslExecutableCandidates('wsl.exe'), ['wsl.exe', 'D:\\Win\\System32\\wsl.exe'])
-  } finally {
-    for (const [name, value] of Object.entries({ SystemRoot, windir })) {
-      if (value === undefined) delete process.env[name]
-      else process.env[name] = value
-    }
-  }
+  testEnv(t, { SystemRoot: 'C:\\Windows', windir: process.env.windir })
+  assert.deepEqual(wslExecutableCandidates('wsl.exe'), ['wsl.exe', 'C:\\Windows\\System32\\wsl.exe'])
+  assert.deepEqual(wslExecutableCandidates('D:\\tools\\wsl.exe'), ['D:\\tools\\wsl.exe'])
+  delete process.env.SystemRoot
+  process.env.windir = 'D:\\Win'
+  assert.deepEqual(wslExecutableCandidates('wsl.exe'), ['wsl.exe', 'D:\\Win\\System32\\wsl.exe'])
 })
 
 function listing(stdout: { text: string } | { utf16le: string }, expected: string[], checkWrapper = false) {

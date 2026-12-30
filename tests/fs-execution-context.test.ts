@@ -1,5 +1,6 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
@@ -8,25 +9,18 @@ import type { ToolDispatchExecution, ToolExecutionResult } from '@deepseek-ai/ds
 import { WslFileSystem } from '../src/fs.ts'
 import { launchTargetOf } from '../src/host/wsl-subprocess.ts'
 import { observeReferenceDistro, referenceBinding, waitForReferenceBinding } from '../src/shared/reference-world.ts'
-import { scratch } from './support/scratch.ts'
+import { scratch, testEnv } from './support/scratch.ts'
 import { workspaceStore } from './support/workspace-store.ts'
 
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { previewFiles } from '../src/host/wsl-preview.ts'
 import { routeSkillWatches } from '../src/host/wsl-skill-watches.ts'
 import { legacyListing, worktreeCommand } from '../src/host/wsl-worktree-context.ts'
 import { setWorkspaceUsername } from '../src/shared/wsl-credentials.ts'
 
 test('concurrent worktree operations keep the distro, policy, cwd and Git operands together', async t => {
-  const previous = process.env.DSH_WSL_LANDLOCK
-  t.after(() => {
-    if (previous === undefined) delete process.env.DSH_WSL_LANDLOCK
-    else process.env.DSH_WSL_LANDLOCK = previous
-  })
+  testEnv(t, { DSH_WSL_LANDLOCK: undefined })
   const roots = ['\\\\wsl$\\DemoA\\project', '\\\\wsl.localhost\\DemoB\\project']
   const policy = (workspaceRoot: string) => ({ mode: 'workspace-write', workspaceRoot })
-  delete process.env.DSH_WSL_LANDLOCK
   if (process.platform === 'win32') {
     const argv = worktreeCommand(roots[0]!, ['git'], {}, policy(roots[0]!))
     assert.match(argv[argv.indexOf('--ro') - 1]!, /\/vendor\/landlock\/linux-(?:arm64|x64)$/)
@@ -60,59 +54,57 @@ test('concurrent worktree operations keep the distro, policy, cwd and Git operan
   assert.deepEqual(readonly.slice(readonly.indexOf('--ro')), ['--ro', '/', '--rw', '/dev/null', '--', '/usr/bin/git'])
 })
 
-test('worktree children inherit the registered Linux user and reject conflicting user paths', () => {
-  const previousHome = process.env.DSH_HOME
-  const previousUser = process.env.DSH_WSL_USER
-  const home = mkdtempSync(join(tmpdir(), 'dsh-worktree-user-'))
+test('worktree children inherit the registered Linux user and reject conflicting user paths', t => {
+  workspaceStore(t)
+  testEnv(t, { DSH_WSL_USER: undefined })
   const workspace = '\\\\wsl.localhost\\Ubuntu\\home\\alice\\My Project\\repo'
   const child = workspace + '\\.agents\\worktrees\\topic'
   const legacyChild = '\\\\wsl$\\Ubuntu\\home\\alice\\My Project\\repo\\.agents\\worktrees\\legacy'
   const otherUser = '\\\\wsl.localhost\\Ubuntu\\home\\alice\\other'
-  try {
-    process.env.DSH_HOME = home
-    delete process.env.DSH_WSL_USER
-    setWorkspaceUsername(workspace, 'alice')
-    setWorkspaceUsername(otherUser, 'bob')
-    const command = worktreeCommand(child, ['git', '--work-tree', child, 'status'], {})
-    assert.deepEqual(command.slice(0, command.indexOf('--exec')), [
-      '-d', 'Ubuntu', '-u', 'alice', '--cd', '/home/alice/My Project/repo/.agents/worktrees/topic',
-    ])
-    assert.deepEqual(command.slice(command.indexOf('--exec') + 1), [
-      '/usr/bin/env', '/usr/bin/git', '--work-tree', '/home/alice/My Project/repo/.agents/worktrees/topic', 'status',
-    ])
-    const legacy = worktreeCommand(child, ['git', '--work-tree', legacyChild, 'status'], {})
-    assert.equal(legacy[legacy.indexOf('--cd') + 1], '/home/alice/My Project/repo/.agents/worktrees/topic')
-    assert.equal(legacy.at(-2), '/home/alice/My Project/repo/.agents/worktrees/legacy')
-    assert.throws(() => worktreeCommand(child, ['git', otherUser], {}), /different WSL distributions or users/)
-  } finally {
-    if (previousHome === undefined) delete process.env.DSH_HOME
-    else process.env.DSH_HOME = previousHome
-    if (previousUser === undefined) delete process.env.DSH_WSL_USER
-    else process.env.DSH_WSL_USER = previousUser
-    rmSync(home, { recursive: true, force: true })
-  }
+  setWorkspaceUsername(workspace, 'alice')
+  setWorkspaceUsername(otherUser, 'bob')
+  const command = worktreeCommand(child, ['git', '--work-tree', child, 'status'], {})
+  assert.deepEqual(command.slice(0, command.indexOf('--exec')), [
+    '-d', 'Ubuntu', '-u', 'alice', '--cd', '/home/alice/My Project/repo/.agents/worktrees/topic',
+  ])
+  assert.deepEqual(command.slice(command.indexOf('--exec') + 1), [
+    '/usr/bin/env', '/usr/bin/git', '--work-tree', '/home/alice/My Project/repo/.agents/worktrees/topic', 'status',
+  ])
+  const legacy = worktreeCommand(child, ['git', '--work-tree', legacyChild, 'status'], {})
+  assert.equal(legacy[legacy.indexOf('--cd') + 1], '/home/alice/My Project/repo/.agents/worktrees/topic')
+  assert.equal(legacy.at(-2), '/home/alice/My Project/repo/.agents/worktrees/legacy')
+  assert.throws(() => worktreeCommand(child, ['git', otherUser], {}), /different WSL distributions or users/)
 })
 
 test('Git 2.34 line-oriented worktree listings become the NUL records Forge expects', async () => {
   const listing = legacyListing()
   const chunks: Buffer[] = []
+  const done = once(listing, 'end')
   listing.on('data', chunk => chunks.push(Buffer.from(chunk)))
   listing.write(Buffer.from('worktree /tmp/checkout\nHEAD 0123456789abcdef0123456789abcdef01234567\n', 'latin1'))
   listing.end(Buffer.from('branch refs/heads/feature\nlocked by test\n\n', 'latin1'))
-  await new Promise<void>((resolve, reject) => {
-    listing.once('end', resolve)
-    listing.once('error', reject)
-  })
+  await done
   assert.equal(Buffer.concat(chunks).toString('latin1'),
     'worktree /tmp/checkout\0HEAD 0123456789abcdef0123456789abcdef01234567\0branch refs/heads/feature\0locked by test\0\0')
 })
 
 test('Git 2.34 listing rejects records whose path, HEAD or annotations are ambiguous', async () => {
   const listing = legacyListing()
-  const error = new Promise<Error>(resolve => listing.once('error', resolve))
+  const error = once(listing, 'error')
   listing.end(Buffer.from('worktree /tmp/checkout\nHEAD nope\ndetached\n\n', 'latin1'))
-  assert.match((await error).message, /Ambiguous legacy worktree listing/)
+  assert.match((await error)[0].message, /Ambiguous legacy worktree listing/)
 })
+
+// Let asynchronous probes settle between polls, including idle periods.
+function previewClock(t: TestContext) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  return async (count = 1) => {
+    for (let i = 0; i < count; i++) {
+      t.mock.timers.tick(5000)
+      await setImmediate()
+    }
+  }
+}
 
 test('#130 an edited preview keeps its 5s cadence across idle thresholds', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
@@ -132,7 +124,7 @@ test('#130 an edited preview keeps its 5s cadence across idle thresholds', async
 })
 
 test('#130 suspended first watch and resubscription avoid all stat calls, then refresh once', async t => {
-  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  const tick = previewClock(t)
   let running = false
   let reads = 0
   let changes = 0
@@ -146,18 +138,12 @@ test('#130 suspended first watch and resubscription avoid all stat calls, then r
       return running ? String(version) : undefined
     },
   } as unknown as WslFileSystem, { targetKey: sessionCwd('PreviewLab') } as never, () => { changes++ }, signal)
-  const tick = async () => {
-    t.mock.timers.tick(5000)
-    await setImmediate()
-  }
   await (await watch())()
   const close = await watch()
-  for (let i = 0; i < 18; i++) await tick()
+  await tick(18)
   assert.deepEqual([reads, changes], [0, 0])
   running = true
-  await tick()
-  await tick()
-  await tick()
+  await tick(3)
   assert.equal(changes, 1)
   running = false
   const previous = reads
@@ -165,9 +151,7 @@ test('#130 suspended first watch and resubscription avoid all stat calls, then r
   await tick()
   assert.equal(reads, previous)
   running = true
-  await tick()
-  await tick()
-  await tick()
+  await tick(3)
   assert.equal(changes, 2)
   await close()
   version++
@@ -409,7 +393,7 @@ test('[invariant] host attachment mapping round-trips back to the same file thro
 })
 
 test('#130 Desktop previews route only UNC watches and retain native filesystem method receivers', async t => {
-  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  const tick = previewClock(t)
   const calls: string[] = []
   const native = {
     watch(target: { targetKey: string }) {
@@ -434,15 +418,10 @@ test('#130 Desktop previews route only UNC watches and retain native filesystem 
   assert.equal(files.processPath(unc), '\\\\wsl$\\Desk\\tmp\\test.txt')
   let changes = 0
   const close = await files.watch(unc, () => { changes++ }, scope.signal)
-  const tick = async () => {
-    t.mock.timers.tick(5000)
-    await setImmediate()
-  }
   await tick()
   assert.equal(changes, 0)
   version = 'active'
-  await tick()
-  await tick()
+  await tick(2)
   assert.equal(changes, 1)
   scope.abort()
   await tick()

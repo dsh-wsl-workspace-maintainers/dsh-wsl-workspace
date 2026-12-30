@@ -1,10 +1,11 @@
 // #47: a desktop profile may see neither the host's asar packages nor a
 // compatible hoisted js-yaml. Copy the package and lib into each arm: a link
 // would realpath the plugin back into this checkout and invalidate the test.
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve, sep } from 'node:path'
+import { dirname, join, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { hostRoots, packageManifest, repoRoot } from './support/host-closure.mjs'
 import { checks } from './support/checks.mjs'
 import { already, boot, declarations, variantPath, waitFor, write } from './support/plugin-host.mjs'
 import {
@@ -13,8 +14,7 @@ import {
 
 const NAME = 'HOST PROFILE ISOLATION'
 const isWin = process.platform === 'win32'
-const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const depsModules = join(repoRoot, 'ci', 'deps', 'node_modules')
+const [, depsModules] = hostRoots()
 const conflictModules = join(repoRoot, 'ci', 'deps-conflict', 'node_modules')
 const report = checks(NAME)
 const { check } = report
@@ -36,12 +36,7 @@ const HOST_PACKAGES = [
 ]
 const INCLUDE_NAME = 'cordis-plugin-include'
 
-const versionOf = (dir) => {
-  const manifest = join(dir, 'package.json')
-  if (!existsSync(manifest)) return null
-  return JSON.parse(readFileSync(manifest, 'utf8')).version
-}
-
+const versionOf = dir => existsSync(join(dir, 'package.json')) ? packageManifest(dir).version : null
 const YAML4_DIR = join(depsModules, 'js-yaml')
 const YAML5_DIR = join(conflictModules, 'js-yaml')
 const YAML4 = versionOf(YAML4_DIR)
@@ -67,30 +62,29 @@ const COPIES = { '4': YAML4_DIR, '5': YAML5_DIR }
 
 // Always unlink each tracked junction before removing a scratch tree. A walk
 // through the target would remove the real installed package.
-function removeTreeBare(dir) {
-  for (const dst of createdLinks.get(dir) ?? []) {
-    try { unlinkSync(dst) } catch (error) { if (error.code !== 'ENOENT') throw error }
-  }
-  createdLinks.delete(dir)
-  rmSync(dir, { recursive: true, force: true })
-}
-
-const createdLinks = new Map()
-const scratch = []
+const scratch = new Map()
 function temp(prefix) {
   const dir = mkdtempSync(join(tmpdir(), prefix))
-  scratch.push(dir)
+  scratch.set(dir, [])
   return dir
 }
 
+function removeScratch() {
+  for (const [dir, links] of scratch) {
+    for (const dst of links) {
+      try { unlinkSync(dst) } catch (error) { if (error.code !== 'ENOENT') throw error }
+    }
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+process.once('exit', removeScratch)
+
 function buildArm(spec) {
   const arm = temp(`dsh-wsl-arm${spec.n}-`)
-  const links = []
-  createdLinks.set(arm, links)
   function link(src, dst) {
     mkdirSync(dirname(dst), { recursive: true })
     symlinkSync(src, dst, isWin ? 'junction' : 'dir')
-    links.push(dst)
+    scratch.get(arm).push(dst)
   }
   const nm = join(arm, 'node_modules')
   const pkgDir = join(nm, 'dsh-wsl-workspace')
@@ -105,7 +99,7 @@ function buildArm(spec) {
 
   // Play installer for the plugin's OWN declared dependencies, reading the copied
   // manifest rather than this file's intentions.
-  const copied = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8'))
+  const copied = packageManifest(pkgDir)
   for (const [name, range] of Object.entries(copied.dependencies ?? {})) {
     const forced = spec.nested === '5' && name === 'js-yaml' ? YAML5_DIR : null
     const pick = forced ?? Object.values(COPIES).find(dir => satisfies(range, versionOf(dir)) === true)
@@ -132,7 +126,7 @@ function inside(child, parent) {
   } catch { return false }
 }
 
-async function runArm(arm, { failFor } = {}) {
+async function runArm(arm, failFor) {
   const { apply } = await import(pathToFileURL(arm.entry).href)
   process.env.DSH_HOME = arm.home
   const { registered, agentPresets } = declarations(SOURCES, [already], failFor)
@@ -170,15 +164,10 @@ async function runArm(arm, { failFor } = {}) {
 // Follow Node's ancestor walk as well as import.meta.resolve: the latter
 // realpaths junctions and cannot tell which arm supplied the dependency.
 function nearestModule(startDir, specifier) {
-  let dir = startDir
-  const trail = []
-  for (;;) {
+  for (let dir = startDir, depth = 1; ; dir = dirname(dir), depth++) {
     const candidate = join(dir, 'node_modules', ...specifier.split('/'))
-    trail.push(candidate)
-    if (existsSync(join(candidate, 'package.json'))) return { found: candidate, trail }
-    const parent = dirname(dir)
-    if (parent === dir) return { found: null, trail }
-    dir = parent
+    if (existsSync(join(candidate, 'package.json'))) return { found: candidate, depth }
+    if (dirname(dir) === dir) return { found: null, depth }
   }
 }
 
@@ -197,8 +186,8 @@ export const include = attempt('@deepseek-ai/cordis-plugin-include')
 
 // The pinned Host schema, for the equivalence control. Resolved out of ci/deps by
 // absolute path: it is the reference the arms are compared against, never a subject.
-const includeManifest = JSON.parse(readFileSync(join(depsModules, '@deepseek-ai', INCLUDE_NAME, 'package.json'), 'utf8'))
-const includeEntry = join(depsModules, '@deepseek-ai', INCLUDE_NAME, includeManifest.main ?? 'lib/index.js')
+const includeDir = join(depsModules, '@deepseek-ai', INCLUDE_NAME)
+const includeEntry = join(includeDir, packageManifest(includeDir).main ?? 'lib/index.js')
 if (!existsSync(includeEntry)) {
   console.error(`${NAME} NOT VERIFIED — the pinned Host schema is not where its own manifest says it is (${includeEntry})`)
   process.exit(1)
@@ -206,10 +195,8 @@ if (!existsSync(includeEntry)) {
 const hostIncludeModule = await import(pathToFileURL(includeEntry).href)
 const hostEntryListSchema = hostIncludeModule.entryListSchema ?? hostIncludeModule.default?.entryListSchema
 const hostParseEntryYaml = hostIncludeModule.parseEntryYaml ?? hostIncludeModule.default?.parseEntryYaml
-const yaml4Entry = existsSync(join(YAML4_DIR, 'dist', 'js-yaml.mjs'))
-  ? join(YAML4_DIR, 'dist', 'js-yaml.mjs')
-  : join(YAML4_DIR, 'index.js')
-const yaml4 = await import(pathToFileURL(yaml4Entry).href)
+const esm = join(YAML4_DIR, 'dist', 'js-yaml.mjs')
+const yaml4 = await import(pathToFileURL(existsSync(esm) ? esm : join(YAML4_DIR, 'index.js')).href)
 
 // ── the arms ───────────────────────────────────────────────────────────────
 const ARMS = [
@@ -233,7 +220,7 @@ for (const spec of ARMS) {
   console.log(`\n=== arm ${spec.n} — ${spec.title} ===`)
   let outcome
   try {
-    outcome = await runArm(arm, spec.n === 4 ? { failFor: 'standard' } : {})
+    outcome = await runArm(arm, spec.n === 4 ? 'standard' : undefined)
   } catch (error) {
     check(false, `arm ${spec.n}: the harness itself ran (measured: ${error.message})`)
     continue
@@ -247,7 +234,7 @@ for (const spec of ARMS) {
     `P2 arm ${spec.n}: the tree is not under the repository, so no walk-up can borrow the CI-linked tree (arm: ${arm.arm})`)
   const yamlWalk = nearestModule(dirname(arm.entry), 'js-yaml')
   check(yamlWalk.found !== null && yamlWalk.found.startsWith(join(arm.nm, '')),
-    `P2b arm ${spec.n}: the first js-yaml the ancestor walk meets is inside the arm (measured: ${yamlWalk.found ?? `nothing before the root, trail ${yamlWalk.trail.length}`})`)
+    `P2b arm ${spec.n}: the first js-yaml the ancestor walk meets is inside the arm (measured: ${yamlWalk.found ?? `nothing before the root, trail ${yamlWalk.depth}`})`)
   check(typeof probed.yaml.url === 'string' && yamlWalk.found !== null
     && realpathSync(fileURLToPath(probed.yaml.url)).startsWith(realpathSync(yamlWalk.found)),
     `P2c arm ${spec.n}: the ESM loader and this walk agree on which js-yaml the copy stands on (loader answered: ${probed.yaml.url ?? probed.yaml.code})`)
@@ -261,18 +248,19 @@ for (const spec of ARMS) {
     check(probed.include.code === 'ERR_MODULE_NOT_FOUND',
       `P5 arm ${spec.n}: the ESM loader really cannot reach the Host include package from the copy (measured: ${probed.include.code ?? probed.include.url})`)
   }
-  const declared = Object.keys(JSON.parse(readFileSync(join(arm.pkgDir, 'package.json'), 'utf8')).dependencies ?? {})
+  const declared = Object.keys(packageManifest(arm.pkgDir).dependencies ?? {})
   const hasNested = existsSync(join(arm.pkgDir, 'node_modules', 'js-yaml', 'package.json'))
   check(declared.includes('js-yaml') === hasNested,
     `P6 arm ${spec.n}: a nested copy exists exactly when the copied manifest declares one (declared=${declared.includes('js-yaml')}, nested=${hasNested})`)
   check(!outcome.timedOut, `P7 arm ${spec.n}: the frame settled inside the deadline (${outcome.elapsed} ms) — a timeout here is the harness, not the product`)
 
   // ── outcome lines
+  const failures = failuresIn(outcome.captured).length
   const ids = outcome.registered.map(d => d.id).sort().join(',')
   if (spec.n === 4) {
     check(ids === ARM4_IDS, `A6 one unreadable source does not remove the other variants (registered: ${ids || 'none'})`)
     check(outcome.staleGone, 'A7 …and it does not skip the stale-directory sweep that lives after the loop')
-    check(failuresIn(outcome.captured).length === 1, `A6b the failing source is reported once, not once per later source (captured: ${failuresIn(outcome.captured).length} failure line(s) of ${outcome.captured.length})`)
+    check(failures === 1, `A6b the failing source is reported once, not once per later source (captured: ${failures} failure line(s) of ${outcome.captured.length})`)
   } else if (spec.n === 5) {
     const joined = outcome.captured.join(' | ')
     check(outcome.registered.length === 0, `arm 5: a hostile own copy registers nothing (registered: ${outcome.registered.length})`)
@@ -326,7 +314,7 @@ for (const spec of ARMS) {
     check(fileRows.length > 0 && unimportable.length === 0,
       `A5 every file: provider row the declarations name imports from inside the arm (${fileRows.length} row(s)${unimportable.length ? `; failed: ${unimportable.join(' | ')}` : ''})`)
     check(outcome.staleGone, 'A0 the control arm sweeps the stale directory')
-    check(failuresIn(outcome.captured).length === 0, `A0c the control arm says nothing on a healthy frame (failure lines: ${failuresIn(outcome.captured).length}, diagnostics: ${outcome.captured.length - failuresIn(outcome.captured).length})`)
+    check(failures === 0, `A0c the control arm says nothing on a healthy frame (failure lines: ${failures}, diagnostics: ${outcome.captured.length - failures})`)
   }
 
   // A red has to carry its own reason: what the product wrote is the measurement, and
@@ -343,12 +331,13 @@ for (const spec of ARMS) {
 // records a line when the product writes one. This arm makes the product write one.
 {
   const probe = buildArm({ n: 9, include: true, hoisted: '4' })
-  const outcome = await runArm(probe, { failFor: 'standard' })
+  const outcome = await runArm(probe, 'standard')
   check(outcome.captured.length > 0,
     `positive control: the capture sink records a line the product wrote (${outcome.captured.length} captured)`)
 }
 
-for (const dir of scratch) removeTreeBare(dir)
-check(scratch.every(dir => !existsSync(dir)), 'every scratch tree this file made is gone again')
+process.off('exit', removeScratch)
+removeScratch()
+check([...scratch.keys()].every(dir => !existsSync(dir)), 'every scratch tree this file made is gone again')
 report.finish()
 process.exit(process.exitCode)

@@ -4,12 +4,14 @@
 // this gate tests lookup, so leave subprocess absent and never start WSL.
 // The original host registration is re-enabled only for the defect controls
 // (#105). The fixed world must also retain read, write and edit.
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
-import { hostRoots as roots, canonicalUrl, inactiveDetail, repoRoot, versionOf } from './host-closure.mjs'
+import {
+  canonicalUrl, hostCandidates, hostRoots as roots, inactiveDetail, packageManifest, repoRoot, versionOf,
+} from './host-closure.mjs'
 import { fileSuite, imageRoute, png as image, profileBootFile as findBoot } from './image-profile.mjs'
 import {
   bounded as within, detachedSession, libPath, message as outOf, overlay,
@@ -25,11 +27,7 @@ const loadedFrom = new Map()
 // Keep trying other trees after an import failure, but name every failed
 // candidate if none work. Record the path actually used for the final report.
 async function hostModule (name, overrides = []) {
-  const candidates = []
-  for (const root of [...overrides, ...hostRoots]) {
-    const file = join(root, ...name.split('/'), 'lib', 'index.js')
-    if (existsSync(file) && !candidates.includes(file)) candidates.push(file)
-  }
+  const candidates = new Set(hostCandidates(name, { overrides }).filter(existsSync))
   const errors = []
   for (const file of candidates) {
     try {
@@ -40,7 +38,7 @@ async function hostModule (name, overrides = []) {
       errors.push(`${file}: ${String(error.code ?? '')} ${String(error.message).split('\n')[0]}`)
     }
   }
-  throw new Error(`${name} could not be imported${candidates.length === 0 ? ' (absent from every linked tree)' : ''}`
+  throw new Error(`${name} could not be imported${candidates.size === 0 ? ' (absent from every linked tree)' : ''}`
     + ` — ${errors.join(' | ') || 'no candidate'}`)
 }
 
@@ -54,13 +52,13 @@ function ensureScratchClosure () {
   rmSync(shadow, { recursive: true, force: true })
   mkdirSync(scope, { recursive: true })
   const scopeTrees = hostRoots.map(root => join(root, '@deepseek-ai')).filter(existsSync)
-  const inTree = (name) => scopeTrees.map(dir => join(dir, name)).find(existsSync) ?? null
+  const inTree = (name, trees = scopeTrees) => trees.map(dir => join(dir, name)).find(existsSync)
   const named = scopeTrees.find(dir => existsSync(join(dir, 'dsh-attachment', 'package.json')))
-  const stagingTree = scopeTrees.find(dir => readdirStartsWith(dir, '.dsh-attachment-') !== null)
-  const staging = named !== undefined
-    ? join(named, 'dsh-attachment')
-    : stagingTree === undefined ? null : join(stagingTree, readdirStartsWith(stagingTree, '.dsh-attachment-'))
-  if (staging === null) {
+  const staging = named ? join(named, 'dsh-attachment') : scopeTrees.map(dir => {
+    const entry = readdirSync(dir).find(name => name.startsWith('.dsh-attachment-'))
+    return entry && join(dir, entry)
+  }).find(Boolean)
+  if (!staging) {
     const missing = new Error(`@deepseek-ai/dsh-attachment is resolvable by name in neither linked tree `
       + `(${scopeTrees.join(', ')}), and npm's staging copy (.dsh-attachment-*) is not there either — the fs `
       + `tool suite cannot be loaded from this closure. Do not substitute a stub attachment package.`)
@@ -71,41 +69,31 @@ function ensureScratchClosure () {
     'dsh-llm', 'dsh-system-prompt', 'dsh-scope', 'dsh-timeout', 'dsh-subprocess', 'dsh-home-paths',
     'dsh-lazy-require', 'dsh-util-code-language', 'dsh-session', 'dsh-user-approval', 'dsh-sandbox-policy'])
   // Derive scoped dependencies too: new host releases add imports (e.g. dsh-fs-patch).
-  for (const consumer of ['dsh-tool-fs', 'dsh-attachment-local']) {
+  const consumers = ['dsh-tool-fs', 'dsh-attachment-local']
+  for (const consumer of consumers) {
     const source = inTree(consumer)
-    if (source === null) continue
-    const manifest = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8'))
+    if (!source) continue
+    const manifest = packageManifest(source)
     for (const name of Object.keys({ ...manifest.dependencies, ...manifest.peerDependencies })) {
       if (name.startsWith('@deepseek-ai/')) linkNames.add(name.slice('@deepseek-ai/'.length))
     }
   }
-  for (const name of linkNames) {
-    const target = name === 'dsh-attachment' ? staging : inTree(name)
-    const link = join(scope, name)
-    if (target === null || existsSync(link)) continue
-    symlinkSync(target, link, 'junction')
+  function link(dir, name, source) {
+    const dest = join(dir, name)
+    if (source && !existsSync(dest)) symlinkSync(source, dest, 'junction')
   }
+  for (const name of linkNames) link(scope, name, name === 'dsh-attachment' ? staging : inTree(name))
   // Bare dependencies can live in either linked tree, including sharp.
-  for (const bare of ['diff', 'sharp', 'js-yaml', 'negotiator', 'compression']) {
-    const target = hostRoots.map(root => join(root, bare)).find(existsSync)
-    const link = join(nm, bare)
-    if (target === undefined || existsSync(link)) continue
-    symlinkSync(target, link, 'junction')
-  }
+  for (const name of ['diff', 'sharp', 'js-yaml', 'negotiator', 'compression']) link(nm, name, inTree(name, hostRoots))
   // The two consumers get copied, not linked: Node realpaths a linked package and then resolves ITS bare
   // specifiers from the real location, which is exactly the tree whose `dsh-attachment` is missing.
-  for (const name of ['dsh-tool-fs', 'dsh-attachment-local']) {
+  for (const name of consumers) {
     const target = join(scope, name)
     const source = inTree(name)
-    if (source === null) throw new Error(`${name} is in neither linked tree — run \`node ci/install-pinned.mjs\``)
+    if (!source) throw new Error(`${name} is in neither linked tree — run \`node ci/install-pinned.mjs\``)
     if (!existsSync(join(target, 'package.json'))) cpSync(source, target, { recursive: true })
   }
-  return { nm, scope, staging }
-}
-
-/** The first entry of `dir` whose name starts with `prefix`, or null. */
-function readdirStartsWith (dir, prefix) {
-  return readdirSync(dir).find(name => name.startsWith(prefix)) ?? null
+  return { nm, scope }
 }
 
 const report = (rows, verdict) => finish(rows, {
@@ -183,7 +171,7 @@ try {
   const execution = () => ({ signal: new AbortController().signal, agent })
 
   const unactivated = ctx => inactiveDetail(ctx, ctx.get('loader'))
-  const callReadImage = async (tool, filePath) => {
+  const callReadImage = async (tool, filePath = png) => {
     const started = Date.now()
     try {
       const value = await within(tool.execute({ file_path: filePath }, execution()), 30_000, 'read_image.execute')
@@ -197,6 +185,8 @@ try {
       return { ms: Date.now() - started, isError: true, value: undefined, message: outOf(error), frame }
     }
   }
+
+  const probeImage = (tool, path) => tool === undefined ? null : callReadImage(tool, path)
 
   const txt = join(SCRATCH, 'w54-probe.txt')
   writeFileSync(txt, 'the world can still read text\n', 'utf8')
@@ -249,8 +239,7 @@ try {
 
   const pluginFile = join(repoRoot, 'lib', 'index.js')
   await measure('w54root', rootWorldRows, async (ctx, info) => {
-    const tool = ctx.get('tools').get('read_image')
-    const first = tool === undefined ? null : await callReadImage(tool, png)
+    const first = await probeImage(ctx.get('tools').get('read_image'))
     add('0-control-nonwsl-world', first !== null && first.isError === false, first === null
       ? `read_image is not registered at all in a root-realm world — the fs tool suite did not mount; entries not in state 2: ${await unactivated(ctx)}`
       : `${first.ms}ms ${first.isError ? 'isError=true' : 'ok'}: ${first.message}`
@@ -296,7 +285,7 @@ try {
   let realmAnswer
   await measure('w54world', isolateWorldRows(hostRowOn), async ctx => {
     const tool = ctx.get('tools').get('read_image')
-    realmAnswer = tool === undefined ? null : await callReadImage(tool, png)
+    realmAnswer = await probeImage(tool)
     add('2-isolate-world-read-image', realmAnswer !== null && realmAnswer.message === REALM_ERROR,
       realmAnswer === null
         ? `read_image is not registered inside the isolate world — the world did not mount the fs tool suite, so this arm measures the harness; entries not in state 2: ${await unactivated(ctx)}`
@@ -339,7 +328,7 @@ try {
     add('3-realm-mechanism', mechanism.worldFsRealmKey !== mechanism.rootFsRealmKey, JSON.stringify(mechanism))
 
     // ── 5: does the failure land before any path is resolved? ───────────────────────────────
-    const absentAnswer = tool === undefined ? null : await callReadImage(tool, absentPath)
+    const absentAnswer = await probeImage(tool, absentPath)
     const sameString = absentAnswer !== null && realmAnswer !== null && absentAnswer.message === realmAnswer.message
       && absentAnswer.message === REALM_ERROR
     add('5-fails-before-path-resolution', sameString, absentAnswer === null
@@ -355,8 +344,7 @@ try {
   }
   const mutated = isolateWorldRows(lines => withoutFsRow(hostRowOn(lines)))
   await measure('w54mutant', mutated, async ctx => {
-    const tool = ctx.get('tools').get('read_image')
-    const answer = tool === undefined ? null : await callReadImage(tool, png)
+    const answer = await probeImage(ctx.get('tools').get('read_image'))
     const gone = answer !== null && !answer.message.includes(REALM_ERROR)
     add('4-mutation-fs-token-removed', gone, answer === null
       ? 'no tool registered in the mutated world either — the mutation removed more than the realm, so it proves nothing'
@@ -386,7 +374,7 @@ try {
         for (const [name, record] of table?.tools?.entries?.() ?? []) if (name === 'read_image') registered.add(record?.definition ?? record)
       }
       const hostTool = [...registered].find((tool) => !isOurs(tool))
-      const ownAnswer = visible === undefined ? null : await callReadImage(visible, png)
+      const ownAnswer = await probeImage(visible)
       const blocks = ownAnswer !== null && !ownAnswer.isError && typeof visible.output?.render === 'function'
         ? visible.output.render({ file_path: png }, ownAnswer.value)
         : []
@@ -404,7 +392,7 @@ try {
         && imageBytes > 0 && (imageBlock?.attachment?.bytes ?? 0) === imageBytes
         && String(ownAnswer?.value?.path ?? '').endsWith('w54-probe.png')
         && violations.length === 0
-      const hostAnswer = hostTool === undefined ? null : await callReadImage(hostTool, png)
+      const hostAnswer = await probeImage(hostTool)
       // The other file tools must still answer with our row mounted: the world's image read takes a
       // name the host's suite also registers, and a fix that cost `read`/`write`/`edit` is not a fix.
       const fileToolAnswers = await callFileTools(runtime)
@@ -464,16 +452,10 @@ try {
   process.exit(2)
 }
 
-/** Every loader entry, nested ones included, in the order the Loader reports them. */
-function entries (ctx) {
-  try {
-    return [...ctx.loader.entries()]
-  } catch {
-    return []
-  }
+// Missing loader entries must appear in the evidence even after a failed mount.
+function entries(ctx) {
+  try { return [...ctx.loader.entries()] } catch { return [] }
 }
-
-/** The entry with one id, searching nested groups too (`loader.resolve` only walks the root store). */
-function entryOf (ctx, id) {
+function entryOf(ctx, id) {
   return entries(ctx).find(entry => entry.options?.id === id)
 }
