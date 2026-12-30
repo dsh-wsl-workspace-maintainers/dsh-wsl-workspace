@@ -11,7 +11,7 @@
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { canonicalWindowsPath, isValidWslUsername, joinUnc, parseWslUnc } from './paths.ts'
+import { canonicalWindowsPath, isValidWslUsername, joinUnc, parseWslUnc, preferredDrivePaths } from './paths.ts'
 
 /** One workspace's stored credentials. */
 interface WorkspaceEntry {
@@ -49,21 +49,23 @@ function readStore(): WorkspaceStore {
   try {
     const parsed: unknown = JSON.parse(readFileSync(storePath(), 'utf8'))
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
-    // Older builds could leave a repeated drive separator in a persisted key.
-    // Fold only that old spelling, in memory. Keep both records on a collision
-    // so removing an old alias never deletes a different binding.
     const store = parsed as WorkspaceStore
-    for (const path of Object.keys(store)) {
-      if (!/^[a-z]:[\\/]{2,}/i.test(path)) continue
-      const key = canonicalWindowsPath(path)
-      const entry = store[path]
-      if (key === null || entry === undefined || Object.hasOwn(store, key)) continue
-      store[key] = entry
-      delete store[path]
-    }
+    migrateDriveKeys(store)
     return store
   } catch {
     return {}
+  }
+}
+
+/** Fold a single old drive spelling in memory. Conflicts must stay addressable
+ * by their original keys for explicit removal, regardless of insertion order. */
+function migrateDriveKeys(store: WorkspaceStore): void {
+  for (const [key, path] of preferredDrivePaths(Object.keys(store))) {
+    if (path === null || path === key) continue
+    const entry = store[path]
+    if (entry === undefined) continue
+    store[key] = entry
+    delete store[path]
   }
 }
 
@@ -88,12 +90,8 @@ function directoryBorn(path: string): number | undefined {
   }
 }
 
-/**
- * Persist the store. One writer, so every exit path leaves the same shape.
- * @param store - the records to write.
- */
 function hasConflictingAlias(store: WorkspaceStore, key: string): boolean {
-  return Object.keys(store).some(path => path !== key && /^[a-z]:[\\/]{2,}/i.test(path) && canonicalWindowsPath(path) === key)
+  return Object.keys(store).some(path => path !== key && canonicalWindowsPath(path) === key)
 }
 
 function writeStore(store: WorkspaceStore): void {
@@ -133,7 +131,11 @@ function liveStore(): { store: WorkspaceStore; dropped: string[] } {
       dropped.push(key)
     }
   }
-  if (dropped.length > 0) writeStore(store)
+  if (dropped.length > 0) {
+    // Expiry can leave one surviving legacy spelling. Resolve it on this read.
+    migrateDriveKeys(store)
+    writeStore(store)
+  }
   return { store, dropped }
 }
 
