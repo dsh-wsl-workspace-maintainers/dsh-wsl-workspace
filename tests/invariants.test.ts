@@ -6,12 +6,16 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { workspaceStore } from './support/workspace-store.ts'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   canonicalWslUnc,
   getWindowsWorkspace,
+  getWorkspaceUsername,
+  listWorkspaceRecords,
+  worktreeUsername,
   listWorkspaceKeys,
   registerWindowsWorkspace,
   setWorkspaceUsername,
@@ -202,5 +206,49 @@ test('[invariant] path canonicalisers are idempotent and fold drive case to one 
     const once = canonicalWslUnc(alias)
     assert.notEqual(once, null, `${alias} should be a canonical UNC key`)
     assert.equal(canonicalWslUnc(once!), once, 'canonicalWslUnc is not idempotent')
+  }
+})
+
+test('UNC aliases reuse the stored spelling and preserve case in Linux directories', t => {
+  const key = '\\\\wsl.localhost\\Debian\\home\\Repo'
+  const alias = '//wsl$/debian/home//Repo/'
+  const other = key.replace('Repo', 'repo')
+  workspaceStore(t, { [key]: { username: 'first' }, [other]: { username: 'other' } })
+  assert.equal(getWorkspaceUsername(alias), 'first')
+  setWorkspaceUsername(alias, 'second')
+  assert.equal(getWorkspaceUsername(key), 'second')
+  assert.deepEqual(listWorkspaceRecords(), [{ path: key, username: 'second' }, { path: other, username: 'other' }])
+  assert.equal(unregisterWorkspace(alias), key)
+  assert.equal(unregisterWorkspace(key), null)
+  setWorkspaceUsername(key, 'third')
+  setWorkspaceUsername(alias, undefined)
+  assert.deepEqual(listWorkspaceKeys(), [other])
+})
+
+test('colliding UNC registrations stay visible until an exact record is removed', t => {
+  const key = '\\\\wsl.localhost\\Debian\\repo'
+  const other = key.replace('Debian', 'DEBIAN')
+  const alias = '//wsl$/debian/repo'
+  workspaceStore(t, { [key]: { username: 'first' }, [other]: { username: 'second' } })
+  for (const path of [alias, key, other]) {
+    assert.throws(() => getWorkspaceUsername(path), /duplicate UNC alias/)
+    assert.throws(() => worktreeUsername(path + '/trees/topic'), /duplicate UNC alias/)
+  }
+  assert.throws(() => setWorkspaceUsername(alias, 'third'), /duplicate UNC alias/)
+  assert.throws(() => setWorkspaceUsername(key, undefined), /duplicate UNC alias/)
+  assert.throws(() => unregisterWorkspace(alias), /duplicate UNC alias/)
+  assert.deepEqual(listWorkspaceKeys(), [key, other])
+  assert.equal(unregisterWorkspace(other), other)
+  assert.equal(getWorkspaceUsername(alias), 'first')
+})
+
+test('the most specific registered workspace wins, including a distribution root', t => {
+  const file = workspaceStore(t)
+  for (const reverse of [true, false]) {
+    const entries = [['//wsl$/Ubuntu/', { username: 'one' }], ['//wsl$/ubuntu/App', { username: 'two' }]]
+    writeFileSync(file, JSON.stringify(Object.fromEntries(reverse ? entries.reverse() : entries)))
+    assert.equal(worktreeUsername('//wsl.localhost/UBUNTU/App/trees/review'), 'two')
+    assert.equal(worktreeUsername('//wsl.localhost/ubuntu/Application'), 'one')
+    assert.equal(worktreeUsername('//wsl.localhost/ubuntu/app/trees/review'), 'one')
   }
 })

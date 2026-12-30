@@ -43,6 +43,8 @@ const fakeModule = pathToFileURL(join(repo, 'tests', 'support', 'fake-child-proc
 /** The knobs the probe hands `apply()`, chosen small so overflow fixtures are cheap. */
 const RAW_MAX = 100
 const TIMEOUT_MS = 12345
+const CHECKOUT = '/project/.agents/worktrees/review'
+const ROOT_HEADER = CHECKOUT + '\0'
 
 let failures = 0
 let skips = 0
@@ -119,7 +121,7 @@ const controller = new AbortController()
 const preAborted = process.env.DSH_PROBE_PREABORT === '1'
 if (preAborted) controller.abort()
 const exec = {
-  agent: { session: { header: { cwd: process.env.DSH_PROBE_CWD ?? '/home/m/ws' } } },
+  agent: { session: { header: { cwd: process.env.DSH_PROBE_CWD ?? ${JSON.stringify(CHECKOUT)} } } },
   signal: preAborted || process.env.DSH_PROBE_SIGNAL === '1' ? controller.signal : undefined,
 }
 const report = { toolName, armedBefore: false, callsBefore: [] }
@@ -211,7 +213,8 @@ const run = (entry) => ({ calls: [{ match: { file: 'wsl.exe' }, ...entry }], def
 
 try {
   // ── 1. the spawn contract ───────────────────────────────────────────────
-  const plain = runScenario('contract', run({ code: 0, stdout: '', stderr: '' }))
+  const hit = ROOT_HEADER + './src/file.ts\0' + '7:TODO\n'
+  const plain = runScenario('contract', run({ code: 0, stdout: hit, stderr: '' }))
   if (plain !== undefined) {
     const call = plain.calls?.[0]
     assert(plain.calls?.length === 1, `exactly one spawn per search (got ${plain.calls?.length})`)
@@ -225,7 +228,7 @@ try {
       `no signal key is spread in when the caller passed none (keys ${JSON.stringify(call?.optionKeys)})`)
   }
 
-  const withSignal = runScenario('contract-signal', run({ code: 0, stdout: '', stderr: '' }), { DSH_PROBE_SIGNAL: '1' })
+  const withSignal = runScenario('contract-signal', run({ code: 0, stdout: hit, stderr: '' }), { DSH_PROBE_SIGNAL: '1' })
   if (withSignal !== undefined) {
     const call = withSignal.calls?.[0]
     assert(call?.hasSignal === true, 'the signal key IS spread in when the caller passed one')
@@ -288,6 +291,23 @@ try {
     assert(Array.isArray(noMatch.outcome?.value?.matches) && noMatch.outcome.value.matches.length === 0,
       'the exiting-1 result is the honest empty match list')
   }
+  const noHits = runScenario('exit1-framed', run({ code: 1, stdout: ROOT_HEADER, stderr: '' }))
+  if (noHits !== undefined) {
+    assert(noHits.outcome?.value?.matches?.length === 0,
+      'the wrapper header alone on exit 1 also means no matches')
+  }
+  const badRoots = [
+    ['missing-root', 0, 'not framed'],
+    ['empty-root', 0, '\0' + hit],
+    ['relative-root', 0, 'src\0' + hit],
+    ['invalid-exit1', 1, 'not framed'],
+  ].map(([label, code, stdout]) => {
+    const result = runScenario(label, run({ code, stdout, stderr: '' }))
+    if (result !== undefined) {
+      assert(result.outcome?.code === 'SEARCH_FAILED', `${label}: malformed grep output must fail`)
+    }
+    return [label, result]
+  })
   // The two engines disagree on 1, and only grep gets the pass (`:883-884`, and the
   // comment at :863-865): glob/find exiting non-zero means it could not read the
   // target, which must not be reported as an empty directory.
@@ -366,7 +386,7 @@ try {
     assert(reason?.outcome?.code === 'SEARCH_FAILED' && reason.outcome.message.endsWith(missingDistro),
       'localized error survives on ' + stream)
   }
-  const bytes = 'R/work/real\0/work/real/src/a.ts\0' + '2:needle 中文\n/work/real/other/b.js\0' + '3:needle\n'
+  const bytes = '/work/real\0/work/real/src/a.ts\0' + '2:needle 中文\n/work/real/other/b.js\0' + '3:needle\n'
   for (const [i, include, count] of [[1, 'src/*.ts', 1], [2, 'real/src/*.ts', 0], [3, '{other/*.js,*.ts}', 2]]) {
     const reply = runScenario('include-' + i, run({ code: 0, stdout: bytes }), {
       DSH_PROBE_CWD: '/work', DSH_PROBE_INPUT: JSON.stringify({ path: 'link', include }),
@@ -377,11 +397,28 @@ try {
   }
 
   // ── 7. raw-output overflow ──────────────────────────────────────────────
-  for (const n of [RAW_MAX, RAW_MAX + 1]) {
-    const outcome = runScenario('size-' + n, run({ code: 0, stdout: 'x'.repeat(n) }))?.outcome
-    if (n === RAW_MAX) assert(outcome?.kind === 'result', 'exact budget is accepted')
-    else assert(outcome?.kind === 'thrown' && outcome.code === 'SEARCH_RAW_OUTPUT_OVERFLOW'
-      && outcome.message.includes(String(RAW_MAX)), 'one byte over budget identifies the limit')
+  // Count the complete wire record, including the physical root and both NULs.
+  const padding = 'x'.repeat(RAW_MAX - Buffer.byteLength(hit))
+  const exactStdout = hit.replace('TODO', 'TODO' + padding)
+  const overflowStdout = exactStdout.replace('TODO', 'TODOx')
+  assert(Buffer.byteLength(exactStdout) === RAW_MAX && Buffer.byteLength(overflowStdout) === RAW_MAX + 1,
+    'the two valid grep records straddle the byte limit exactly')
+  const overflow = runScenario('overflow', run({ code: 0, stdout: overflowStdout, stderr: '' }))
+  if (overflow !== undefined) {
+    assert(overflow.outcome?.kind === 'thrown' && overflow.outcome?.code === 'SEARCH_RAW_OUTPUT_OVERFLOW',
+      `one byte past the raw-output budget is SEARCH_RAW_OUTPUT_OVERFLOW `
+        + `(got ${JSON.stringify(overflow.outcome?.code)})`)
+    assert(String(overflow.outcome?.message).includes(String(RAW_MAX)),
+      `the overflow message names the budget it blew ("${String(overflow.outcome?.message)}")`)
+  }
+  const atBudget = runScenario('at-budget', run({ code: 0, stdout: exactStdout, stderr: '' }))
+  if (atBudget !== undefined) {
+    assert(atBudget.outcome?.kind === 'result',
+      `exactly the budget is NOT an overflow (got ${JSON.stringify(atBudget.outcome?.code ?? 'result')})`)
+    const matches = atBudget.outcome?.value?.matches
+    assert(matches?.length === 1 && matches[0].path === 'src/file.ts'
+      && matches[0].lineNumber === 7 && matches[0].line === 'TODO' + padding,
+      'the at-budget match is complete and relative to the active worktree')
   }
 
   // ── 8. the positive control: the fake answered, nothing real spawned ────

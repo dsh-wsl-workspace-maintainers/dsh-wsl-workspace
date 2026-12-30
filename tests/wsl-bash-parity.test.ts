@@ -179,6 +179,12 @@ test('the foreground result carries the same fields, plus only what the ledger d
     `undocumented output field difference: ${JSON.stringify({ onlyOurs: ours.filter(k => !theirs.includes(k)), onlyTheirs: theirs.filter(k => !ours.includes(k)) })}`)
 })
 
+test('a persistent shell refuses a foreign UNC workdir before spawning', async () => {
+  const { execute } = ourToolSurface()
+  const agent = { session: { header: { cwd: '//wsl.localhost/Debian/repo' } } }
+  await assert.rejects(execute({ command: 'pwd', description: 'cross-distro workdir', workdir: '//wsl$/Alpine/repo' }, { agent }), /Alpine.*Debian/)
+})
+
 test('a foreground call rejects nonpositive deadlines before starting a shell', async () => {
   const { execute } = ourToolSurface()
   const execution = { signal: new AbortController().signal }

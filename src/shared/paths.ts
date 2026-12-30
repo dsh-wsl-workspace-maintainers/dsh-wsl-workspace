@@ -167,6 +167,12 @@ export function joinUnc(distro: string, linuxPath: string): string {
   return `\\\\wsl.localhost\\${distro}${suffix}`
 }
 
+/** Shared by the browser and the store. Preserve case in the Linux directory. */
+export function canonicalWslUnc(path: string): string | null {
+  const parsed = parseWslUnc(path)
+  return parsed === null ? null : joinUnc(parsed.distro, parsed.linuxPath)
+}
+
 /**
  * Translate a Windows drive path to the drvfs mount path WSL distributions
  * conventionally expose it at (`C:\foo` → `/mnt/c/foo`). Only single-letter
@@ -182,6 +188,20 @@ export function windowsToMntPath(path: string): string | null {
   // two cache keys — the skill scan and the workspace store then disagree about which path this is.
   const rest = (match[2] ?? '').replace(/\\/g, '/').replace(/\/+/g, '/').replace(/^\/+|\/+$/g, '')
   return `/mnt/${(match[1] ?? '').toLowerCase()}${rest === '' ? '' : `/${rest}`}`
+}
+
+/** A Windows host directory names a Linux path, and only a WSL share names its distro. */
+export function hostDirectory(path: string): { distro: string | undefined; linuxPath: string } | undefined {
+  const unc = parseWslUnc(path)
+  if (unc) return unc
+  const linuxPath = windowsToMntPath(path)
+  return linuxPath === null ? undefined : { distro: undefined, linuxPath }
+}
+
+/** Tools that also accept an absolute Linux cwd leave its spelling intact. */
+export function linuxDirectory(path: string | undefined): string | undefined {
+  if (!path) return undefined
+  return hostDirectory(path)?.linuxPath ?? (isAbsoluteLinuxPath(path) ? path : undefined)
 }
 
 /**
@@ -256,6 +276,17 @@ export function preferredDrivePaths(paths: Iterable<string>): Map<string, string
     selected.set(key, path === key || previous === undefined ? path : null)
   }
   return selected
+}
+
+/** Distribution names are case-insensitive. An unknown distro cannot identify a workspace. */
+export function sameDistro(left: string | undefined, right: string | undefined): boolean {
+  return !!left && left.toLowerCase() === right?.toLowerCase()
+}
+
+/** Compare aliases without folding Linux path segments or rewriting a stored key. */
+export function workspaceKey(path: string): string {
+  const unc = parseWslUnc(path)
+  return unc ? joinUnc(unc.distro.toLowerCase(), unc.linuxPath) : canonicalWindowsPath(path) ?? path
 }
 
 /**

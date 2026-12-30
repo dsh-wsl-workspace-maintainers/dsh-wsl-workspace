@@ -11,7 +11,9 @@
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { canonicalWindowsPath, isValidWslUsername, joinUnc, parseWslUnc, preferredDrivePaths } from './paths.ts'
+import { canonicalWindowsPath, canonicalWslUnc, isValidWslUsername, parseWslUnc, preferredDrivePaths, sameDistro } from './paths.ts'
+
+export { canonicalWslUnc }
 
 /** One workspace's stored credentials. */
 interface WorkspaceEntry {
@@ -90,6 +92,16 @@ function directoryBorn(path: string): number | undefined {
   }
 }
 
+/** Keep old spellings addressable without silently merging different users. */
+function uncKeys(store: WorkspaceStore, key: string): string[] {
+  const target = parseWslUnc(key)
+  if (!target) return []
+  return Object.keys(store).filter(path => {
+    const candidate = parseWslUnc(path)
+    return candidate?.linuxPath === target.linuxPath && sameDistro(candidate.distro, target.distro)
+  })
+}
+
 function hasConflictingAlias(store: WorkspaceStore, key: string): boolean {
   return Object.keys(store).some(path => path !== key && canonicalWindowsPath(path) === key)
 }
@@ -140,13 +152,35 @@ function liveStore(): { store: WorkspaceStore; dropped: string[] } {
 }
 
 /**
- * Canonicalize any accepted WSL UNC spelling into the store's key form.
- * @param path - candidate workspace path (either UNC host form).
- * @returns the canonical UNC path, or null when the path is not a WSL UNC.
+ * A UNC workspace names its own distribution. On a drive, a tool may override
+ * the registered distribution, but the registered user belongs to that distro.
+ * Prefer an exact UNC registration over a matching host environment.
  */
-export function canonicalWslUnc(path: string): string | null {
-  const parsed = parseWslUnc(path)
-  return parsed === null ? null : joinUnc(parsed.distro, parsed.linuxPath)
+export function workspaceTarget(cwd: string | undefined, configured?: string) {
+  const path = cwd ?? ''
+  const unc = parseWslUnc(path)
+  if (unc) {
+    return { distro: unc.distro, username: getWorkspaceUsername(path) ?? ambientUser(unc.distro) }
+  }
+  const stored = getWindowsWorkspace(path)
+  const distro = configured?.trim() || stored?.distro || undefined
+  return { distro, username: sameDistro(distro, stored?.distro) ? stored?.username : undefined }
+}
+
+/** An unscoped user is a supported override. A scoped user stays in its own distribution. */
+export function sessionUsername(distro: string, env: NodeJS.ProcessEnv | undefined): string | undefined {
+  const source = env?.DSH_WSL_DISTRO?.trim()
+  return !source || sameDistro(source, distro) ? env?.DSH_WSL_USER : undefined
+}
+
+function ambientUser(distro: string) {
+  const user = sessionUsername(distro, process.env)
+  return user && isValidWslUsername(user) ? user : undefined
+}
+
+/** One-shot and persistent Bash skip invalid candidates. The PTY relay rejects them explicitly. */
+export function shellUsername(distro: string, env: NodeJS.ProcessEnv | undefined, stored?: string, configured?: string) {
+  return [sessionUsername(distro, env), stored, configured].find(value => value !== undefined && isValidWslUsername(value))
 }
 
 /**
@@ -155,10 +189,41 @@ export function canonicalWslUnc(path: string): string | null {
  * @returns the username, or undefined when none is stored.
  */
 export function getWorkspaceUsername(uncPath: string): string | undefined {
-  const key = canonicalWslUnc(uncPath)
-  if (key === null) return undefined
-  const username = readStore()[key]?.username
-  return username === undefined || username === '' ? undefined : username
+  return uncUsername(uncPath, false)
+}
+
+/**
+ * Native Git, Forge and deferred cleanup receive a path without a session.
+ * Use the deepest registered ancestor, including for a custom checkout pool.
+ * Never case-fold Linux segments or guess the user of overlapping aliases.
+ */
+export function worktreeUsername(path: string): string | undefined {
+  const unc = parseWslUnc(path)
+  if (!unc) return undefined
+  return uncUsername(path, true) ?? ambientUser(unc.distro)
+}
+
+function uncUsername(path: string, inherit: boolean): string | undefined {
+  const target = parseWslUnc(path)
+  if (!target) return undefined
+  const store = readStore()
+  let depth = -1
+  let username: string | undefined
+  let conflict = false
+  for (const [key, entry] of Object.entries(store)) {
+    const candidate = parseWslUnc(key)
+    if (!candidate || !sameDistro(candidate.distro, target.distro)) continue
+    const root = candidate.linuxPath
+    if (root.length < depth) continue
+    if (root !== target.linuxPath && (!inherit || !target.linuxPath.startsWith(root === '/' ? '/' : root + '/'))) continue
+    const user = entry.username || undefined
+    conflict = root.length === depth && (conflict || username !== user)
+    depth = root.length
+    username = user
+  }
+  if (conflict) throw new Error('wsl-workspace: remove the duplicate UNC alias before running commands')
+  if (username && !isValidWslUsername(username)) throw new Error('Invalid worktree user')
+  return username
 }
 
 /**
@@ -167,9 +232,12 @@ export function getWorkspaceUsername(uncPath: string): string | undefined {
  * @param username - the username; empty or undefined clears the stored value.
  */
 export function setWorkspaceUsername(uncPath: string, username: string | undefined): void {
-  const key = canonicalWslUnc(uncPath)
-  if (key === null) throw new Error('wsl-workspace: workspace path is not a WSL UNC path')
+  const canonical = canonicalWslUnc(uncPath)
+  if (canonical === null) throw new Error('wsl-workspace: workspace path is not a WSL UNC path')
   const store = readStore()
+  const matches = uncKeys(store, canonical)
+  if (matches.length > 1) throw new Error('wsl-workspace: remove the duplicate UNC alias before updating')
+  const key = matches[0] ?? canonical
   if (username === undefined || username.trim() === '') {
     delete store[key]
   } else {
@@ -177,11 +245,9 @@ export function setWorkspaceUsername(uncPath: string, username: string | undefin
     if (!isValidWslUsername(trimmed)) {
       throw new Error('wsl-workspace: username must match the Linux username pattern [A-Za-z_][A-Za-z0-9_.-]*')
     }
-    store[key] = { username: trimmed }
+    store[key] = { ...store[key], username: trimmed }
   }
-  const path = storePath()
-  mkdirSync(dirname(path), { recursive: true })
-  writeFileSync(path, JSON.stringify(store, null, 2) + '\n', 'utf8')
+  writeStore(store)
 }
 
 /**
@@ -244,16 +310,19 @@ export function unregisterWorkspace(path: string): string | null {
   const key = canonicalWslUnc(path) ?? canonicalWindowsPath(path)
   if (key === null) return null
   const store = readStore()
-  if (hasConflictingAlias(store, key)) {
-    if (path === key || !Object.hasOwn(store, path)) throw new Error('wsl-workspace: remove the duplicate drive alias first')
-    delete store[path]
-    writeStore(store)
-    return path
+  const aliases = uncKeys(store, key)
+  if (aliases.length > 1 && !aliases.includes(path)) {
+    throw new Error('wsl-workspace: remove the duplicate UNC alias by its exact stored path')
   }
-  if (!(key in store)) return null
-  delete store[key]
+  let removed = aliases.length > 1 ? path : aliases[0] ?? key
+  if (aliases.length === 0 && hasConflictingAlias(store, key)) {
+    if (path === key || !Object.hasOwn(store, path)) throw new Error('wsl-workspace: remove the duplicate drive alias first')
+    removed = path
+  }
+  if (!Object.hasOwn(store, removed)) return null
+  delete store[removed]
   writeStore(store)
-  return key
+  return removed
 }
 
 /** Every stored workspace key (canonical UNC and Windows drive paths). */

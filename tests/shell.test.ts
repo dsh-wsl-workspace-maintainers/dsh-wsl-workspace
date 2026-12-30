@@ -2,8 +2,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { WslShellExecutor } from '../src/shell.ts'
+import { workspaceStore } from './support/workspace-store.ts'
 
-type Spawn = { cwd: string; argv: readonly string[] }
+type Spawn = { cwd: string; argv: readonly string[]; env: Record<string, string> }
 
 const config = {
   distro: 'Ubuntu',
@@ -16,7 +17,10 @@ const config = {
   graceMs: 1_000,
 }
 
-function startShell(reply: { stdout: string; stderr: string }, workdir = '/tmp', loginShell = true) {
+const session = { DSH_WSL_DISTRO: 'Debian', DSH_WSL_USER: 'worker' }
+
+function startShell(reply: { stdout: string; stderr: string }, workdir = '/tmp', loginShell = true,
+  dshEnv: Record<string, string> = session) {
   const ctx = new Context()
   const requests: Spawn[] = []
   const reader = (text: string) => ({ readFrom: () => ({ text, nextOffset: text.length, lossy: false }) })
@@ -32,7 +36,6 @@ function startShell(reply: { stdout: string; stderr: string }, workdir = '/tmp',
   }
   ;(ctx as unknown as { subprocess: unknown }).subprocess = subprocess
   const executor = new WslShellExecutor(ctx, { ...config, loginShell })
-  const dshEnv = { DSH_WSL_DISTRO: 'Debian', DSH_WSL_USER: 'worker' }
   const proc = executor.start(executor.resolve({ command: 'printf "$PWD"', workdir, dshEnv }))
   return { proc, requests }
 }
@@ -45,17 +48,44 @@ for (const login of [true, false]) {
     ['drive', drive, drive, 'Debian', '/mnt/r/Release Notes/子目录', "'/mnt/r/Release Notes/子目录'"],
     ['UNC', '\\\\wsl.localhost\\Alpine\\repo', process.env.SystemRoot ?? process.cwd(), 'Alpine', '/repo', "'/repo'"],
   ] as const) {
-    test('shell workdir at spawn: ' + kind + ', loginShell=' + login, () => {
+    test('shell workdir at spawn: ' + kind + ', loginShell=' + login, t => {
+      if (kind === 'UNC') workspaceStore(t)
       const { requests } = startShell({ stdout: '', stderr: '' }, workdir, login)
       assert.equal(requests.length, 1)
-      const { cwd, argv } = requests[0]!
+      const { cwd, argv, env } = requests[0]!
       assert.equal(cwd, host, 'Windows process cwd')
-      assert.deepEqual(argv.slice(0, 5), ['wsl.exe', '-d', distro, '-u', 'worker'], 'launch target')
-      assert.deepEqual(argv.slice(5, -1), ['--cd', linux, '-e', 'bash', login ? '-lc' : '-c'], 'Linux cwd and shell')
+      const user = kind === 'UNC' ? undefined : 'worker'
+      const prefix = ['wsl.exe', '-d', distro, ...(user ? ['-u', user] : [])]
+      assert.deepEqual(argv.slice(0, prefix.length), prefix, 'launch target')
+      assert.deepEqual(argv.slice(prefix.length, -1), ['--cd', linux, '-e', 'bash', login ? '-lc' : '-c'], 'Linux cwd and shell')
+      assert.equal(env.DSH_WSL_DISTRO, distro)
+      assert.equal(env.DSH_WSL_USER, user)
+      assert.equal(env.WSLENV!.split(':').includes('DSH_WSL_USER'), !!user)
       assert.equal(argv.at(-1), (login ? 'cd ' + quoted + ' && ' : '') + 'printf "$PWD"', 'command after profile startup')
     })
   }
 }
+
+test('one-shot shell uses the target workspace user unless the session user applies', t => {
+  const cwd = '\\\\wsl.localhost\\Debian\\home\\Repo'
+  workspaceStore(t, { [cwd]: { username: 'stored' } })
+  for (const [source, user] of [
+    [{ DSH_WSL_DISTRO: 'Ubuntu', DSH_WSL_USER: 'foreign' }, 'stored'],
+    [{ DSH_WSL_DISTRO: 'debian', DSH_WSL_USER: 'worker' }, 'worker'],
+    [{ DSH_WSL_USER: 'unscoped' }, 'unscoped'],
+    [{ DSH_WSL_USER: '-bad' }, 'stored'],
+    [{}, 'stored'],
+  ] as const) {
+    const dshEnv = { ...source, DSH_SESSION_ID: 'test-shell' }
+    const { requests } = startShell({ stdout: '', stderr: '' }, cwd, false, dshEnv)
+    const { argv, env } = requests[0]!
+    assert.deepEqual(argv.slice(1, 5), ['-d', 'Debian', '-u', user])
+    assert.equal(env.DSH_WSL_DISTRO, 'Debian')
+    assert.equal(env.DSH_WSL_USER, user)
+    assert.equal(env.DSH_SESSION_ID, 'test-shell')
+    assert.deepEqual(dshEnv, { ...source, DSH_SESSION_ID: 'test-shell' })
+  }
+})
 
 test('a background process carries the observed readers the host contract requires', () => {
   // `ShellProcess.observed` is declared **non-optional** by `@deepseek-ai/dsh-shell`, and the host

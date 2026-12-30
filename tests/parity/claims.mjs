@@ -392,7 +392,6 @@ export const CLAIMS = [
     },
   }),
 
-  // ── declared reds: real, user-visible, and owed by the product ────────────────────────────
   defineClaim({
     id: 'panel-denies-run-in-background',
     // Not evaluated on a baseline without this file; see BASELINE_ABSENT.
@@ -404,17 +403,7 @@ export const CLAIMS = [
       { lang: 'zh', pattern: /后台任务/, why: 'the sentence about work that outlives a call' },
       { lang: 'en', pattern: /background job/, why: 'the sentence about work that outlives a call' },
     ],
-    debt: {
-      owed: 'src/client/locales.ts help.usage.body tells the user that `bash` has no '
-        + '`run_in_background` parameter and ignores one. `src/host/wsl-bash-tool.ts` declares the '
-        + 'parameter in `BashArgs`, puts it in the tool\'s `parameters` schema, branches on it to '
-        + 'return `kind: \'background\'`, and the same tool\'s own description tells the model to '
-        + 'pass `run_in_background: true` for work that must outlive one call. The panel contradicts '
-        + 'the tool it documents, and the model reads the other side of that contradiction.',
-      repair: 'Correct the panel sentence in both languages: drop the denial and describe the '
-        + 'parameter, as the tool description already does. Owned by whoever next touches the help '
-        + 'text — this round ships tests only, so the red is declared rather than fixed.',
-    },
+    debt: null,
     async run() {
       const declares = bashSchemaDeclaresRunInBackground()
       if (!declares) {
@@ -437,22 +426,12 @@ export const CLAIMS = [
   defineClaim({
     id: 'panel-claims-a-ten-second-cache',
     issue: '#52 (baseline: the merged issue51 tip)',
-    // An absence as well, and one whose subject is the same sentence the "10 seconds" sits in:
-    // deleting that sentence must not read as the debt having been paid.
+    // Guard against removing the catalog description to satisfy the old TTL check.
     requires: [
       { lang: 'zh', pattern: /技能目录/, why: 'the sentence describing skill-catalog discovery' },
       { lang: 'en', pattern: /skill catalog/i, why: 'the sentence describing skill-catalog discovery' },
     ],
-    debt: {
-      owed: 'src/client/locales.ts says the skill catalog is "cached per scan root for 10 seconds". '
-        + 'The skills provider has no TTL: `src/host/wsl-skills.ts` re-checks a served scan root '
-        + 'every `REFRESH_POLL_MS` (3 s) and runs a full re-discovery every `DISCOVERY_POLL_MS` '
-        + '(30 s), and its own comment records that 10 s was the *old* value of the refresh poll '
-        + 'before the two-tier split. The sentence describes a mechanism that was replaced.',
-      repair: 'Restate the sentence as the two cadences it actually has (re-check ~3 s, full '
-        + 're-discovery ~30 s) — the same two numbers `help.known.body` already states. Owned by '
-        + 'whoever next touches the help text.',
-    },
+    debt: null,
     async run() {
       const panel = await panels()
       const hits = []
@@ -515,3 +494,17 @@ export const GREEN_CLAIMS = APPLICABLE_CLAIMS.filter(claim => claim.debt === nul
 
 /** The claims declared red, with what is owed and by whom. */
 export const DECLARED_RED_CLAIMS = APPLICABLE_CLAIMS.filter(claim => claim.debt !== null)
+
+/** Classify evaluated claims even when the last known discrepancy has been fixed. */
+export function classifyClaims(observations) {
+  const declared = observations.filter(o => o.declared)
+  const undeclared = observations.filter(o => !o.declared)
+  // The fourth state, and the one the header below always promised: a claim that could not be run at
+  // all. It is not a regression (nothing regressed) and it is not a debt (nobody owes it) — it is a
+  // gate that did not run, which cannot be allowed to read as agreement.
+  const unevaluable = observations.filter(o => !o.evaluated)
+  const owed = declared.filter(o => o.evaluated && !o.ok)
+  const paid = declared.filter(o => o.evaluated && o.ok)
+  const regressions = undeclared.filter(o => o.evaluated && !o.ok)
+  return { undeclared, unevaluable, owed, paid, regressions }
+}

@@ -56,6 +56,7 @@ const { resolveTarget } = await import('../src/host/wsl-search.ts')
 const { buildSessionSpec, PROBE_CONFIG } = await import('../src/host/wsl-bash-tool.ts')
 const { backendCwd } = await import('../src/host/wsl-terminal-tool.ts')
 const { WslSkillsProvider } = await import('../src/host/wsl-skills.ts')
+const { worktreeCommand } = await import('../src/host/wsl-worktree-context.ts')
 const { fileAddressFor, isWslWorkspace, distroOfWorkspace, rewriteReferenceAddress } = await import('../src/client/references.ts')
 const { joinUnc } = await import('../src/shared/paths.ts')
 
@@ -93,6 +94,19 @@ function bashOf(cwd) {
 /** Search's own seam. */
 function searchOf(cwd, configured) {
   return outcome(resolveTarget(cwd, configured))
+}
+
+// The profile routes only WSL shares. Native drive repositories stay on the
+// host even when a shell session has a configured distribution.
+function worktreeOf(cwd) {
+  if (cwd === undefined) return { kind: 'refused' }
+  try {
+    const args = worktreeCommand(cwd, ['git', 'status'], {})
+    return outcome({ distro: args[args.indexOf('-d') + 1], linuxCwd: args[args.indexOf('--cd') + 1] })
+  } catch (error) {
+    assert.match(error.message, /Missing WSL worktree coordinate/)
+    return { kind: 'refused' }
+  }
 }
 
 /**
@@ -177,6 +191,7 @@ async function run(shape, provider) {
     if (provider === 'search') return searchOf(shape.cwd, shape.configured)
     if (provider === 'bash') return bashOf(shape.cwd)
     if (provider === 'terminal') return terminalOf(shape.cwd)
+    if (provider === 'worktree') return worktreeOf(shape.cwd)
     return await skillsOf(shape.cwd)
   } finally {
     for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key]
@@ -237,6 +252,30 @@ test('every provider derives the same world for the same cwd, or refuses out lou
     }
   }
   assert.deepEqual(disagreements, [], `world decisions disagree:\n  ${disagreements.join('\n  ')}`)
+})
+
+test('a drive username travels only with its own distribution, even without session env', () => {
+  const saved = [process.env.DSH_WSL_DISTRO, process.env.DSH_WSL_USER]
+  try {
+    delete process.env.DSH_WSL_DISTRO
+    delete process.env.DSH_WSL_USER
+    const spec = buildSessionSpec(PROBE_CONFIG, DRIVE_CWD)
+    assert.deepEqual(spec.argv.slice(0, 5), ['wsl.exe', '-d', DRIVE_DISTRO, '-u', 'g1user'])
+    assert.equal(spec.env.DSH_WSL_DISTRO, DRIVE_DISTRO)
+    assert.equal(spec.env.DSH_WSL_USER, 'g1user')
+    process.env.DSH_WSL_DISTRO = DRIVE_DISTRO
+    process.env.DSH_WSL_USER = 'ambient'
+    const override = buildSessionSpec({ ...PROBE_CONFIG, distro: 'Configured' }, DRIVE_CWD)
+    assert.equal(override.argv.includes('-u'), false)
+    assert.equal(override.env.DSH_WSL_USER, undefined)
+    assert.equal(resolveTarget(DRIVE_CWD, 'Configured').username, undefined)
+    assert.equal(resolveTarget(DRIVE_CWD, DRIVE_DISTRO).username, 'g1user')
+  } finally {
+    for (const [i, key] of ['DSH_WSL_DISTRO', 'DSH_WSL_USER'].entries()) {
+      if (saved[i] === undefined) delete process.env[key]
+      else process.env[key] = saved[i]
+    }
+  }
 })
 
 test('the registry arithmetic bites in both directions', async () => {
@@ -327,8 +366,18 @@ test('the client half agrees with the tool half about the same session', async (
 const WORLD_REGISTRY = [
   { file: 'src/host/wsl-search.ts', probed: 'search' },
   { file: 'src/host/wsl-bash-tool.ts', probed: 'bash' },
+  { file: 'src/host/wsl-terminal-backend.ts', why: 'The PTY backend needs a registered live Agent. tests/wsl-terminal-service.test.ts checks simultaneous owners, explicit directories and cross-distribution rejection.' },
   { file: 'src/host/wsl-terminal-tool.ts', probed: 'terminal' },
   { file: 'src/host/wsl-skills.ts', probed: 'skills' },
+  { file: 'src/host/wsl-worktree-context.ts', probed: 'worktree' },
+  {
+    file: 'src/host/wsl-preview.ts',
+    why: 'Desktop supplies a resolved FsTarget rather than an agent cwd. tests/fs-execution-context.test.ts checks both native and UNC watches and cancellation.',
+  },
+  {
+    file: 'src/host/wsl-skill-watches.ts',
+    why: 'The preset supplies resolved project roots. tests/fs-execution-context.test.ts checks the Cordis registration, local roots and reload.',
+  },
   { file: 'src/client/references.ts', probed: 'client' },
   {
     file: 'src/fs.ts',
@@ -343,7 +392,7 @@ const WORLD_REGISTRY = [
   {
     file: 'src/host/wsl-relay.ts',
     why: 'module-level code spawns wsl.exe at load, so importing it here would start a distribution; the '
-      + 'Linux cwd it derives is the same `windowsToMntPath(cwd) ?? parseWslUnc(cwd)` chain the probed providers use, and #86\'s patch made the search twin match it',
+      + 'Linux cwd is derived by hostDirectory and the PTY launch is exercised by relay-real.mjs',
   },
   {
     file: 'src/host/pty-readiness.ts',
@@ -382,7 +431,7 @@ function worldImporters(root = join(repoRoot, 'src')) {
       if (!/\.(ts|tsx)$/.test(name)) continue
       const source = readFileSync(full, 'utf8')
       if (!/from\s+'[^']*shared\/paths(\.ts)?'/.test(source)) continue
-      if (!/parseWslUnc|windowsToMntPath|mntToWindowsPath|isWslUnc|uncToLinux|joinUnc/.test(source)) continue
+      if (!/hostDirectory|linuxDirectory|parseWslUnc|windowsToMntPath|mntToWindowsPath|isWslUnc|uncToLinux|joinUnc/.test(source)) continue
       found.push(full.slice(root.length + 1).replace(/\\/g, '/'))
     }
   }
