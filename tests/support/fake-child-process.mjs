@@ -115,6 +115,13 @@ function fakeExecFile(file, args, options, callback) {
     callback(error, '', '')
     return
   }
+  // Node 24 reports a pre-aborted execFile as AbortError without killed or
+  // signal flags. The scripted entry still has to match and be recorded.
+  if (entry.abortIfSignalled && options?.signal?.aborted) {
+    const error = Object.assign(new Error('The operation was aborted'), { name: 'AbortError', code: 'ABORT_ERR' })
+    callback(error, encodePayload(entry.stdout, options), encodePayload(entry.stderr, options))
+    return
+  }
   const stdout = encodePayload(entry.stdout, options)
   const stderr = encodePayload(entry.stderr, options)
   // `code: 1` is a real answer, not a success: GNU grep exits 1 for "no matches" and the

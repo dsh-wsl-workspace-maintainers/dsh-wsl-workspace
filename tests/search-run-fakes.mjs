@@ -1,305 +1,94 @@
-/**
- * The search executor's spawn contract, driven offline through the registered `grep` tool.
- *
- * `src/host/wsl-search.ts:822-857` runs
- * `execFile(wslPath, argv, {maxBuffer, encoding:'buffer', timeout, killSignal:'SIGKILL',
- * windowsHide, ...signal})` and classifies the result at `:860-908`. Before this file that
- * code had no offline test at all:
- * `grep -c 'SIGKILL|runInDistro|killSignal' tests/wsl-search.test.ts` is 0 — every branch
- * below is reachable only against a live distribution, which is exactly why a dropped
- * `killSignal` or a mis-classified exit code can ship unnoticed.
- *
- * Mechanism: the registered `child_process` fake
- * (`tests/support/fake-child-process.mjs`, installed with `--import` so it is armed before
- * `lib/wsl-search.js` loads) answers the spawn, and the probe drives the tool's own
- * `execute` — the same reach `tests/wsl-search.test.ts:334-341` shows for `presentCall`.
- * One scenario per child process, because the fake reads one script at install time.
- *
- * Plane: `lib/` (the committed build output), never `src/`. `runInDistro` and `acceptRun`
- * are module-local and NOT exported from `lib/wsl-search.js`, which is why the drive goes
- * through the tool surface rather than the functions themselves.
- *
- * One fixture limitation, stated rather than hidden: `fake-child-process.mjs` builds its
- * error with `new Error(...)` and never sets `error.name`, so it cannot express the
- * `AbortError` Node hands a callback whose `options.signal` was already aborted.
- * Assertion 3 therefore layers a two-line translator over the armed fake that reproduces
- * the shape measured on this machine's Node 24.21.0
- * (`name:'AbortError', code:'ABORT_ERR', signal:undefined, killed:undefined`). The spawn is
- * still answered by the fake, so the call is still recorded and still must match.
- *
- *   node tests/search-run-fakes.mjs
- *
- * @module dsh-wsl-workspace/tests/search-run-fakes
- */
-
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+// Run each transport scenario through the shipped registration in its own
+// process. Every invocation has to prove the fake answered all spawns.
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { spawnSync } from 'node:child_process'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-const NAME = 'SEARCH RUN FAKES'
-const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const fakeModule = pathToFileURL(join(repo, 'tests', 'support', 'fake-child-process.mjs')).href
-/** The knobs the probe hands `apply()`, chosen small so overflow fixtures are cheap. */
-const RAW_MAX = 100
-const TIMEOUT_MS = 12345
+import { join } from 'node:path'
+import { checks } from './support/checks.mjs'
+import { childProbe } from './support/child-probe.mjs'
 
-let failures = 0
-let skips = 0
-const assert = (condition, label) => {
-  if (condition) {
-    console.log(`ok: ${label}`)
-    return
-  }
-  failures += 1
-  console.error(`not ok: ${label}`)
-}
-const skip = (label, reason) => {
-  skips += 1
-  console.error(`SKIP: ${label} — platform cannot answer it here (${reason})`)
-}
-/** The characters a reader would actually count: NUL carries no information. */
-const nulFree = (text) => text.replace(/\u0000/g, '')
-const nulCount = (text) => text.length - nulFree(text).length
-
+const { check: assert, finish } = checks('SEARCH RUN FAKES')
+const RAW_MAX = 100, TIMEOUT_MS = 12345
+const config = { distro: 'Ubuntu', timeoutMs: TIMEOUT_MS, rawOutputMaxBytes: RAW_MAX, wslPath: 'wsl.exe' }
+const nulFree = text => text.replace(/\u0000/g, '')
+const nulCount = text => text.length - nulFree(text).length
 const work = mkdtempSync(join(tmpdir(), 'dsh-search-run-fakes-'))
-
-/**
- * The probe every scenario runs. It arms nothing by itself: the fake is already installed
- * by `--import`, and importing its module for `fakeArmed()`/`fakeCalls()` deliberately does
- * not patch (that is the fixture's own positive control).
- */
-const PROBE = `
-import childProcess from 'node:child_process'
-import { syncBuiltinESMExports } from 'node:module'
-import { pathToFileURL } from 'node:url'
-import { fakeArmed, fakeCalls } from ${JSON.stringify(fakeModule)}
-
-// Assertion 3's translator: reproduce Node's pre-aborted-signal error shape over the
-// answer the fake already gave, so the spawn is still recorded and still matched.
-if (process.env.DSH_ABORT_TRANSLATE === '1') {
-  const faked = childProcess.execFile
-  childProcess.execFile = function patchedExecFile(file, args, options, callback) {
-    if (typeof args === 'function') { callback = args; options = undefined; args = [] }
-    if (typeof options === 'function') { callback = options; options = undefined }
-    if (!(options && options.signal && options.signal.aborted)) {
-      return faked.call(childProcess, file, args, options, callback)
-    }
-    return faked.call(childProcess, file, args, options, (error, stdout, stderr) => {
-      // Measured on this machine (node 24.21.0): execFile whose options.signal is already
-      // aborted hands the callback an error with name 'AbortError', code 'ABORT_ERR', and no
-      // signal/killed marks. A DOMException cannot carry that code — its own code is a
-      // read-only legacy number — so the shape is reproduced on a plain Error, which is what
-      // Node itself throws here.
-      const abortError = new Error('The operation was aborted')
-      abortError.name = 'AbortError'
-      abortError.code = 'ABORT_ERR'
-      callback(abortError, stdout, stderr)
-    })
-  }
-  syncBuiltinESMExports()
-}
-
-const { apply } = await import(${JSON.stringify(pathToFileURL(join(repo, 'lib', 'wsl-search.js')).href)})
-const config = process.env.DSH_PROBE_CONFIG === 'defaults' ? { distro: 'Ubuntu' } : {
-  distro: 'Ubuntu',
-  timeoutMs: ${TIMEOUT_MS},
-  rawOutputMaxBytes: ${RAW_MAX},
-  wslPath: 'wsl.exe',
-}
-const tools = new Map()
-const ctx = {
-  get: (key) => (key === 'tools' ? { register: (tool) => tools.set(tool.name, tool) } : undefined),
-  effect: (fn) => { fn(); return () => {} },
-}
-apply(ctx, config)
-const toolName = process.env.DSH_PROBE_TOOL === 'glob' ? 'glob' : 'grep'
-const tool = tools.get(toolName)
-const controller = new AbortController()
-const preAborted = process.env.DSH_PROBE_PREABORT === '1'
-if (preAborted) controller.abort()
-const exec = {
-  agent: { session: { header: { cwd: process.env.DSH_PROBE_CWD ?? '/home/m/ws' } } },
-  signal: preAborted || process.env.DSH_PROBE_SIGNAL === '1' ? controller.signal : undefined,
-}
-const report = { toolName, armedBefore: false, callsBefore: [] }
-report.armedBefore = fakeArmed()
-let outcome = null
-try {
-  outcome = { kind: 'result', value: await tool.execute(
-    toolName === 'grep' ? { pattern: 'TODO', ...JSON.parse(process.env.DSH_PROBE_INPUT ?? '{}') } : { pattern: '**/*.ts' },
-    exec,
-  ) }
-} catch (error) {
-  outcome = {
-    kind: 'thrown',
-    name: String(error && error.name),
-    code: String(error && error.code),
-    message: String(error && error.message),
-    isSearchError: String(error && error.name) === 'SearchError',
-  }
-}
-report.armedAfter = fakeArmed()
-report.outcome = outcome
-// The probe lives in a temp dir, so a bare specifier would not resolve from there; the
-// suite's own constants are compared in the parent, which does resolve them.
-report.usedDefaults = process.env.DSH_PROBE_CONFIG === 'defaults'
-report.configRawMax = ${RAW_MAX}
-report.configTimeout = ${TIMEOUT_MS}
-report.signalAborted = preAborted
-report.calls = fakeCalls().map((call) => {
-  const options = { ...(call.options ?? {}) }
-  const hasSignal = Object.prototype.hasOwnProperty.call(options, 'signal')
-  const signalIdentity = hasSignal && options.signal === exec.signal
-  delete options.signal
-  return {
-    file: call.file,
-    args: call.args,
-    matched: call.matched,
-    sync: call.sync === true,
-    options,
-    optionKeys: Object.keys(call.options ?? {}),
-    hasSignal,
-    signalIdentity,
-  }
-})
-console.log('BPROBE:' + JSON.stringify(report))
-`
-const probePath = join(work, 'probe.mjs')
-writeFileSync(probePath, PROBE, 'utf8')
-
-/**
- * Run one scenario in its own process.
- * @param label - scenario name, for the failure message.
- * @param script - the fake's script object.
- * @param extraEnv - probe switches (signal, pre-abort, tool, config).
- * @returns the probe's report, or undefined when the probe could not answer.
- */
 const scenarios = []
-function runScenario(label, script, extraEnv = {}) {
-  const scriptPath = join(work, `${label}.json`)
-  writeFileSync(scriptPath, JSON.stringify(script, null, 2), 'utf8')
-  const result = spawnSync(process.execPath, ['--import', fakeModule, probePath], {
-    encoding: 'utf8',
-    timeout: 90_000,
-    env: {
-      ...process.env,
-      DSH_FAKE_CHILD_PROCESS: scriptPath,
-      DSH_PROBE_TOOL: undefined,
-      DSH_PROBE_INPUT: undefined,
-      DSH_PROBE_SIGNAL: undefined,
-      DSH_PROBE_PREABORT: undefined,
-      DSH_PROBE_CONFIG: undefined,
-      DSH_ABORT_TRANSLATE: undefined,
-      ...extraEnv,
-    },
-  })
-  const line = (result.stdout ?? '').split('\n').find((candidate) => candidate.startsWith('BPROBE:'))
-  if (line === undefined) {
-    failures += 1
-    console.error(`not ok: scenario "${label}" produced no report (exit ${result.status}): `
-      + `${String(result.stderr ?? '').slice(-500)}`)
-    return undefined
-  }
-  const report = JSON.parse(line.slice('BPROBE:'.length))
+function runScenario(label, entry, options = {}) {
+  const script = { calls: [{ match: { file: 'wsl.exe' }, ...entry }], default: 'error' }
+  const report = childProbe('./search-execute.mjs', work, label, script, { config, ...options })
   scenarios.push([label, report])
   return report
 }
 
-/** A scripted completed run: exit code, streams, optional kill marks. */
-const run = (entry) => ({ calls: [{ match: { file: 'wsl.exe' }, ...entry }], default: 'error' })
-
 try {
-  // ── 1. the spawn contract ───────────────────────────────────────────────
-  const plain = runScenario('contract', run({ code: 0, stdout: '', stderr: '' }))
-  if (plain !== undefined) {
-    const call = plain.calls?.[0]
-    assert(plain.calls?.length === 1, `exactly one spawn per search (got ${plain.calls?.length})`)
-    assert(call?.file === 'wsl.exe', `the spawn targets config.wslPath (got ${call?.file})`)
-    assert(Array.isArray(call?.args) && call.args[0] === '-d' && call.args[1] === 'Ubuntu',
-      `the argv selects the resolved distribution (got ${JSON.stringify(call?.args?.slice(0, 2))})`)
-    assert(call?.sync !== true, 'the executor uses the async execFile, never execFileSync')
-    assert(call?.options?.encoding === 'buffer',
-      'the stream must be captured as bytes so a UTF-16LE answer can be decoded')
-    assert(call?.hasSignal === false && !(call?.optionKeys ?? []).includes('signal'),
-      `no signal key is spread in when the caller passed none (keys ${JSON.stringify(call?.optionKeys)})`)
+  const empty = { code: 0, stdout: '', stderr: '' }
+  const plain = runScenario('contract', empty)
+  const call = plain.calls[0]
+  assert(plain.calls?.length === 1, `exactly one spawn per search (got ${plain.calls?.length})`)
+  assert(call?.file === 'wsl.exe', `the spawn targets config.wslPath (got ${call?.file})`)
+  assert(Array.isArray(call?.args) && call.args[0] === '-d' && call.args[1] === 'Ubuntu',
+    `the argv selects the resolved distribution (got ${JSON.stringify(call?.args?.slice(0, 2))})`)
+  assert(call?.sync !== true, 'the executor uses the async execFile, never execFileSync')
+  assert(call?.options?.encoding === 'buffer',
+    'the stream must be captured as bytes so a UTF-16LE answer can be decoded')
+  assert(call?.hasSignal === false && !(call?.optionKeys ?? []).includes('signal'),
+    `no signal key is spread in when the caller passed none (keys ${JSON.stringify(call?.optionKeys)})`)
+  for (const [option, expected] of Object.entries({
+    maxBuffer: RAW_MAX + 1_048_576, timeout: TIMEOUT_MS, killSignal: 'SIGKILL', windowsHide: true,
+  })) {
+    assert(call?.options?.[option] === expected,
+      `execFile ${option} must be ${expected} (got ${call?.options?.[option]})`)
   }
+  const withSignal = runScenario('contract-signal', empty, { signal: true })
+  assert(withSignal.calls[0]?.hasSignal === true, 'the signal key IS spread in when the caller passed one')
+  assert(withSignal.calls[0]?.signalIdentity === true,
+    'the forwarded signal is the very AbortSignal the tool execution carried, not a copy')
 
-  const withSignal = runScenario('contract-signal', run({ code: 0, stdout: '', stderr: '' }), { DSH_PROBE_SIGNAL: '1' })
-  if (withSignal !== undefined) {
-    const call = withSignal.calls?.[0]
-    assert(call?.hasSignal === true, 'the signal key IS spread in when the caller passed one')
-    assert(call?.signalIdentity === true,
-      'the forwarded signal is the very AbortSignal the tool execution carried, not a copy')
-  }
+  // Timeout, caller cancellation and an unstartable process have distinct
+  // callback shapes. Only the first two become SEARCH_ABORTED.
+  const killed = runScenario('killed', { code: null, signal: 'SIGKILL', killed: true, stderr: '' })
+  assert(killed.outcome?.kind === 'thrown', 'a killed run throws rather than returning a result')
+  assert(killed.outcome?.code === 'SEARCH_ABORTED',
+    `a killed run surfaces SEARCH_ABORTED (got ${JSON.stringify(killed.outcome?.code)})`)
+  assert(/cancelled or timed out before it finished/.test(String(killed.outcome?.message)),
+    `its message matches /cancelled or timed out before it finished/ ("${String(killed.outcome?.message)}")`)
+  assert(killed.outcome?.name === 'SearchError', 'the killed answer is a SearchError, host-suite vocabulary')
+  assert(killed.calls?.[0]?.matched === true,
+    'the killed scenario really did go through the faked spawn')
+  const aborted = runScenario('preabort', {
+    error: true, message: 'The operation was aborted', abortIfSignalled: true,
+  }, { preAbort: true })
+  assert(aborted.signalAborted === true, 'the scenario premise holds: exec.signal was already aborted')
+  assert(aborted.calls?.[0]?.hasSignal === true && aborted.calls?.[0]?.matched === true,
+    'the aborted run still reached the faked spawn with the signal forwarded')
+  assert(aborted.outcome?.kind === 'thrown', 'an aborted run throws rather than returning a result')
+  assert(aborted.outcome?.code === 'SEARCH_ABORTED',
+    `an already-aborted signal surfaces SEARCH_ABORTED (got ${JSON.stringify(aborted.outcome?.code)})`)
+  assert(/cancelled or timed out before it finished/.test(String(aborted.outcome?.message)),
+    'the aborted answer uses the same message as the killed answer')
+  assert(aborted.outcome?.code !== 'ENOENT' && aborted.outcome?.name === 'SearchError',
+    `the abort is NOT reported as a spawn failure (name ${aborted.outcome?.name}, code ${aborted.outcome?.code})`)
+  const missing = runScenario('enoent', { code: 'ENOENT' })
+  assert(missing.outcome?.kind === 'thrown', 'a process that never started throws')
+  assert(missing.outcome?.code === 'ENOENT',
+    `the rejection carries ENOENT itself (got ${JSON.stringify(missing.outcome?.code)})`)
+  assert(missing.outcome?.name !== 'SearchError' && missing.outcome?.isSearchError === false,
+    `it is NOT wrapped as a SearchError (name ${missing.outcome?.name})`)
+  assert(missing.calls?.[0]?.matched === true && missing.calls?.[0]?.sync !== true,
+    'the ENOENT came from the faked spawn, not from a real one')
 
-  // ── 2. a killed run is SEARCH_ABORTED ───────────────────────────────────
-  const killed = runScenario('killed', run({ code: null, signal: 'SIGKILL', killed: true, stderr: '' }))
-  if (killed !== undefined) {
-    assert(killed.outcome?.kind === 'thrown', 'a killed run throws rather than returning a result')
-    assert(killed.outcome?.code === 'SEARCH_ABORTED',
-      `a killed run surfaces SEARCH_ABORTED (got ${JSON.stringify(killed.outcome?.code)})`)
-    assert(/cancelled or timed out before it finished/.test(String(killed.outcome?.message)),
-      `its message matches /cancelled or timed out before it finished/ ("${String(killed.outcome?.message)}")`)
-    assert(killed.outcome?.name === 'SearchError', 'the killed answer is a SearchError, host-suite vocabulary')
-    assert(killed.calls?.[0]?.matched === true,
-      'the killed scenario really did go through the faked spawn')
-  }
+  // Only grep treats exit 1 as an empty result. A failed listing must be reported.
+  const noMatch = runScenario('exit1', { ...empty, code: 1 })
+  assert(noMatch.outcome?.kind === 'result',
+    `grep exiting 1 returns a result, it does not throw (outcome kind ${JSON.stringify(noMatch.outcome?.kind)})`)
+  assert(Array.isArray(noMatch.outcome?.value?.matches) && noMatch.outcome.value.matches.length === 0,
+    'the exiting-1 result is the honest empty match list')
+  const globOne = runScenario('glob-exit1', { ...empty, code: 1 }, { tool: 'glob' })
+  assert(globOne.outcome?.code === 'SEARCH_FAILED',
+    `glob exiting 1 is still a failure, not a silent empty listing (got ${JSON.stringify(globOne.outcome?.code)})`)
 
-  // ── 3. an already-aborted caller is SEARCH_ABORTED, not a spawn failure ─
-  // runInDistro must NOT take the `code === null && !aborted && killSignal === null`
-  // branch (`:849-852`) here: that branch REJECTS with a spawn error, and a user
-  // pressing cancel would be reported as "wsl.exe could not start".
-  const aborted = runScenario('preabort', run({ error: true, message: 'The operation was aborted' }),
-    { DSH_PROBE_PREABORT: '1', DSH_ABORT_TRANSLATE: '1' })
-  if (aborted !== undefined) {
-    assert(aborted.signalAborted === true, 'the scenario premise holds: exec.signal was already aborted')
-    assert(aborted.calls?.[0]?.hasSignal === true && aborted.calls?.[0]?.matched === true,
-      'the aborted run still reached the faked spawn with the signal forwarded')
-    assert(aborted.outcome?.kind === 'thrown', 'an aborted run throws rather than returning a result')
-    assert(aborted.outcome?.code === 'SEARCH_ABORTED',
-      `an already-aborted signal surfaces SEARCH_ABORTED (got ${JSON.stringify(aborted.outcome?.code)})`)
-    assert(/cancelled or timed out before it finished/.test(String(aborted.outcome?.message)),
-      'the aborted answer uses the same message as the killed answer')
-    assert(aborted.outcome?.code !== 'ENOENT' && aborted.outcome?.name === 'SearchError',
-      `the abort is NOT reported as a spawn failure (name ${aborted.outcome?.name}, code ${aborted.outcome?.code})`)
-  }
-
-  // ── 4. a process that never started REJECTS with ENOENT ─────────────────
-  // The two domains are documented at `:812-814`: a spawn failure rejects, a completed
-  // or killed run comes back for the caller to classify. Collapsing them would make
-  // "wsl.exe is missing" look like "your search found nothing".
-  const missing = runScenario('enoent', run({ code: 'ENOENT' }))
-  if (missing !== undefined) {
-    assert(missing.outcome?.kind === 'thrown', 'a process that never started throws')
-    assert(missing.outcome?.code === 'ENOENT',
-      `the rejection carries ENOENT itself (got ${JSON.stringify(missing.outcome?.code)})`)
-    assert(missing.outcome?.name !== 'SearchError' && missing.outcome?.isSearchError === false,
-      `it is NOT wrapped as a SearchError (name ${missing.outcome?.name})`)
-    assert(missing.calls?.[0]?.matched === true && missing.calls?.[0]?.sync !== true,
-      'the ENOENT came from the faked spawn, not from a real one')
-  }
-
-  // ── 5. exit 1 is a SUCCESS result for grep ──────────────────────────────
-  const noMatch = runScenario('exit1', run({ code: 1, stdout: '', stderr: '' }))
-  if (noMatch !== undefined) {
-    assert(noMatch.outcome?.kind === 'result',
-      `grep exiting 1 returns a result, it does not throw (outcome kind ${JSON.stringify(noMatch.outcome?.kind)})`)
-    assert(Array.isArray(noMatch.outcome?.value?.matches) && noMatch.outcome.value.matches.length === 0,
-      'the exiting-1 result is the honest empty match list')
-  }
-  // The two engines disagree on 1, and only grep gets the pass (`:883-884`, and the
-  // comment at :863-865): glob/find exiting non-zero means it could not read the
-  // target, which must not be reported as an empty directory.
-  const globOne = runScenario('glob-exit1', run({ code: 1, stdout: '', stderr: '' }), { DSH_PROBE_TOOL: 'glob' })
-  if (globOne !== undefined) {
-    assert(globOne.outcome?.code === 'SEARCH_FAILED',
-      `glob exiting 1 is still a failure, not a silent empty listing (got ${JSON.stringify(globOne.outcome?.code)})`)
-  }
-
-  // ── 6. stderr detail is the first line and <= 300 chars ─────────────────
-  // A 900-byte multi-line stderr, whose FIRST line alone exceeds the cap, so both
-  // truncations are observable rather than assumed.
+  // More than 300 significant characters on line one and later lines test
+  // both truncations. Compare against the original characters after decoding.
   const firstLine = `grep: ${'A'.repeat(420)}`
   const secondLine = 'SECONDLINE-MUST-NEVER-REACH-THE-ANSWER'
   const thirdLine = 'B'.repeat(430)
@@ -312,7 +101,7 @@ try {
     [3, 'grep needs a GNU grep inside the distribution'],
     [127, 'grep could not start its search command inside the distribution'],
   ]) {
-    const failed = runScenario('exit' + code, run({ code, stdout: '', stderr: noisyStderr }))?.outcome
+    const failed = runScenario('exit' + code, { code, stdout: '', stderr: noisyStderr })?.outcome
     const expected = code === 3 ? prefix + ' (' + expectedDetail + ')' : prefix + ': ' + expectedDetail
     assert(failed?.kind === 'thrown' && failed.code === 'SEARCH_FAILED', 'exit ' + code + ' fails')
     assert(failed?.message === expected, 'exit ' + code + ' retains exactly 300 characters from line one')
@@ -321,72 +110,59 @@ try {
   const wideFirstLine = `grep: ${'A'.repeat(639)}`
   const wideStderr = `${wideFirstLine}\n${secondLine}\n${thirdLine}`
   const wideBytes = Buffer.from(wideStderr, 'utf16le')
-  // The fixture's own bytes, pinned in the parent: if the fake ever stopped handing over real
-  // UTF-16LE, this line goes red instead of 6b quietly vacuating.
   assert(wideBytes.length === wideStderr.length * 2 && wideBytes[1] === 0 && wideBytes.includes(0),
     `the utf16le fixture is real UTF-16LE (${wideBytes.length} B for ${wideStderr.length} chars, `
       + `byte 1 = ${wideBytes[1]})`)
+  const exit3Utf16 = runScenario('exit3-utf16', { code: 3, stdout: '', stderr: { utf16le: wideStderr } })
+  const message = String(exit3Utf16.outcome?.message)
+  const prefix = 'grep needs a GNU grep inside the distribution'
+  const detail = message.startsWith(`${prefix} (`) && message.endsWith(')')
+    ? message.slice(prefix.length + 2, -1)
+    : message
+  assert(exit3Utf16.outcome?.code === 'SEARCH_FAILED',
+    `utf16le exit 3 still surfaces SEARCH_FAILED (got ${JSON.stringify(exit3Utf16.outcome?.code)})`)
+  assert(!nulFree(message).includes(secondLine) && !nulFree(message).includes('B'.repeat(40)),
+    `utf16le: no later stderr line leaks into the detail (${nulFree(detail).length} significant chars kept)`)
+  assert(nulCount(detail) === 0,
+    `utf16le: the detail carries no NUL (found ${nulCount(detail)} in ${detail.length} chars, `
+      + `so the reader sees ${nulFree(detail).length} of the 300 they are owed)`)
+  assert(nulFree(detail) === wideFirstLine.slice(0, 300),
+    `utf16le: the detail is the first stderr line cut AT 300 significant characters `
+      + `(kept ${nulFree(detail).length})`)
 
-  const exit3Utf16 = runScenario('exit3-utf16', run({ code: 3, stdout: '', stderr: { utf16le: wideStderr } }))
-  if (exit3Utf16 !== undefined) {
-    const message = String(exit3Utf16.outcome?.message)
-    const prefix = 'grep needs a GNU grep inside the distribution'
-    const detail = message.startsWith(`${prefix} (`) && message.endsWith(')')
-      ? message.slice(prefix.length + 2, -1)
-      : message
-    assert(exit3Utf16.outcome?.code === 'SEARCH_FAILED',
-      `utf16le exit 3 still surfaces SEARCH_FAILED (got ${JSON.stringify(exit3Utf16.outcome?.code)})`)
-    // The contract half, decoder-agnostic: the detail is the FIRST line and nothing else.
-    // Stated on the NUL-free text, because a leak would not be visible as a raw substring.
-    assert(!nulFree(message).includes(secondLine) && !nulFree(message).includes('B'.repeat(40)),
-      `utf16le: no later stderr line leaks into the detail (${nulFree(detail).length} significant chars kept)`)
-    // The defect half — RED until §6 is fixed, and the reason this section exists.
-    assert(nulCount(detail) === 0,
-      `utf16le: the detail carries no NUL (found ${nulCount(detail)} in ${detail.length} chars, `
-        + `so the reader sees ${nulFree(detail).length} of the 300 they are owed)`)
-    assert(nulFree(detail) === wideFirstLine.slice(0, 300),
-      `utf16le: the detail is the first stderr line cut AT 300 significant characters `
-        + `(kept ${nulFree(detail).length})`)
-  }
-
+  // Identical text with different encodings distinguishes classification from decoding.
   const invalidStderr = 'grep: Unmatched [, [^, [:, [., or [='
-  // The classifier half, with its own UTF-8 control: same text, same exit code, only the
-  // transport differs. If the control below ever goes red too, the fixture is broken and the
-  // red above is not a product finding — that is the distinction this pair buys.
   for (const [encoding, stderr] of [['utf8', invalidStderr], ['utf16', { utf16le: invalidStderr }]]) {
-    const outcome = runScenario('exit2-' + encoding, run({ code: 2, stdout: '', stderr }))?.outcome
+    const outcome = runScenario('exit2-' + encoding, { code: 2, stdout: '', stderr })?.outcome
     assert(outcome?.code === 'SEARCH_INVALID_PATTERN', encoding + ' invalid pattern classification')
   }
 
   const missingDistro = '找不到指定的发行版。'
   for (const stream of ['stdout', 'stderr']) {
-    const reason = runScenario('exit127-' + stream + '-reason', run({
+    const reason = runScenario('exit127-' + stream + '-reason', {
       code: 127, stdout: 'fallback', [stream]: { utf16le: missingDistro + '\r\n' },
-    }))
+    })
     assert(reason?.outcome?.code === 'SEARCH_FAILED' && reason.outcome.message.endsWith(missingDistro),
       'localized error survives on ' + stream)
   }
   const bytes = 'R/work/real\0/work/real/src/a.ts\0' + '2:needle 中文\n/work/real/other/b.js\0' + '3:needle\n'
   for (const [i, include, count] of [[1, 'src/*.ts', 1], [2, 'real/src/*.ts', 0], [3, '{other/*.js,*.ts}', 2]]) {
-    const reply = runScenario('include-' + i, run({ code: 0, stdout: bytes }), {
-      DSH_PROBE_CWD: '/work', DSH_PROBE_INPUT: JSON.stringify({ path: 'link', include }),
+    const reply = runScenario('include-' + i, { code: 0, stdout: bytes }, {
+      cwd: '/work', input: { path: 'link', include },
     })
     const matches = reply?.outcome?.value?.matches
     assert(matches?.length === count && (!count || (matches[0].path === 'real/src/a.ts' && matches[0].line === 'needle 中文')),
       'physical search root and all include branches: ' + include)
   }
 
-  // ── 7. raw-output overflow ──────────────────────────────────────────────
   for (const n of [RAW_MAX, RAW_MAX + 1]) {
-    const outcome = runScenario('size-' + n, run({ code: 0, stdout: 'x'.repeat(n) }))?.outcome
+    const outcome = runScenario('size-' + n, { code: 0, stdout: 'x'.repeat(n) })?.outcome
     if (n === RAW_MAX) assert(outcome?.kind === 'result', 'exact budget is accepted')
     else assert(outcome?.kind === 'thrown' && outcome.code === 'SEARCH_RAW_OUTPUT_OVERFLOW'
       && outcome.message.includes(String(RAW_MAX)), 'one byte over budget identifies the limit')
   }
 
-  // ── 8. the positive control: the fake answered, nothing real spawned ────
   for (const [label, report] of scenarios) {
-    if (report === undefined) continue
     assert(report.armedAfter === true, `${label}: fakeArmed() was true once the probe ran (positive control)`)
     assert(report.armedBefore === false, `${label}: the probe armed nothing before the search ran`)
     assert((report.calls ?? []).length > 0, `${label}: the search really did spawn (through the fake)`)
@@ -395,24 +171,11 @@ try {
     assert((report.calls ?? []).every((call) => call.file === 'wsl.exe'),
       `${label}: the only spawn recorded is the scripted wsl.exe`)
   }
-
-  // ── the promisify question the ticket asked about, measured not assumed ─
-  // `src/host/wsl-search.ts:830` uses the CALLBACK form. If the executor used
-  // `util.promisify(execFile)`, a plain wrapper (issue #35's shape) would hide the fake
-  // and this file would pass on a silent no-op. The recorded calls above already prove
-  // the callback form is reached; this pins the claim that the fake is visible to the
-  // search executor at all under a plain `--import` install.
-  if (plain !== undefined) {
-    assert((plain.calls ?? []).length === 1 && plain.calls[0].matched === true && plain.armedAfter === true,
-      'the fake is visible to the search executor through --import alone (no live distribution needed)')
-  } else {
-    skip('the fake visibility claim', 'the contract scenario had no report')
-  }
+  // This also verifies that callback registration remained visible with --import alone.
+  assert((plain.calls ?? []).length === 1 && plain.calls[0].matched === true && plain.armedAfter === true,
+    'the fake is visible to the search executor through --import alone (no live distribution needed)')
 } finally {
   rmSync(work, { recursive: true, force: true })
 }
-
-console.log(failures === 0
-  ? `${NAME} PASSED${skips > 0 ? ` (${skips} skipped — a skip is not a pass)` : ''}`
-  : `${NAME} FAILED (${failures} failing)`)
-process.exit(failures === 0 ? 0 : 1)
+finish()
+process.exit(process.exitCode)

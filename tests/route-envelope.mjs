@@ -4,7 +4,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { childProbe } from './support/child-probe.mjs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { checks } from './support/checks.mjs'
 import { dialogRoute, listen } from './support/loopback.mjs'
@@ -390,33 +390,13 @@ try {
   // #35/#36: a missing executable must surface as a failure in the picker.
   const systemRoot = process.env.SystemRoot ?? process.env.windir ?? 'C:\\WINDOWS'
   const absoluteCandidate = `${systemRoot.replace(/[\\/]+$/, '')}\\System32\\wsl.exe`
-  const scriptPath = join(work, 'list-distros-failure.json')
-  writeFileSync(scriptPath, JSON.stringify({
-    calls: [
-      { match: { file: 'wsl.exe', argsContains: ['-l'] }, code: 'ENOENT' },
-      { match: { file: absoluteCandidate, argsContains: ['-l'] }, code: 'ENOENT' },
-    ],
+  const script = {
+    calls: ['wsl.exe', absoluteCandidate].map(file => ({ match: { file, argsContains: ['-l'] }, code: 'ENOENT' })),
     default: 'error',
-  }, null, 2), 'utf8')
-  const fakeModule = pathToFileURL(join(repo, 'tests', 'support', 'fake-child-process.mjs')).href
-  function discovery(fake) {
-    const env = { ...process.env }
-    if (fake) env.DSH_FAKE_CHILD_PROCESS = scriptPath
-    else delete env.DSH_FAKE_CHILD_PROCESS
-    const args = fake ? ['--import', fakeModule] : []
-    const result = spawnSync(process.execPath, [...args, join(repo, 'tests/support/list-distros.mjs')], {
-      encoding: 'utf8', timeout: 90_000, env,
-    })
-    const line = result.stdout?.split('\n').find(text => text.startsWith('PROBE:'))
-    if (!line || result.status !== 0) {
-      const scenario = fake ? 'scripted' : 'native'
-      throw new Error(`${scenario} listDistros probe failed (exit ${result.status}): ${String(result.stderr).slice(-400)}`)
-    }
-    return JSON.parse(line.slice('PROBE:'.length))
   }
   const silentEmpty = ({ envelope }) => envelope?.ok === true && Array.isArray(envelope.value) && !envelope.value.length
   const namesFailure = ({ envelope }) => /wsl\.exe|is WSL installed|cannot list WSL distributions/i.test(String(envelope?.error))
-  const report = discovery(true)
+  const report = childProbe('./list-distros.mjs', work, 'list-distros-failure', script)
   assert(report.armed === true, 'the listDistros probe reached the faked child_process (positive control)')
   assert((report.calls ?? []).length > 0 && (report.calls ?? []).every((call) => call.matched === true),
     `every spawn the probe made was answered by the script, so nothing reached a real wsl.exe (${JSON.stringify(report.calls)})`)
@@ -431,7 +411,7 @@ try {
 
   if (process.platform !== 'win32') {
     // With no --import and no script variable the platform itself must answer.
-    const native = discovery(false)
+    const native = childProbe('./list-distros.mjs', work, 'native-list-distros')
     assert(native.armed === false, 'the native probe ran with no fake installed (the platform itself answered)')
     assert(!silentEmpty(native),
       `on ${process.platform} the route never answers {ok:true, value: []} for an unavailable wsl.exe (got ${JSON.stringify(native.envelope).slice(0, 200)})`)
