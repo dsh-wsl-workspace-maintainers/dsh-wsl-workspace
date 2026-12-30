@@ -1,149 +1,119 @@
 #!/usr/bin/env node
-// Cold-start discoverability gate (proxy).
-//
-// The question this answers, in the coordinator's words: "a fresh agent on a new
-// machine, with only what the package publishes — can it start a harness, log in,
-// call the plugin, drive the composer, and repoint the provider?"
-//
-// This script is a PROXY: it builds the packed artifact (package.json#files),
-// searches it for the facts each question needs, and fails when a fact is not
-// there. The verdict that counts is a cold-start agent reading only that artifact;
-// this gate exists so the same regression turns red in CI instead of only in a
-// review.
-//
-//   node scripts/check-discoverability.mjs [--keep]
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
-
-const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const keep = process.argv.includes('--keep')
-const pkg = JSON.parse(fs.readFileSync(path.join(repo, 'package.json'), 'utf8'))
-
-const packDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wsl-ws-pack-'))
-const copy = (rel) => {
-  const src = path.join(repo, rel)
-  const dst = path.join(packDir, rel)
-  fs.mkdirSync(path.dirname(dst), { recursive: true })
-  if (fs.statSync(src).isDirectory()) {
-    for (const child of fs.readdirSync(src)) copy(path.join(rel, child))
-  } else {
-    fs.copyFileSync(src, dst)
-  }
-}
-for (const entry of pkg.files ?? []) copy(entry)
-
-const textFiles = []
-const walk = (rel) => {
-  const abs = path.join(packDir, rel)
-  if (fs.statSync(abs).isDirectory()) {
-    for (const child of fs.readdirSync(abs)) walk(path.join(rel, child))
-    return
-  }
-  if (/\.(?:md|js|json|yml)$/i.test(rel)) textFiles.push(rel)
-}
-for (const entry of pkg.files ?? []) walk(entry)
-
-const where = (re) => {
-  for (const rel of textFiles) {
-    const lines = fs.readFileSync(path.join(packDir, rel), 'utf8').split(/\r?\n/)
-    for (let i = 0; i < lines.length; i += 1) if (re.test(lines[i])) return `${rel}:${i + 1}`
-  }
-  return null
-}
+// Proxy for a cold start using only package.json#files. --keep retains the
+// exact tree a reader would get. Evidence order follows the manifest.
+import { cpSync, mkdtempSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, relative } from 'node:path'
+import ts from 'typescript'
+import { files, flag, json, numbered, read, root } from './gate-files.mjs'
+import { inspectSource } from './source-tree.mjs'
 
 const QUESTIONS = [
-  {
-    id: 'Q1 start a harness headlessly',
-    needs: [
-      ['unset-variable warning', /ELECTRON_RUN_AS_NODE/],
-      ['explicit entry + args', /--expose-internals/],
-      ['scratch home', /DSH_HOME/],
-      ['web profile args', /web\s+--no-open/],
-      ['how to unset it', /Remove-Item Env:ELECTRON_RUN_AS_NODE|unset ELECTRON_RUN_AS_NODE/i],
-      ['working directory', /working directory|cwd|任意目录|从哪启动/i],
-    ],
-  },
-  {
-    id: 'Q2 login URL / one-time token',
-    needs: [
-      ['stdout line', /dsh web: http/],
-      ['token parameter', /token=/],
-      ['cookie exchange', /set-cookie|cookie/i],
-      ['replay behaviour (measured)', /not consumed|不会用掉|303/],
-    ],
-  },
-  {
-    id: 'Q3 plugin HTTP surface',
-    needs: [
-      ['route path', /\/wsl-workspace\/api/],
-      ['method table discoverable', /methods/],
-      ['request envelope', /"method"/],
-      ['loopback-only auth', /loopback/i],
-      ['describe returns the table', /describe/],
-      ['install proof marker', /wsl-workspace:methods-v1/],
-    ],
-  },
-  {
-    id: 'Q4 composer injection',
-    needs: [
-      ['editor element', /data-lexical-editor/],
-      ['event to dispatch', /beforeinput/],
-      ['what not to do', /execCommand/],
-      ['send action', /发送消息|send/i],
-      ['language-independent control discovery', /aria-label|locale|language/i],
-    ],
-  },
-  {
-    id: 'Q5 switch provider',
-    needs: [
-      ['patch file', /cordis\.patch\.yml/],
-      ['provider entry', /agent-default-model/],
-      ['key stays off disk', /apiKeyEnv/],
-    ],
-  },
+  ['Q1 start a harness headlessly', [
+    ['unset-variable warning', /ELECTRON_RUN_AS_NODE/],
+    ['explicit entry + args', /--expose-internals/],
+    ['scratch home', /DSH_HOME/],
+    ['web profile args', /web\s+--no-open/],
+    ['how to unset it', /Remove-Item Env:ELECTRON_RUN_AS_NODE|unset ELECTRON_RUN_AS_NODE/i],
+    ['working directory', /working directory|cwd|任意目录|从哪启动/i],
+  ]],
+  ['Q2 login URL / one-time token', [
+    ['stdout line', /dsh web: http/],
+    ['token parameter', /token=/],
+    ['cookie exchange', /set-cookie|cookie/i],
+    ['replay behaviour (measured)', /not consumed|不会用掉|303/],
+  ]],
+  ['Q3 plugin HTTP surface', [
+    ['route path', /\/wsl-workspace\/api/],
+    ['method table discoverable', /methods/],
+    ['request envelope', /"method"/],
+    ['loopback-only auth', /loopback/i],
+    ['describe returns the table', /describe/],
+    ['install proof marker', /wsl-workspace:methods-v1/],
+  ]],
+  ['Q4 composer injection', [
+    ['editor element', /data-lexical-editor/],
+    ['event to dispatch', /beforeinput/],
+    ['what not to do', /execCommand/],
+    ['send action', /发送消息|send/i],
+    ['language-independent control discovery', /aria-label|locale|language/i],
+  ]],
+  ['Q5 switch provider', [
+    ['patch file', /cordis\.patch\.yml/],
+    ['provider entry', /agent-default-model/],
+    ['key stays off disk', /apiKeyEnv/],
+  ]],
 ]
 
-const rows = []
-let missing = 0
-for (const q of QUESTIONS) {
-  const found = q.needs.map(([label, re]) => ({ label, at: where(re) }))
-  const gaps = found.filter((f) => f.at === null)
-  if (gaps.length > 0) missing += 1
-  rows.push({ id: q.id, verdict: gaps.length === 0 ? 'DOCUMENTED' : 'MISSING', found, gaps })
-}
-
-// Method table vs dispatcher: the table must not advertise a method the switch
-// does not serve, and the switch must not grow a method the table omits.
-const libText = fs.readFileSync(path.join(packDir, 'lib', 'index.js'), 'utf8')
-const tableStart = libText.indexOf('const METHOD_TABLE')
-const tableEnd = tableStart < 0 ? -1 : libText.indexOf('\n]', tableStart)
-const tableNames = tableStart < 0 || tableEnd < 0 ? [] : [...libText.slice(tableStart, tableEnd).matchAll(/name:\s*["']([A-Za-z]+)["']/g)].map((m) => m[1])
-const dispatchStart = libText.indexOf('switch (method)')
-let depth = 0
-let dispatchEnd = -1
-for (let i = dispatchStart; i >= 0 && i < libText.length; i += 1) {
-  if (libText[i] === '{') depth += 1
-  else if (libText[i] === '}') {
-    depth -= 1
-    if (depth === 0) { dispatchEnd = i; break }
+// Scan each published file once. Keep the first line answering each question.
+function evidence(packDir) {
+  const pending = new Set(QUESTIONS.flatMap(([, needs]) => needs.map(([, re]) => re)))
+  const answers = new Map()
+  let count = 0
+  for (const entry of json('package.json').files ?? []) {
+    const full = join(packDir, entry)
+    cpSync(join(root, entry), full, { recursive: true, dereference: true })
+    for (const file of statSync(full).isDirectory() ? files(full) : [full]) {
+      if (!/\.(?:md|js|json|yml)$/i.test(file)) continue
+      count++
+      if (!pending.size) continue
+      for (const { line, text } of numbered(read(file).split(/\r?\n/))) {
+        for (const re of pending) {
+          if (!re.test(text)) continue
+          // Keep a manifest entry's own separator spelling in diagnostics.
+          const name = file === full ? entry : relative(packDir, file)
+          answers.set(re, name + ':' + line)
+          pending.delete(re)
+        }
+      }
+    }
   }
+  console.log('packed artifact: ' + packDir + ' (' + count + ' text files)')
+  for (const [id, needs] of QUESTIONS) {
+    const ok = needs.every(([, re]) => answers.has(re))
+    console.log('\n' + (ok ? 'DOCUMENTED' : 'MISSING').padEnd(12) + ' ' + id)
+    for (const [label, re] of needs) {
+      const at = answers.get(re)
+      console.log('   ' + (at ? 'evidence ' : 'MISSING  ') + label.padEnd(28) + ' ' + (at ?? ''))
+    }
+  }
+  return pending.size === 0
 }
-const caseNames = dispatchEnd < 0 ? [] : [...libText.slice(dispatchStart, dispatchEnd).matchAll(/case\s*["']([A-Za-z]+)["']\s*:/g)].map((m) => m[1])
-const onlyInTable = tableNames.filter((n) => !caseNames.includes(n))
-const onlyInSwitch = caseNames.filter((n) => !tableNames.includes(n))
-const tableOk = tableNames.length > 0 && onlyInTable.length === 0 && onlyInSwitch.length === 0
-if (!tableOk) missing += 1
 
-console.log(`packed artifact: ${packDir} (${textFiles.length} text files)`)
-for (const r of rows) {
-  console.log(`\n${r.verdict.padEnd(12)} ${r.id}`)
-  for (const f of r.found) console.log(`   ${f.at === null ? 'MISSING  ' : 'evidence '}${f.label.padEnd(28)} ${f.at ?? ''}`)
+// Compare actual declarations and cases. Quotes, nested braces and comments
+// inside the shipped bundle cannot add a method to either side.
+function dispatch(packDir) {
+  const tableNames = [], caseNames = []
+  const file = join(packDir, 'lib', 'index.js')
+  inspectSource(file, read(file), node => {
+    if (ts.isVariableDeclaration(node) && node.name.text === 'METHOD_TABLE' &&
+        node.initializer && ts.isArrayLiteralExpression(node.initializer)) {
+      for (const item of node.initializer.elements) {
+        const name = item.properties?.find(prop => prop.name?.text === 'name')?.initializer
+        tableNames.push(name && ts.isStringLiteralLike(name) ? name.text : '<invalid table entry>')
+      }
+    }
+    if (ts.isSwitchStatement(node) && node.expression.text === 'method') {
+      for (const clause of node.caseBlock.clauses) {
+        if (ts.isCaseClause(clause)) caseNames.push(ts.isStringLiteralLike(clause.expression) ? clause.expression.text : '<invalid case>')
+      }
+    }
+  })
+  const onlyInTable = tableNames.filter((n) => !caseNames.includes(n))
+  const onlyInSwitch = caseNames.filter((n) => !tableNames.includes(n))
+  const tableOk = tableNames.length > 0 && onlyInTable.length === 0 && onlyInSwitch.length === 0
+    && new Set(tableNames).size === tableNames.length && new Set(caseNames).size === caseNames.length
+  console.log(`\n${tableOk ? 'TABLE OK    ' : 'TABLE DRIFT'} methods=${tableNames.length} cases=${caseNames.length}${onlyInTable.length ? ` only-in-table=${onlyInTable.join(',')}` : ''}${onlyInSwitch.length ? ` only-in-switch=${onlyInSwitch.join(',')}` : ''}`)
+  return tableOk
 }
-console.log(`\n${tableOk ? 'TABLE OK    ' : 'TABLE DRIFT'} methods=${tableNames.length} cases=${caseNames.length}${onlyInTable.length ? ` only-in-table=${onlyInTable.join(',')}` : ''}${onlyInSwitch.length ? ` only-in-switch=${onlyInSwitch.join(',')}` : ''}`)
-console.log('\nnote: this is a PROXY gate over the packed artifact; the verdict that counts is a cold-start agent run with only this artifact.')
 
-if (!keep) fs.rmSync(packDir, { recursive: true, force: true })
-else console.log(`kept: ${packDir}`)
-process.exit(missing === 0 ? 0 : 1)
+const packDir = mkdtempSync(join(tmpdir(), 'wsl-ws-pack-'))
+try {
+  const documented = evidence(packDir)
+  const matches = dispatch(packDir)
+  console.log('\nnote: this is a PROXY gate over the packed artifact; the verdict that counts is a cold-start agent run with only this artifact.')
+  if (!documented || !matches) process.exitCode = 1
+} finally {
+  if (flag('--keep')) console.log('kept: ' + packDir)
+  else rmSync(packDir, { recursive: true, force: true })
+}

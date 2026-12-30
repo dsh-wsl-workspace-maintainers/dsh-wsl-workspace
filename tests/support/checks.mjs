@@ -11,9 +11,9 @@ export function checks(name, { failFast = false } = {}) {
     skips++
     console.error(`SKIP: ${label} — platform cannot answer it here (${reason})`)
   }
-  function finish() {
+  function finish(detail = '') {
     const suffix = skips ? ` (${skips} skipped — a skip is not a pass)` : ''
-    console.log(failures ? `${name} FAILED (${failures} failing)` : `${name} PASSED${suffix}`)
+    console.log(failures ? `${name} FAILED (${failures} failing)` : `${name} PASSED${detail}${suffix}`)
     process.exitCode = failures ? 1 : 0
   }
   return { check, skip, finish, get failures() { return failures } }

@@ -1,44 +1,62 @@
-import { test } from 'node:test'
+import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { workspaceStore } from './support/workspace-store.ts'
-import { launchTargetOf } from '../src/host/wsl-subprocess.ts'
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { setImmediate } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
 import type { ToolDispatchExecution, ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import { WslFileSystem } from '../src/fs.ts'
+import { launchTargetOf } from '../src/host/wsl-subprocess.ts'
+import { observeReferenceDistro, referenceBinding, waitForReferenceBinding } from '../src/shared/reference-world.ts'
+import { scratch } from './support/scratch.ts'
+import { workspaceStore } from './support/workspace-store.ts'
 
-const sessionCwd = (distro: string) => `\\\\wsl.localhost\\${distro}\\home\\user\\project`
+const sessionCwd = (distro: string) => '\\\\wsl.localhost\\' + distro + '\\home\\user\\project'
+const session = (id: string, cwd = 'D:/projects/demo') => ({ id, header: { cwd } })
+const bound = (distro: string) => ({ status: 'bound', distro })
+const ubuntu = () => new WslFileSystem(new Context(), {
+  cwd: sessionCwd('Ubuntu'), distro: 'Ubuntu', diffBasisMaxBytes: 1024 * 1024,
+})
 
-function referenceWorldRegistry(ctx: Context): Context {
+function registry() {
+  const ctx = new Context()
   ctx.provide('agentPresets', { serviceFor: (agent: { ctx?: Context }, name: string) =>
     (agent.ctx ?? ctx).get(name as never) } as never)
   return ctx
 }
 
-test('cwd-blind file tools inherit the calling session distribution', async () => {
-  const ctx = referenceWorldRegistry(new Context())
-  await ctx.plugin(WslFileSystem, { distro: 'DefaultDistro' })
-  const fs = ctx.fs as WslFileSystem
-  // The middleware under test reads one field off the dispatch (`agent?.session.header.cwd`),
-  // while `waterfall` types its payload as the registry's complete execution — a full
-  // `SessionHeader` here would be noise about the event shape, not about this behaviour.
-  const translate = (cwd: string) => ctx.waterfall(
-    'tools/execute',
-    { agent: { session: { header: { cwd } } } } as unknown as ToolDispatchExecution,
-    async () => (fs as unknown as { translate(path: string): { input: string } })
-      .translate('/tmp/file').input as unknown as ToolExecutionResult,
-  )
+async function mount(t: TestContext, config: { distro?: string, watchPollMs?: number } = {}, ctx = registry()) {
+  const fiber = ctx.plugin(WslFileSystem, config)
+  t.after(() => fiber.dispose())
+  await fiber
+  return ctx
+}
 
-  assert.deepEqual(await Promise.all([
-    translate(sessionCwd('Ubuntu')),
-    translate(sessionCwd('Debian')),
-  ]), [
+// Only the session header and optional id matter to this middleware. Keep the
+// private translation seam inside the real tools/execute waterfall.
+function translate(fs: unknown, path: string) {
+  return (fs as { translate(path: string): { input: string } }).translate(path)
+}
+
+function dispatch(ctx: Context, source: { header: { cwd: string } }, path: string, inputOnly = false) {
+  return ctx.waterfall('tools/execute', { agent: { session: source } } as unknown as ToolDispatchExecution, async () => {
+    const target = translate(ctx.fs, path)
+    return (inputOnly ? target.input : target) as unknown as ToolExecutionResult
+  })
+}
+
+const created = (root: Context, agent: object) => root.serial('agent/created', { agent, source: 'create' } as never)
+
+test('cwd-blind file tools inherit the calling session distribution', async t => {
+  const ctx = await mount(t, { distro: 'DefaultDistro' })
+  const call = (distro: string) => dispatch(ctx, { header: { cwd: sessionCwd(distro) } }, '/tmp/file', true)
+  assert.deepEqual(await Promise.all([call('Ubuntu'), call('Debian')]), [
     '\\\\wsl.localhost\\Ubuntu\\tmp\\file',
     '\\\\wsl.localhost\\Debian\\tmp\\file',
   ])
 })
 
-test('filesystem containment and reference bindings agree on distro case without folding Linux names', async () => {
-  const { observeReferenceDistro, referenceBinding } = await import('../src/shared/reference-world.ts')
+test('filesystem containment and reference bindings agree on distro case without folding Linux names', () => {
   const fs = new WslFileSystem(new Context(), { cwd: sessionCwd('Debian'), diffBasisMaxBytes: 1024 })
   const target = (targetKey: string) => ({ targetKey } as never)
   const root = target('//wsl$/Debian/Repo')
@@ -49,43 +67,33 @@ test('filesystem containment and reference bindings agree on distro case without
   assert.equal(fs.contains(target('D:/Repo'), target('//wsl$/Debian/mnt/d/Repo/docs')), false)
   const id = 'case-alias'
   for (const distro of ['Debian', 'debian']) observeReferenceDistro(distro, id)
-  assert.deepEqual(referenceBinding(id), { status: 'bound', distro: 'Debian' })
+  assert.deepEqual(referenceBinding(id), bound('Debian'))
   for (const distro of ['Alpine', 'Debian']) observeReferenceDistro(distro, id)
   assert.deepEqual(referenceBinding(id), { status: 'ambiguous' })
 })
 
-test('agentless file calls retain the configured distribution fallback', async () => {
-  const ctx = referenceWorldRegistry(new Context())
-  await ctx.plugin(WslFileSystem, { distro: 'ConfiguredDistro' })
-  const fs = ctx.fs as WslFileSystem
-  const translated = (fs as unknown as { translate(path: string): { input: string } }).translate('/tmp/file')
-  assert.equal(translated.input, '\\\\wsl.localhost\\ConfiguredDistro\\tmp\\file')
+test('agentless file calls retain the configured distribution fallback', async t => {
+  const ctx = await mount(t, { distro: 'ConfiguredDistro' })
+  assert.equal(translate(ctx.fs, '/tmp/file').input, '\\\\wsl.localhost\\ConfiguredDistro\\tmp\\file')
 })
 
-
-test('reference binding records actual per-source filesystem selection, never another session', async () => {
-  const { referenceBinding } = await import('../src/shared/reference-world.ts')
-  const contexts: Context[] = []
-  {
-    for (const [id, distro] of [['ref-ubuntu', 'Ubuntu-20.04'], ['ref-debian', 'Debian']] as const) {
-      const ctx = referenceWorldRegistry(new Context()); contexts.push(ctx)
-      await ctx.plugin(WslFileSystem, { distro })
-      await ctx.waterfall('tools/execute', { agent: { session: { id, header: { cwd: 'D:/projects/demo' } } } } as unknown as ToolDispatchExecution,
-        async () => (ctx.fs as unknown as { translate(path: string): unknown }).translate('/root/same.md') as ToolExecutionResult)
-      assert.deepEqual(referenceBinding(id!), { status: 'bound', distro })
-    }
-    assert.deepEqual(referenceBinding('ref-unknown'), { status: 'unknown' })
-    // A contradictory observation cannot remap older links to the latest world.
-    await contexts[1]!.waterfall('tools/execute', { agent: { session: { id: 'ref-ubuntu', header: { cwd: 'D:/projects/demo' } } } } as unknown as ToolDispatchExecution,
-      async () => (contexts[1]!.fs as unknown as { translate(path: string): unknown }).translate('/root/same.md') as ToolExecutionResult)
-    assert.deepEqual(referenceBinding('ref-ubuntu'), { status: 'ambiguous' })
-  }
+test('reference binding records actual per-source filesystem selection, never another session', async t => {
+  const record = (ctx: Context, id: string) => dispatch(ctx, session(id), '/root/same.md')
+  const ubuntuWorld = await mount(t, { distro: 'Ubuntu-20.04' })
+  await record(ubuntuWorld, 'ref-ubuntu')
+  assert.deepEqual(referenceBinding('ref-ubuntu'), bound('Ubuntu-20.04'))
+  const debian = await mount(t, { distro: 'Debian' })
+  await record(debian, 'ref-debian')
+  assert.deepEqual(referenceBinding('ref-debian'), bound('Debian'))
+  assert.deepEqual(referenceBinding('ref-unknown'), { status: 'unknown' })
+  // Contradictory observations must not silently remap older links.
+  await record(debian, 'ref-ubuntu')
+  assert.deepEqual(referenceBinding('ref-ubuntu'), { status: 'ambiguous' })
 })
 
-test('default-distro selection is observed at execution time, not recomputed by reference lookup', async () => {
+test('default-distro selection is observed at execution time, not recomputed by reference lookup', async t => {
   const cp = (await import('node:child_process')).default
   const { syncBuiltinESMExports } = await import('node:module')
-  const { referenceBinding } = await import('../src/shared/reference-world.ts')
   const original = cp.execFileSync
   const guid = '{ce0fc2a6-29d7-467c-996a-eab37c96b876}'
   let calls = 0
@@ -95,65 +103,57 @@ test('default-distro selection is observed at execution time, not recomputed by 
       ? `DefaultDistribution REG_SZ ${guid}` : 'DistributionName REG_SZ DefaultAtExecution')
   }) as typeof cp.execFileSync
   syncBuiltinESMExports()
-  const ctx = referenceWorldRegistry(new Context())
   try {
-    await ctx.plugin(WslFileSystem, {})
-    await ctx.serial('agent/created', { agent: { session: { id: 'ref-default', header: { cwd: 'D:/projects/demo' } } }, source: 'create' } as never)
-    assert.deepEqual(referenceBinding('ref-default'), { status: 'bound', distro: 'DefaultAtExecution' }, 'ready before the first tool call')
-    await ctx.waterfall('tools/execute', { agent: { session: { id: 'ref-default', header: { cwd: 'D:/projects/demo' } } } } as unknown as ToolDispatchExecution,
-      async () => (ctx.fs as unknown as { translate(path: string): unknown }).translate('/home/same.md') as ToolExecutionResult)
+    const ctx = await mount(t)
+    await created(ctx, { session: session('ref-default') })
+    assert.deepEqual(referenceBinding('ref-default'), bound('DefaultAtExecution'), 'ready before the first tool call')
+    await dispatch(ctx, session('ref-default'), '/home/same.md')
     assert.equal(calls, 2)
     cp.execFileSync = (() => { throw new Error('a click must not reselect the default') }) as typeof cp.execFileSync
     syncBuiltinESMExports()
-    assert.deepEqual(referenceBinding('ref-default'), { status: 'bound', distro: 'DefaultAtExecution' })
+    assert.deepEqual(referenceBinding('ref-default'), bound('DefaultAtExecution'))
     assert.deepEqual(referenceBinding('ref-missing'), { status: 'unknown' })
   } finally { cp.execFileSync = original; syncBuiltinESMExports() }
 })
 
-
 test('a registered drive selects the same file and subprocess target without a default', async t => {
   workspaceStore(t, { 'r:\\project': { distro: 'Registered' } })
   const cwd = 'R:/Project'
-  const ctx = referenceWorldRegistry(new Context())
-  await ctx.plugin(WslFileSystem, {})
-  await ctx.serial('agent/created', { agent: { session: { id: 'drive-session', header: { cwd } } }, source: 'create' } as never)
-  const { referenceBinding } = await import('../src/shared/reference-world.ts')
-  assert.deepEqual(referenceBinding('drive-session'), { status: 'bound', distro: 'Registered' })
+  const ctx = await mount(t)
+  await created(ctx, { session: session('drive-session', cwd) })
+  assert.deepEqual(referenceBinding('drive-session'), bound('Registered'))
   assert.deepEqual(launchTargetOf(cwd, undefined), { distro: 'Registered', linuxCwd: '/mnt/r/Project' })
   assert.equal(launchTargetOf(cwd, 'Configured').distro, 'Configured')
 })
 
-test('a newly composed WSL agent publishes its provider coordinate before any tool call', async () => {
+test('a newly composed WSL agent publishes its provider coordinate before any tool call', async t => {
   const { createScope, scopeTarget } = await import('@deepseek-ai/dsh-scope')
-  const { referenceBinding } = await import('../src/shared/reference-world.ts')
-  const root = referenceWorldRegistry(new Context())
-  const keyA = {}, keyB = {}
-  const a = createScope(root, keyA), b = createScope(root, keyB)
-  try {
-    const realmA = a.ctx.isolate('fs'), realmB = b.ctx.isolate('fs')
-    await realmA.plugin(WslFileSystem, { distro: 'Ubuntu-20.04' })
-    await realmB.plugin(WslFileSystem, { distro: 'Debian' })
-    const agent = { ctx: realmA, session: { id: 'fresh-before-tools', header: { cwd: 'D:/projects/demo' } } }
-    await root.serial(scopeTarget(agent, keyA) as never, 'agent/created', { agent, source: 'create' } as never)
-    assert.deepEqual(referenceBinding('fresh-before-tools'), { status: 'bound', distro: 'Ubuntu-20.04' })
-    const other = { ctx: realmB, session: { id: 'fresh-other', header: { cwd: 'D:/projects/demo' } } }
-    await root.serial(scopeTarget(other, keyB) as never, 'agent/created', { agent: other, source: 'create' } as never)
-    assert.deepEqual(referenceBinding('fresh-other'), { status: 'bound', distro: 'Debian' })
-  } finally { await a.dispose(); await b.dispose() }
+  const root = registry()
+  function scopedWorld(id: string, distro: string) {
+    const key = {}
+    const scope = createScope(root, key)
+    t.after(() => scope.dispose())
+    const ctx = scope.ctx.isolate('fs')
+    return { id, key, ctx, distro }
+  }
+  const worlds = [scopedWorld('fresh-before-tools', 'Ubuntu-20.04'), scopedWorld('fresh-other', 'Debian')]
+  for (const { ctx, distro } of worlds) await ctx.plugin(WslFileSystem, { distro })
+  for (const { id, key, ctx, distro } of worlds) {
+    const agent = { ctx, session: session(id) }
+    await root.serial(scopeTarget(agent, key) as never, 'agent/created', { agent, source: 'create' } as never)
+    assert.deepEqual(referenceBinding(id), bound(distro))
+  }
 })
 
-
-test('a first binding request resumes on world creation and cancels without polling', async () => {
-  const { waitForReferenceBinding, referenceBinding } = await import('../src/shared/reference-world.ts')
+test('a first binding request resumes on world creation and cancels without polling', async t => {
   const abort = new AbortController()
   let settled = false
   const pending = waitForReferenceBinding('first-click-await-world', abort.signal).then(value => { settled = true; return value })
-  await new Promise(resolve => setImmediate(resolve))
+  await setImmediate()
   assert.equal(settled, false)
-  const ctx = referenceWorldRegistry(new Context())
-  await ctx.plugin(WslFileSystem, { distro: 'Ubuntu-20.04' })
-  await ctx.serial('agent/created', { agent: { session: { id: 'first-click-await-world', header: { cwd: 'D:/projects/demo' } } }, source: 'create' } as never)
-  assert.deepEqual(await pending, { status: 'bound', distro: 'Ubuntu-20.04' })
+  const ctx = await mount(t, { distro: 'Ubuntu-20.04' })
+  await created(ctx, { session: session('first-click-await-world') })
+  assert.deepEqual(await pending, bound('Ubuntu-20.04'))
   const cancelled = new AbortController()
   const missing = waitForReferenceBinding('cancelled-first-click', cancelled.signal)
   cancelled.abort()
@@ -161,82 +161,47 @@ test('a first binding request resumes on world creation and cancels without poll
   assert.deepEqual(referenceBinding('never-existed'), { status: 'unknown' })
 })
 
-
-test('standing WSL worlds do not initialize another composition or a native Windows agent', async () => {
-  const { referenceBinding } = await import('../src/shared/reference-world.ts')
-  const root = referenceWorldRegistry(new Context())
-  const a = root.isolate('fs'), b = root.isolate('fs')
-  const fa = a.plugin(WslFileSystem, { distro: 'Ubuntu-20.04' })
-  const fb = b.plugin(WslFileSystem, { distro: 'Debian' })
-  try {
-    await fa; await fb
-    // Deliberately broadcast: on affected hosts all standing compositions hear
-    // this event. Only serviceFor's exact selected provider may initialize it.
-    await root.serial('agent/created', { agent: { ctx: a, session: { id: 'standing-selected', header: { cwd: 'D:/projects/demo' } } }, source: 'create' } as never)
-    assert.deepEqual(referenceBinding('standing-selected'), { status: 'bound', distro: 'Ubuntu-20.04' })
-    await root.serial('agent/created', { agent: { ctx: root, session: { id: 'standing-native', header: { cwd: 'D:/projects/demo' } } }, source: 'create' } as never)
-    assert.deepEqual(referenceBinding('standing-native'), { status: 'unknown' })
-  } finally { await fa.dispose(); await fb.dispose() }
+test('standing WSL worlds do not initialize another composition or a native Windows agent', async t => {
+  const root = registry()
+  const [a] = await Promise.all([
+    mount(t, { distro: 'Ubuntu-20.04' }, root.isolate('fs')),
+    mount(t, { distro: 'Debian' }, root.isolate('fs')),
+  ])
+  // Broadcast to both compositions. Only the provider selected by serviceFor may answer.
+  await created(root, { ctx: a, session: session('standing-selected') })
+  assert.deepEqual(referenceBinding('standing-selected'), bound('Ubuntu-20.04'))
+  await created(root, { ctx: root, session: session('standing-native') })
+  assert.deepEqual(referenceBinding('standing-native'), { status: 'unknown' })
 })
 
-
-test('manually selecting WSL on a fresh Windows agent initializes before its first tool call', async () => {
-  const { referenceBinding } = await import('../src/shared/reference-world.ts')
-  const root = referenceWorldRegistry(new Context())
-  const world = root.isolate('fs')
-  const agent = { ctx: root, session: { id: 'fresh-manual-selection', header: { cwd: 'D:/projects/demo' } } }
+test('manually selecting WSL on a fresh Windows agent initializes before its first tool call', async t => {
+  const root = registry()
+  const agent = { ctx: root, session: session('fresh-manual-selection') }
   root.provide('agents', { get: (id: string) => id === agent.session.id ? agent : undefined } as never)
-  const fiber = world.plugin(WslFileSystem, { distro: 'Ubuntu-20.04' })
-  try {
-    await fiber
-    await root.serial('agent/created', { agent, source: 'create' } as never)
-    assert.deepEqual(referenceBinding(agent.session.id), { status: 'unknown' }, 'initial native Windows composition')
-    agent.ctx = world
-    root.emit('agent-preset/selected', agent.session.id as never, 'wsl-standard')
-    assert.deepEqual(referenceBinding(agent.session.id), { status: 'bound', distro: 'Ubuntu-20.04' }, 'post-mount selection needs no tool prewarm')
-  } finally { await fiber.dispose() }
+  const world = await mount(t, { distro: 'Ubuntu-20.04' }, root.isolate('fs'))
+  await created(root, agent)
+  assert.deepEqual(referenceBinding(agent.session.id), { status: 'unknown' }, 'initial native Windows composition')
+  agent.ctx = world
+  root.emit('agent-preset/selected', agent.session.id as never, 'wsl-standard')
+  assert.deepEqual(referenceBinding(agent.session.id), bound('Ubuntu-20.04'), 'post-mount selection needs no tool prewarm')
 })
 
-test('[invariant] the file change feed observes by default and only refuses when explicitly disabled', async () => {
-  // Default capability contract: a provider for a share that cannot watch still owes a live
-  // change feed unless the caller opted out with `watchPollMs: 0`. Refusing by default is the bug class.
-  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs')
-  const { tmpdir } = await import('node:os')
-  const { join } = await import('node:path')
-  const dir = mkdtempSync(join(tmpdir(), 'wsl-watch-inv-'))
-  const file = join(dir, 'doc.md')
+test('[invariant] the file change feed observes by default and only refuses when explicitly disabled', async t => {
+  const file = join(scratch(t, 'wsl-watch-inv-'), 'doc.md')
   const target = { targetKey: file, displayPath: file } as never
   writeFileSync(file, 'one')
-
-  try {
-    const defaultCtx = referenceWorldRegistry(new Context())
-    const defaultFiber = defaultCtx.plugin(WslFileSystem, { distro: 'DefaultFeedDistro' })
-    await defaultFiber
-    try {
-      const close = await (defaultCtx.fs as unknown as WslFileSystem).watch(target, () => {}, new AbortController().signal)
-      assert.equal(typeof close, 'function', 'default watch must resolve to a close function, not refuse observation')
-      await close()
-      await close()
-    } finally { await defaultFiber.dispose() }
-
-    const offCtx = referenceWorldRegistry(new Context())
-    const offFiber = offCtx.plugin(WslFileSystem, { distro: 'DefaultFeedDistro', watchPollMs: 0 })
-    await offFiber
-    try {
-      await assert.rejects((offCtx.fs as unknown as WslFileSystem).watch(target, () => {}, new AbortController().signal),
-        'watchPollMs: 0 is the explicit opt-out and must refuse')
-    } finally { await offFiber.dispose() }
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  const distro = 'DefaultFeedDistro'
+  const watch = (ctx: Context) => (ctx.fs as WslFileSystem).watch(target, () => {}, new AbortController().signal)
+  const close = await watch(await mount(t, { distro }))
+  assert.equal(typeof close, 'function', 'default watch must resolve to a close function, not refuse observation')
+  await close()
+  await close()
+  const off = await mount(t, { distro, watchPollMs: 0 })
+  await assert.rejects(watch(off), 'watchPollMs: 0 is the explicit opt-out and must refuse')
 })
 
 test('[invariant] file translation refuses unspellable Linux names while Windows drive paths keep their separators', () => {
-  const base = sessionCwd('Ubuntu')
-  const fs = new WslFileSystem(new Context(), { cwd: base, distro: 'Ubuntu', diffBasisMaxBytes: 1024 * 1024 })
-  const translate = (path: string, cwd?: string) =>
-    (fs as unknown as { translate(path: string, cwd?: string): { input: string } }).translate(path, cwd)
-
+  const fs = ubuntu()
   for (const bad of [
     '/home/user/back\\slash.txt',
     '/mnt/d/back\\slash.txt',
@@ -247,17 +212,17 @@ test('[invariant] file translation refuses unspellable Linux names while Windows
     '/home/user/dir /file.txt',
     '/home/user/file.txt ',
   ]) {
-    assert.throws(() => translate(bad), /bash|different file/, `expected a named refusal for ${JSON.stringify(bad)}`)
+    assert.throws(() => translate(fs, bad), /bash|different file/, `expected a named refusal for ${JSON.stringify(bad)}`)
   }
 
   // Windows drive paths are Win32 inputs, not Linux names: backslashes in them remain separators.
-  assert.equal(translate('D:\\work\\sub\\file.txt').input, 'D:\\work\\sub\\file.txt')
+  assert.equal(translate(fs, 'D:\\work\\sub\\file.txt').input, 'D:\\work\\sub\\file.txt')
   // A spellable `/mnt` path still dual-accesses the Windows drive, and interior spaces stay legal.
-  assert.equal(translate('/mnt/d/work/my file.txt').input.toLowerCase(), 'd:\\work\\my file.txt')
+  assert.equal(translate(fs, '/mnt/d/work/my file.txt').input.toLowerCase(), 'd:\\work\\my file.txt')
 })
 
 test('WslFileSystem.processPathFromHostPath maps host attachment paths into the WSL world, never by identity', () => {
-  const fs = new WslFileSystem(new Context(), { cwd: sessionCwd('Ubuntu'), distro: 'Ubuntu', diffBasisMaxBytes: 1024 * 1024 })
+  const fs = ubuntu()
   assert.equal(fs.processPathFromHostPath('C:\\Temp\\dsh-attachments\\a1\\copy.png'), '/mnt/c/Temp/dsh-attachments/a1/copy.png')
   assert.equal(fs.processPathFromHostPath('D:/work/图片.png'), '/mnt/d/work/图片.png')
   assert.equal(fs.processPathFromHostPath('\\\\wsl.localhost\\Ubuntu\\home\\ruler\\x.png'), '/home/ruler/x.png')
@@ -267,15 +232,13 @@ test('WslFileSystem.processPathFromHostPath maps host attachment paths into the 
 })
 
 test('[invariant] host attachment mapping round-trips back to the same file through the world resolver', () => {
-  const fs = new WslFileSystem(new Context(), { cwd: sessionCwd('Ubuntu'), distro: 'Ubuntu', diffBasisMaxBytes: 1024 * 1024 })
-  const translate = (path: string) =>
-    (fs as unknown as { translate(path: string): { input: string } }).translate(path)
+  const fs = ubuntu()
   for (const hostPath of ['C:\\Temp\\attachments\\a.png', 'D:/photos/2026/cat.png']) {
     const linux = fs.processPathFromHostPath(hostPath)
     assert.ok(linux !== undefined && linux.startsWith('/mnt/'))
     // Feeding the world path back through the file provider must reach the same Windows file
     // (compare in one separator spelling; drive letter case is normalised by Windows).
     const normalize = (value: string) => value.replace(/\//g, '\\').toLowerCase()
-    assert.equal(normalize(translate(linux).input), normalize(hostPath))
+    assert.equal(normalize(translate(fs, linux).input), normalize(hostPath))
   }
 })

@@ -2,8 +2,8 @@
 // Use real container bytes so an offset bug changes the delegation decision.
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { scratch } from './support/scratch.ts'
 import { join } from 'node:path'
 import { archiveCandidates, hostFamilyVersion, readArchiveMember } from '../src/host/host-version.ts'
 
@@ -45,8 +45,7 @@ function archive(path: string, members: Record<string, string>) {
 }
 
 function fixture(t: TestContext) {
-  const dir = mkdtempSync(join(tmpdir(), 'dsh-wsl-host-version-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const dir = scratch(t, 'dsh-wsl-host-version-')
   const path = (...parts: string[]) => join(dir, ...parts)
   function resources(text?: string | null, location = 'resources') {
     const folder = path(location)

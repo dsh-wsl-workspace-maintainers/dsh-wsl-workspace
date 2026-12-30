@@ -1,24 +1,18 @@
 // Load shared/wsl in a fresh Node process after the Desktop-style execFile
 // wrapper is armed. The registry scenario calls both readers in that same child.
 import { execFile } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { defaultDistro, defaultDistroSync, listDistros } from '../../src/shared/wsl.ts'
 
 type Mode = 'registry' | 'registry-async' | 'listing'
 type Report = Record<string, unknown>
 export function discover(mode: Mode, calls: unknown[]): Report {
-  const { childProbe } = createRequire(import.meta.url)('./child-probe.mjs') as {
-    childProbe(entry: string, work: string, label: string, script: unknown, mode: Mode, timeout: number): Report
+  const { isolatedProbe } = createRequire(import.meta.url)('./child-probe.mjs') as {
+    isolatedProbe(entry: string, label: string, script: unknown, mode: Mode): Report
   }
-  const work = mkdtempSync(join(tmpdir(), 'dsh-wsl-discovery-'))
-  try {
-    const script = mode === 'listing' ? { calls } : { calls, default: 'error' }
-    return childProbe('./discovery.ts', work, mode, script, mode, 60_000)
-  } finally { rmSync(work, { recursive: true, force: true }) }
+  const script = mode === 'listing' ? { calls } : { calls, default: 'error' }
+  return isolatedProbe('./discovery.ts', mode, script, mode)
 }
 
 if (import.meta.main) {

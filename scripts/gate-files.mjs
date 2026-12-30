@@ -26,3 +26,12 @@ export function* files(dir, { skip, follow = false } = {}) {
     else if (!skip?.test(entry.name)) yield* files(path, { skip, follow })
   }
 }
+
+// Preserve one-based evidence locations and the caller's choice of line ending.
+export function* numbered(lines) {
+  for (const [index, text] of lines.entries()) yield { text, line: index + 1 }
+}
+
+export function around(lines, line, before, after, separator = ' ') {
+  return lines.slice(Math.max(0, line - 1 - before), line + after).join(separator)
+}

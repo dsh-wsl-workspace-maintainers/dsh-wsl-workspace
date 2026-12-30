@@ -1,35 +1,28 @@
-/**
- * The polling change observation that stands in for `fs.watch` on the 9P share.
- *
- * issue #150 is that a `\\wsl.localhost\…` path cannot be watched from the host
- * (`fs.watch` answers `EISDIR`), so the document preview never refreshed for a
- * WSL workspace. `src/shared/poll-watch.ts` compares a signature on an interval
- * instead; this file pins the signature readers and the loop's contract — one
- * change per move, a failing read that is retried rather than reported, and a
- * close that really stops even when it lands mid-read.
- *
- * @module dsh-wsl-workspace/tests/watch-poll
- */
-
-import test from 'node:test'
+// #150 On 9P, fs.watch answers EISDIR. Poll file metadata or direct entry names.
+import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, unlink, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { directorySignature, fileSignature, pollWatch } from '../src/shared/poll-watch.ts'
+import { setTimeout as wait } from 'node:timers/promises'
+import { directorySignature, fileSignature, pollWatch, type Signature } from '../src/shared/poll-watch.ts'
+import { scratch } from './support/scratch.ts'
 
-/** Resolve after `ms`, so a poll interval can elapse. */
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
-
-/** A scratch directory that is removed with the test's process. */
-async function scratch(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), 'dsh-wsl-watch-'))
-  process.once('exit', () => { void rm(dir, { recursive: true, force: true }) })
-  return dir
+const folder = (t: TestContext) => scratch(t, 'dsh-wsl-watch-')
+async function note(t: TestContext) {
+  const path = join(folder(t), 'note.md')
+  await writeFile(path, 'one')
+  return path
 }
 
-test('fileSignature changes when the file is rewritten and reports its removal', async () => {
-  const dir = await scratch()
+async function observe(t: TestContext, signature: Signature, intervalMs = 5) {
+  const seen: Array<Error | undefined> = []
+  const close = await pollWatch({ intervalMs, signature, changed: error => seen.push(error) })
+  t.after(close)
+  return { seen, close }
+}
+
+test('fileSignature changes when the file is rewritten and reports its removal', async t => {
+  const dir = folder(t)
   const path = join(dir, 'note.md')
   const read = fileSignature(path)
 
@@ -48,8 +41,8 @@ test('fileSignature changes when the file is rewritten and reports its removal',
   assert.equal(await read(), '-', 'removal is a change, not an error')
 })
 
-test('directorySignature follows the direct entry names only', async () => {
-  const dir = await scratch()
+test('directorySignature follows the direct entry names only', async t => {
+  const dir = folder(t)
   const read = directorySignature(dir)
   const empty = await read()
   assert.equal(empty, '', 'an empty directory is a signature, not a failure')
@@ -65,12 +58,9 @@ test('directorySignature follows the direct entry names only', async () => {
   assert.notEqual(await read(), one, 'a second entry is a change')
 })
 
-test('pollWatch reports a change once the signature moves and not before', async () => {
-  const dir = await scratch()
-  const path = join(dir, 'note.md')
-  await writeFile(path, 'one')
-  const seen: Array<Error | undefined> = []
-  const close = await pollWatch({ intervalMs: 10, signature: fileSignature(path), changed: (error) => { seen.push(error) } })
+test('pollWatch reports a change once the signature moves and not before', async t => {
+  const path = await note(t)
+  const { seen } = await observe(t, fileSignature(path), 10)
   await wait(60)
   assert.deepEqual(seen, [], 'an unchanged file raises nothing')
 
@@ -84,49 +74,32 @@ test('pollWatch reports a change once the signature moves and not before', async
   const settled = seen.length
   await wait(60)
   assert.equal(seen.length, settled, 'a quiescent file produces no further changes')
-  await close()
 })
 
-test('pollWatch resolves only after the first read, and rejects when that read fails', async () => {
-  const dir = await scratch()
-  const path = join(dir, 'note.md')
-  await writeFile(path, 'one')
+test('pollWatch resolves only after the first read, and rejects when that read fails', async t => {
+  await note(t)
   const reads: number[] = []
-  const close = await pollWatch({
-    intervalMs: 5,
-    signature: async () => { reads.push(1); return 'signature' },
-    changed: () => {},
+  const { close } = await observe(t, async () => {
+    reads.push(1)
+    return 'signature'
   })
   assert.equal(reads.length, 1, 'observation is ready only once the first signature is in')
   await close()
 
   await assert.rejects(
-    pollWatch({
-      intervalMs: 5,
-      signature: async () => { throw new Error('unreadable') },
-      changed: () => {},
-    }),
+    observe(t, async () => { throw new Error('unreadable') }),
     /unreadable/,
     'a target that cannot be read rejects the way a watcher that cannot start does',
   )
 })
 
-test('a later read failure is not reported as a change, and polling continues', async () => {
-  const dir = await scratch()
-  const path = join(dir, 'note.md')
-  await writeFile(path, 'one')
-  let failing = false
-  let reads = 0
-  let signature = 'one'
-  const seen: Array<Error | undefined> = []
-  const close = await pollWatch({
-    intervalMs: 5,
-    signature: async () => {
-      reads += 1
-      if (failing) throw new Error('9P blip')
-      return signature
-    },
-    changed: (error) => { seen.push(error) },
+test('a later read failure is not reported as a change, and polling continues', async t => {
+  await note(t)
+  let failing = false, reads = 0, signature = 'one'
+  const { seen } = await observe(t, async () => {
+    reads++
+    if (failing) throw new Error('9P blip')
+    return signature
   })
   failing = true
   await wait(40)
@@ -141,29 +114,18 @@ test('a later read failure is not reported as a change, and polling continues', 
   signature = 'two'
   await wait(40)
   assert.equal(seen.length, 1, 'the change after the failure is still seen exactly once')
-  await close()
 })
 
-test('a close that lands during a read is final: no change, no next tick', async () => {
-  const dir = await scratch()
-  const path = join(dir, 'note.md')
-  await writeFile(path, 'one')
-  let release: (value: string) => void = () => {}
+test('a close that lands during a read is final: no change, no next tick', async t => {
+  await note(t)
   let reads = 0
-  const seen: Array<Error | undefined> = []
-  const close = await pollWatch({
-    intervalMs: 5,
-    signature: () => {
-      reads += 1
-      // The second read hangs; the test closes the watch while it is in flight.
-      if (reads === 1) return Promise.resolve('one')
-      return new Promise<string>((resolve) => { release = resolve })
-    },
-    changed: (error) => { seen.push(error) },
-  })
+  const blocked = Promise.withResolvers<string>()
+  const { seen, close } = await observe(t, async () => ++reads === 1 ? 'one' : blocked.promise)
   await wait(20)
+  // Prove the close actually races a read even on a busy runner.
+  if (reads !== 2) throw new Error('the second poll never entered its read')
   const closePromise = close()
-  release('two, but the watch is already closed')
+  blocked.resolve('two, but the watch is already closed')
   await closePromise
   const readsAtClose = reads
   await wait(40)

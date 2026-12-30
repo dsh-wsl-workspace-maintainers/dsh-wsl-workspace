@@ -7,20 +7,15 @@ import { workspaceStore } from './support/workspace-store.ts'
 type Spawn = { cwd: string; argv: readonly string[]; env: Record<string, string> }
 
 const config = {
-  distro: 'Ubuntu',
-  wslPath: 'wsl.exe',
-  loginShell: true,
-  timeoutMs: 120_000,
-  maxTimeoutMs: 600_000,
-  maxOutputBytes: 64_000,
-  maxSpillBytes: 64_000,
-  graceMs: 1_000,
+  distro: 'Ubuntu', wslPath: 'wsl.exe', timeoutMs: 120_000, maxTimeoutMs: 600_000,
+  maxOutputBytes: 64_000, maxSpillBytes: 64_000, graceMs: 1_000,
 }
 
 const session = { DSH_WSL_DISTRO: 'Debian', DSH_WSL_USER: 'worker' }
 
-function startShell(reply: { stdout: string; stderr: string }, workdir = '/tmp', loginShell = true,
-  dshEnv: Record<string, string> = session) {
+function startShell({ workdir = '/tmp', loginShell = true, dshEnv = session, stdout = '', stderr = '' }: {
+  workdir?: string, loginShell?: boolean, dshEnv?: Record<string, string>, stdout?: string, stderr?: string
+} = {}) {
   const ctx = new Context()
   const requests: Spawn[] = []
   const reader = (text: string) => ({ readFrom: () => ({ text, nextOffset: text.length, lossy: false }) })
@@ -30,7 +25,7 @@ function startShell(reply: { stdout: string; stderr: string }, workdir = '/tmp',
       return {
         done: Promise.resolve({ exitCode: 0, signal: null }),
         terminate: () => true,
-        collected: { stdout: reader(reply.stdout), stderr: reader(reply.stderr) },
+        collected: { stdout: reader(stdout), stderr: reader(stderr) },
       }
     },
   }
@@ -50,7 +45,7 @@ for (const login of [true, false]) {
   ] as const) {
     test('shell workdir at spawn: ' + kind + ', loginShell=' + login, t => {
       if (kind === 'UNC') workspaceStore(t)
-      const { requests } = startShell({ stdout: '', stderr: '' }, workdir, login)
+      const { requests } = startShell({ workdir, loginShell: login })
       assert.equal(requests.length, 1)
       const { cwd, argv, env } = requests[0]!
       assert.equal(cwd, host, 'Windows process cwd')
@@ -77,7 +72,7 @@ test('one-shot shell uses the target workspace user unless the session user appl
     [{}, 'stored'],
   ] as const) {
     const dshEnv = { ...source, DSH_SESSION_ID: 'test-shell' }
-    const { requests } = startShell({ stdout: '', stderr: '' }, cwd, false, dshEnv)
+    const { requests } = startShell({ workdir: cwd, loginShell: false, dshEnv })
     const { argv, env } = requests[0]!
     assert.deepEqual(argv.slice(1, 5), ['-d', 'Debian', '-u', user])
     assert.equal(env.DSH_WSL_DISTRO, 'Debian')
@@ -88,16 +83,9 @@ test('one-shot shell uses the target workspace user unless the session user appl
 })
 
 test('a background process carries the observed readers the host contract requires', () => {
-  // `ShellProcess.observed` is declared **non-optional** by `@deepseek-ai/dsh-shell`, and the host
-  // spells out its purpose: independent observers read at their own offsets without stealing bytes
-  // from `readOutput`. `dsh-jobs-local@0.2.x` drains a job's ring through exactly these readers and
-  // never calls `readOutput`, so an executor that omits them ships an empty `job_output` — issue #56,
-  // measured on a real 0.2.0-rc.2 host.
-  //
-  // The assertion is on the **shape**, so it fails if the field is missing, null, or not a pair of
-  // functions; and it is written against the host's type rather than a hand-copied field name, so a
-  // rename upstream breaks this loudly instead of quietly.
-  const { proc } = startShell({ stdout: '', stderr: '' })
+  // #56 dsh-jobs-local drains only the host's required observed readers.
+  // Omitting either leaves job_output empty even when readOutput works.
+  const { proc } = startShell()
   assert.notEqual(proc.observed, undefined, 'the executor returned a process with no observed readers')
   assert.equal(typeof proc.observed?.stdout?.readFrom, 'function', 'observed.stdout must be an offset reader')
   assert.equal(typeof proc.observed?.stderr?.readFrom, 'function', 'observed.stderr must be an offset reader')
