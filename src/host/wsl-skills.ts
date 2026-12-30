@@ -34,7 +34,7 @@
 import { readdir, readFile, stat } from 'node:fs/promises'
 import type { Dirent } from 'node:fs'
 import { join as joinWindowsPath, posix } from 'node:path'
-import { joinUnc, mntToWindowsPath, parseWslUnc, uncToLinux, windowsToMntPath } from '../shared/paths.ts'
+import { hostDirectory, joinUnc, mntToWindowsPath, parseWslUnc, uncToLinux, windowsToMntPath } from '../shared/paths.ts'
 import { resolveLinuxSymlinks } from '../shared/links.ts'
 import { getWindowsWorkspace } from '../shared/wsl-credentials.ts'
 import { openObservation, type Observe } from '../shared/wsl-observe.ts'
@@ -75,10 +75,10 @@ function readablePath(distro: string, linuxPath: string): string {
  */
 function workspaceOf(cwd: string | undefined): { distro: string; linuxPath: string } | null {
   if (cwd === undefined || cwd === '') return null
-  const unc = parseWslUnc(cwd)
-  if (unc !== null) return { distro: unc.distro, linuxPath: unc.linuxPath === '' ? '/' : unc.linuxPath }
-  const linuxPath = windowsToMntPath(cwd)
-  if (linuxPath === null) return null
+  const host = hostDirectory(cwd)
+  if (!host) return null
+  const { linuxPath } = host
+  if (host.distro) return { distro: host.distro, linuxPath }
   const stored = getWindowsWorkspace(cwd)
   // An unregistered drive folder is not a WSL workspace, whatever the registry
   // default says. Falling through here is what made every plain Windows project

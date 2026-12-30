@@ -48,7 +48,7 @@ const CONTROLS = [
     '          MSYS_NO_PATHCONV=1 WSL_COMPAT_ROOT=/tmp/dsh-wsl-lib wsl.exe -d Ubuntu -- true'],
   ['abs-posix-path-in-windows-bash-step', '.github/workflows/compat.yml',
     '      TEMP: /tmp/compat-work',
-    '      COMPAT_LEAF: dsh-compat-work'],
+    '          export TEMP="$(cygpath -m /tmp/compat-work)"'],
 ]
 
 for (const [ruleId, rel, violation, replacement, context] of CONTROLS) {
@@ -118,7 +118,6 @@ test('the repository as it stands has a named worklist, not a silent pass', () =
   assert.ok(findings.some((f) => f.path === 'src/shared/links.ts'
     && f.ruleId === 'child-output-decoded-as-utf8'),
     'links.ts is on the list by its option spelling, not only by toString')
-  assert.ok(findings.some((f) => f.ruleId === 'abs-posix-path-in-windows-bash-step'
-    && f.path === '.github/workflows/compat.yml'),
-    'compat.yml TEMP is named as the one open enforceable hit this round')
+  assert.deepEqual(enforceable(findings), [],
+    'Windows bash steps must keep native environment paths usable by the runner')
 })

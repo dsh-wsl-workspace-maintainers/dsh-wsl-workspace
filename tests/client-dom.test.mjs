@@ -313,6 +313,25 @@ function healthy(overrides = {}) {
   }
 }
 
+/** Build the host-shaped preset menu shared by the mode-picker scenarios. */
+function modeMenu(rows) {
+  const menu = document.createElement('div')
+  menu.setAttribute('role', 'menu')
+  const row = (label, selected) => '<div class="host_itemWrap"><button type="button" role="menuitem" class="host_item">'
+    + `<span class="host_itemName">${label}</span>${selected ? '<span class="host_check"></span>' : ''}</button></div>`
+  menu.innerHTML = rows.map(([label, selected]) => row(label, selected)).join('')
+  const visible = () => [...menu.querySelectorAll('.host_itemWrap')]
+    .filter(wrap => wrap.style.display !== 'none')
+    .map(wrap => wrap.querySelector('.host_itemName').textContent)
+  return { menu, visible }
+}
+
+async function attachModeMenu(client, menu) {
+  await client.render()
+  await client.act(async () => { document.body.appendChild(menu) })
+  await client.act(flush)
+}
+
 /** Open the dialog and let the open pass settle. */
 async function open(client) {
   await client.render()
@@ -789,19 +808,11 @@ test('the workspace picker menu carries the WSL row under the shipped one', { ti
 
 test('the mode picker lists one family, whichever workspace the session belongs to', { timeout: 10_000 }, async () => {
   const client = mount(healthy())
-  const menu = document.createElement('div')
-  menu.setAttribute('role', 'menu')
-  const row = (label, selected) => '<div class="host_itemWrap"><button type="button" role="menuitem" class="host_item">'
-    + `<span class="host_itemName">${label}</span>${selected ? '<span class="host_check"></span>' : ''}</button></div>`
-  menu.innerHTML = row('标准模式', true) + row('WSL · 标准模式', false) + row('PTC 模式', false) + row('WSL · PTC 模式', false)
-  document.body.appendChild(menu)
-  const visible = () => [...menu.querySelectorAll('.host_itemWrap')]
-    .filter(wrap => wrap.style.display !== 'none')
-    .map(wrap => wrap.querySelector('.host_itemName').textContent)
+  const { menu, visible } = modeMenu([
+    ['标准模式', true], ['WSL · 标准模式', false], ['PTC 模式', false], ['WSL · PTC 模式', false],
+  ])
   try {
-    await client.render()
-    await client.act(async () => { document.body.appendChild(menu) })
-    await client.act(flush)
+    await attachModeMenu(client, menu)
     assert.deepEqual(visible(), ['标准模式', 'PTC 模式'], 'a shipped-mode session lists the shipped modes')
     assert.equal(menu.querySelector('.host_item[disabled]')?.closest('.host_itemWrap').style.display, 'none',
       'a hidden row also leaves the keyboard order')
@@ -828,19 +839,11 @@ test('a WSL session whose family has no other variant in the menu is not left wi
   // would trim to a menu containing only the mode already selected — a picker the
   // user cannot choose from at all.
   const client = mount(healthy({ presets: 'none' }))
-  const menu = document.createElement('div')
-  menu.setAttribute('role', 'menu')
-  const row = (label, selected) => '<div class="host_itemWrap"><button type="button" role="menuitem" class="host_item">'
-    + `<span class="host_itemName">${label}</span>${selected ? '<span class="host_check"></span>' : ''}</button></div>`
-  menu.innerHTML = row('WSL · 标准模式', true) + row('标准模式', false) + row('PTC 模式', false)
-  document.body.appendChild(menu)
-  const visible = () => [...menu.querySelectorAll('.host_itemWrap')]
-    .filter(wrap => wrap.style.display !== 'none')
-    .map(wrap => wrap.querySelector('.host_itemName').textContent)
+  const { menu, visible } = modeMenu([
+    ['WSL · 标准模式', true], ['标准模式', false], ['PTC 模式', false],
+  ])
   try {
-    await client.render()
-    await client.act(async () => { document.body.appendChild(menu) })
-    await client.act(flush)
+    await attachModeMenu(client, menu)
     assert.deepEqual(visible().slice().sort(), ['PTC 模式', 'WSL · 标准模式', '标准模式'],
       'a menu with no second WSL row stays untrimmed rather than collapsing to the selected row')
     assert.equal([...menu.querySelectorAll('button')].every(button => !button.disabled), true,
@@ -859,20 +862,11 @@ test('a healthy WSL roster still trims the menu to its own family', { timeout: 1
   // family present the menu still lists only WSL modes — which is the documented
   // design. The way back to a plain workspace is `removeWorkspace`, not a row here.
   const client = mount(healthy())
-  const menu = document.createElement('div')
-  menu.setAttribute('role', 'menu')
-  const row = (label, selected) => '<div class="host_itemWrap"><button type="button" role="menuitem" class="host_item">'
-    + `<span class="host_itemName">${label}</span>${selected ? '<span class="host_check"></span>' : ''}</button></div>`
-  menu.innerHTML = row('标准模式', false)
-    + row('WSL · 标准模式', true) + row('WSL · PTC 模式', false) + row('WSL · 精简模式', false)
-  document.body.appendChild(menu)
-  const visible = () => [...menu.querySelectorAll('.host_itemWrap')]
-    .filter(wrap => wrap.style.display !== 'none')
-    .map(wrap => wrap.querySelector('.host_itemName').textContent)
+  const { menu, visible } = modeMenu([
+    ['标准模式', false], ['WSL · 标准模式', true], ['WSL · PTC 模式', false], ['WSL · 精简模式', false],
+  ])
   try {
-    await client.render()
-    await client.act(async () => { document.body.appendChild(menu) })
-    await client.act(flush)
+    await attachModeMenu(client, menu)
     assert.deepEqual(visible(), ['WSL · 标准模式', 'WSL · PTC 模式', 'WSL · 精简模式'],
       'a WSL session with a variant family lists that family (the documented design)')
   } finally {
@@ -1036,19 +1030,11 @@ test('the mode picker is the blank session’s exit: it lists every mode it can 
     byId: { s1: { blank: true, cwd: WSL_UNC, retainedBy: { mainView: 1 }, projectionValues: { agentPreset: 'wsl-standard' } } },
   }
   const client = mount(healthy({ listState }))
-  const menu = document.createElement('div')
-  menu.setAttribute('role', 'menu')
-  const row = (label, selected) => '<div class="host_itemWrap"><button type="button" role="menuitem" class="host_item">'
-    + `<span class="host_itemName">${label}</span>${selected ? '<span class="host_check"></span>' : ''}</button></div>`
-  menu.innerHTML = row('标准模式', false)
-    + row('WSL · 标准模式', true) + row('WSL · PTC 模式', false) + row('WSL · 精简模式', false)
-  document.body.appendChild(menu)
-  const visible = () => [...menu.querySelectorAll('.host_itemWrap')]
-    .filter(wrap => wrap.style.display !== 'none')
-    .map(wrap => wrap.querySelector('.host_itemName').textContent)
+  const { menu, visible } = modeMenu([
+    ['标准模式', false], ['WSL · 标准模式', true], ['WSL · PTC 模式', false], ['WSL · 精简模式', false],
+  ])
   try {
-    await client.render()
-    await client.act(async () => { document.body.appendChild(menu) })
+    await attachModeMenu(client, menu)
     await client.act(() => new Promise(resolve => setTimeout(resolve, 100)))
     assert.deepEqual(visible(), ['标准模式', 'WSL · 标准模式', 'WSL · PTC 模式', 'WSL · 精简模式'],
       'a blank session is offered the plain modes too')
@@ -1087,97 +1073,42 @@ test('a blank session the user moved off a WSL variant is not bound back', { tim
 })
 
 test('a registration the host no longer has a workspace for is cleared once the list is trustworthy', { timeout: 10_000 }, async () => {
-  // Issue #129's repro step 1: delete the workspace in DSH, re-add the folder,
-  // still WSL. The two registries never talked to each other, so the record
-  // outlived the workspace. The browser holds the host's workspace list, so the
-  // reconciliation runs there — and "is that list loaded yet" is answered without
-  // `baselinesReady`, because the Desktop build this was first tried against has
-  // no such field (measured: the string is not in its bundle at all).
-  const records = [{ path: 'd:\\temp\\gone-ws', distro: 'Ubuntu' }]
-  const notify = []
-  const workspacesWith = (itemsOf) => ({
-    create: async () => ({ workspaceId: 'w1' }),
-    startSession: () => {},
-    list: {
-      getSnapshot: () => ({ items: itemsOf() }),
-      subscribe: (fn) => { notify.push(fn); return () => {} },
-    },
-  })
-
-  // A non-empty list is its own proof of having loaded, so the orphan goes at once.
-  notify.length = 0
-  const orphan = mount(healthy({
-    listWorkspaceRecords: records,
-    removeWorkspace: { removed: 'd:\\temp\\gone-ws' },
-    workspaces: workspacesWith(() => [{ workspaceId: 'w2', path: 'C:\\Users\\me\\other' }]),
-  }))
-  try {
-    await orphan.render()
-    await orphan.act(flush)
-    assert.ok(orphan.calls.includes('removeWorkspace'),
-      `another workspace is listed, so the missing one is not "still loading": ${JSON.stringify(orphan.calls)}`)
-  } finally {
-    await orphan.unmount()
-  }
-
-  // The positive control: the same record, with the host workspace still there.
-  notify.length = 0
-  const kept = mount(healthy({
-    listWorkspaceRecords: records,
-    removeWorkspace: { removed: 'd:\\temp\\gone-ws' },
-    workspaces: workspacesWith(() => [{ workspaceId: 'w1', path: 'D:\\temp\\gone-ws' }]),
-  }))
-  try {
-    await kept.render()
-    await kept.act(flush)
-    assert.equal(kept.calls.includes('removeWorkspace'), false,
-      'a registration whose workspace is still hosted must not be cleared')
-  } finally {
-    await kept.unmount()
-  }
-
-  // The guard: a list that has never had anything in it is still maybe-loading.
-  notify.length = 0
-  const loading = mount(healthy({
-    listWorkspaceRecords: records,
-    removeWorkspace: { removed: 'd:\\temp\\gone-ws' },
-    workspaces: workspacesWith(() => []),
-  }))
-  try {
-    await loading.render()
-    await loading.act(flush)
-    notify.forEach(fn => fn())
-    await loading.act(flush)
-    assert.equal(loading.calls.includes('removeWorkspace'), false,
-      'the plugin cleared registrations against a list this page never saw filled')
-  } finally {
-    await loading.unmount()
-  }
-
-  // And the case the guard must not swallow: the user deletes their only
-  // workspace. The page saw it, now the list is empty, so the record goes.
-  let hosted = [{ workspaceId: 'w1', path: 'D:\\temp\\gone-ws' }]
-  notify.length = 0
-  const lastOne = mount(healthy({
-    listWorkspaceRecords: records,
-    removeWorkspace: { removed: 'd:\\temp\\gone-ws' },
-    workspaces: workspacesWith(() => hosted),
-  }))
-  try {
-    await lastOne.render()
-    await lastOne.act(flush)
-    assert.equal(lastOne.calls.includes('removeWorkspace'), false, 'nothing to clear while it is hosted')
-    hosted = []
-    lastOne.notifyWorkspaces = () => notify.forEach(fn => fn())
-    await lastOne.act(flush)
-    // The page has now seen the workspace and watched the list empty out, which is
-    // the "deleted my only workspace" case the guard above must not swallow.
-    lastOne.notifyWorkspaces()
-    await lastOne.act(flush)
-    assert.ok(lastOne.calls.includes('removeWorkspace'),
-      `the last workspace's registration outlived it: ${JSON.stringify(lastOne.calls)}`)
-  } finally {
-    await lastOne.unmount()
+  // Desktop may not expose baselinesReady. A first empty snapshot is inconclusive,
+  // whereas an empty snapshot after seeing a workspace means the last one went away.
+  const path = 'd:\\temp\\gone-ws'
+  const present = [{ workspaceId: 'w1', path: 'D:\\temp\\gone-ws' }]
+  const other = [{ workspaceId: 'w2', path: 'D:\\other' }]
+  for (const [scenario, initial, next, expected] of [
+    ['orphan', other, null, true],
+    ['hosted', present, null, false],
+    ['loading', [], [], false],
+    ['last removed', present, [], true],
+  ]) {
+    let items = initial
+    const listeners = new Set()
+    const client = mount(healthy({
+      listWorkspaceRecords: [{ path, distro: 'Ubuntu' }],
+      removeWorkspace: { removed: path },
+      workspaces: {
+        create: async () => ({ workspaceId: 'w1' }),
+        startSession: () => {},
+        list: {
+          getSnapshot: () => ({ items }),
+          subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) },
+        },
+      },
+    }))
+    try {
+      await client.render()
+      await client.act(flush)
+      if (next !== null) {
+        assert.ok(!client.calls.includes('removeWorkspace'), scenario + ': premature removal')
+        items = next
+        for (const notify of listeners) notify()
+        await client.act(flush)
+      }
+      assert.equal(client.calls.includes('removeWorkspace'), expected, scenario)
+    } finally { await client.unmount() }
   }
 })
 

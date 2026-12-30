@@ -14,9 +14,7 @@ import { worktreeCommand } from '../src/host/wsl-worktree-context.ts'
 import { backendCwd } from '../src/host/wsl-terminal-tool.ts'
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { workspaceStore } from './support/workspace-store.ts'
 import { ItemRetainer } from '@deepseek-ai/dsh-output-retention'
 import {
   formatGlobOutput,
@@ -58,31 +56,6 @@ const CONFIG = {
   rawOutputMaxBytes: 20_000_000,
   timeoutMs: 30_000,
   wslPath: 'wsl.exe',
-}
-
-/**
- * Run one assertion set against a workspace store the test owns.
- *
- * A `/mnt/<drive>` session resolves its distribution from the registration the dialog wrote,
- * and the CI runners have no WSL registry to fall back to — so a drive case that did not
- * supply its own entry would be measuring "this machine has no default distribution" rather
- * than the branch under test.
- * @param entries - the store contents, keyed by canonical Windows drive path.
- * @param run - the assertions to make while `DSH_HOME` points at them.
- */
-function withStore(entries: Record<string, { distro?: string; username?: string }>, run: () => void | Promise<void>): Promise<void> | void {
-  const previous = process.env.DSH_HOME
-  const home = mkdtempSync(join(tmpdir(), 'dsh-wsl-search-store-'))
-  writeFileSync(join(home, 'wsl-workspaces.json'), JSON.stringify(entries))
-  process.env.DSH_HOME = home
-  const restore = () => {
-    if (previous === undefined) delete process.env.DSH_HOME
-    else process.env.DSH_HOME = previous
-    rmSync(home, { recursive: true, force: true })
-  }
-  const outcome = run()
-  if (outcome instanceof Promise) return outcome.finally(restore)
-  restore()
 }
 
 describe('parseGrepRecords', () => {
@@ -343,7 +316,7 @@ describe('target and argv resolution', () => {
     assert.equal(resolveTarget('home/mille/ws', undefined), undefined, 'a relative cwd names no world')
   })
 
-  it('resolves a registered drive-letter workspace from its registration (issue #86)', () => {
+  it('resolves a registered drive-letter workspace from its registration (issue #86)', t => {
     // The reported shape: cwd `F:\TechEnergy\Code\Scanner`, registered because 9P cannot export
     // drvfs. The generated `search-wsl` row carries no `config:` block, so `configured` is
     // undefined here exactly as it is in a real session — the distribution can only come from the
@@ -351,24 +324,20 @@ describe('target and argv resolution', () => {
     // The path is synthetic on purpose: this cell measures string derivation, and a fixture folder
     // can only be created on the platform whose drive letters it names (the ubuntu runner has no
     // `F:`), which would make the reading platform-shaped rather than code-shaped.
-    withStore({ 'f:\\techenergy\\code\\scanner': { distro: 'Ubuntu-24.04', username: 'linte' } }, () => {
-      const target = resolveTarget('F:\\TechEnergy\\Code\\Scanner', undefined)
-      assert.equal(target?.distro, 'Ubuntu-24.04', 'the registered distribution, not whatever the registry calls default')
-      assert.equal(target?.linuxCwd, '/mnt/f/TechEnergy/Code/Scanner', 'the same translation the file tools apply')
-      assert.equal(target?.username, 'linte', 'the stored run-as user, symmetric with the UNC branch')
-    })
+    workspaceStore(t, { 'f:\\techenergy\\code\\scanner': { distro: 'Ubuntu-24.04', username: 'linte' } })
+    const target = resolveTarget('F:\\TechEnergy\\Code\\Scanner', undefined)
+    assert.equal(target?.distro, 'Ubuntu-24.04', 'the registered distribution, not whatever the registry calls default')
+    assert.equal(target?.linuxCwd, '/mnt/f/TechEnergy/Code/Scanner', 'the same translation the file tools apply')
+    assert.equal(target?.username, 'linte', 'the stored run-as user, symmetric with the UNC branch')
   })
 
-  it('keeps the distribution chain of its sibling providers for a drive cwd', () => {
-    withStore({ 'f:\\proj': { distro: 'Ubuntu-24.04' } }, () => {
-      // configured → stored entry → registry default, the order src/host/wsl-relay.ts walks, so
-      // `grep` searches the distribution the session's `bash` runs in.
-      assert.equal(resolveTarget('F:\\proj', 'Debian')?.distro, 'Debian', 'the row config wins over the registration')
-      assert.equal(resolveTarget('F:\\proj', '   ')?.distro, 'Ubuntu-24.04', 'a blank config is no config')
-      const stored = resolveTarget('F:\\proj', undefined)
-      assert.equal(stored?.linuxCwd, '/mnt/f/proj')
-      assert.equal('username' in (stored ?? {}), false, 'no stored user means the distribution default, stated by absence not by an empty string')
-    })
+  it('keeps the distribution chain of its sibling providers for a drive cwd', t => {
+    workspaceStore(t, { 'f:\\proj': { distro: 'Ubuntu-24.04' } })
+    assert.equal(resolveTarget('F:\\proj', 'Debian')?.distro, 'Debian', 'the row config wins over the registration')
+    assert.equal(resolveTarget('F:\\proj', '   ')?.distro, 'Ubuntu-24.04', 'a blank config is no config')
+    const stored = resolveTarget('F:\\proj', undefined)
+    assert.equal(stored?.linuxCwd, '/mnt/f/proj')
+    assert.equal('username' in (stored ?? {}), false, 'no stored user means the distribution default, stated by absence not by an empty string')
   })
 
   it('uses the configured or default distribution for a Linux-absolute cwd', () => {
@@ -379,6 +348,8 @@ describe('target and argv resolution', () => {
 
   it('maps a UNC target back to its Linux spelling', () => {
     assert.equal(linuxTarget('\\\\wsl.localhost\\Ubuntu\\home\\mille\\ws'), '/home/mille/ws')
+    assert.equal(linuxTarget('//wsl$/Ubuntu/home', 'ubuntu'), '/home')
+    assert.throws(() => linuxTarget('//wsl$/Alpine/home', 'Debian'), /Alpine.*Debian/)
     assert.equal(linuxTarget('src'), 'src')
     assert.equal(linuxTarget(undefined), '')
   })
@@ -488,30 +459,29 @@ describe('apply', () => {
     assert.doesNotThrow(() => apply(fakeContext({}), CONFIG))
   })
 
-  it('does not refuse a drive-letter session cwd (issue #86)', async () => {
+  it('does not refuse a drive-letter session cwd (issue #86)', async t => {
     // Where the defect actually surfaced: both tools threw `grep is only available in a WSL
     // workspace session` for a `/mnt/<drive>` session while `bash`, `read`, `write` and `edit` in
     // the same session worked. `wslPath` names a command that cannot start, so reaching the spawn
     // is observable without a distribution — and the assertion is about the refusal sentence, not
     // about search results.
-    return withStore({ 'f:\\techenergy\\code\\scanner': { distro: 'Ubuntu-24.04' } }, async () => {
-      const { ctx, tools } = registry()
-      // A command that cannot start is the point: the tools must reach the spawn
-      // instead of refusing the session, so no distribution is needed here.
-      apply(ctx, { ...CONFIG, wslPath: 'dsh-issue-86-no-such-command' })
-      const exec = { agent: { session: { header: { cwd: 'F:\\TechEnergy\\Code\\Scanner' } } }, signal: undefined }
-      for (const name of ['grep', 'glob']) {
-        let message = 'the call returned without reaching the spawn'
-        try {
-          await mustGet(tools, name).execute({ pattern: 'x' }, exec)
-          message = ''
-        } catch (error) {
-          message = (error as Error).message
-        }
-        assert.equal(message.includes('only available in a WSL workspace session'), false, `${name} refused a WSL drive workspace`)
-        assert.equal(message.includes('dsh-issue-86-no-such-command'), true, `${name} never reached the distribution spawn: ${message}`)
+    workspaceStore(t, { 'f:\\techenergy\\code\\scanner': { distro: 'Ubuntu-24.04' } })
+    const { ctx, tools } = registry()
+    // A command that cannot start is the point: the tools must reach the spawn
+    // instead of refusing the session, so no distribution is needed here.
+    apply(ctx, { ...CONFIG, wslPath: 'dsh-issue-86-no-such-command' })
+    const exec = { agent: { session: { header: { cwd: 'F:\\TechEnergy\\Code\\Scanner' } } }, signal: undefined }
+    for (const name of ['grep', 'glob']) {
+      let message = 'the call returned without reaching the spawn'
+      try {
+        await mustGet(tools, name).execute({ pattern: 'x' }, exec)
+        message = ''
+      } catch (error) {
+        message = (error as Error).message
       }
-    })
+      assert.equal(message.includes('only available in a WSL workspace session'), false, `${name} refused a WSL drive workspace`)
+      assert.equal(message.includes('dsh-issue-86-no-such-command'), true, `${name} never reached the distribution spawn: ${message}`)
+    }
   })
 
   it('mounts with schema defaults when the row carries no config at all', () => {
@@ -562,21 +532,20 @@ describe('apply', () => {
   })
 })
 
-it('linked checkout lookups inherit the workspace account but never switch users on a move', () => {
+it('linked checkout lookups inherit the workspace account but never switch users on a move', t => {
   const root = '\\\\wsl.localhost\\Ubuntu\\home\\sample'
   const tree = root + '\\.agents\\worktrees\\first'
   const other = root + '\\.agents\\worktrees\\second'
-  withStore({ [root]: { username: 'daemon' }, [other]: { username: 'nobody' } }, () => {
-    const session = { header: { cwd: root } }
-    let current = tree
-    const ctx = fakeContext({ workingDirectory: { get: () => current } })
-    assert.equal(resolveTarget(sessionDirectory(ctx, session), undefined, root)?.username, 'daemon')
-    assert.equal(resolveTarget(jobDirectory(tree, 'docs'), undefined, root)?.username, 'daemon')
-    assert.equal(resolveTarget(root + '\\ordinary-project', undefined)?.username, undefined)
-    current = other
-    assert.throws(() => sessionDirectory(ctx, session), /distribution or user/)
-    assert.throws(() => jobDirectory(tree, '../second'), /distribution or user/)
-  })
+  workspaceStore(t, { [root]: { username: 'daemon' }, [other]: { username: 'nobody' } })
+  const session = { header: { cwd: root } }
+  let current = tree
+  const ctx = fakeContext({ workingDirectory: { get: () => current } })
+  assert.equal(resolveTarget(sessionDirectory(ctx, session), undefined, root)?.username, 'daemon')
+  assert.equal(resolveTarget(jobDirectory(tree, 'docs'), undefined, root)?.username, 'daemon')
+  assert.equal(resolveTarget(root + '\\ordinary-project', undefined)?.username, undefined)
+  current = other
+  assert.throws(() => sessionDirectory(ctx, session), /distribution or user/)
+  assert.throws(() => jobDirectory(tree, '../second'), /distribution or user/)
 })
 
 const registered = '\\\\wsl.localhost\\Ubuntu\\home\\Project'
@@ -588,32 +557,31 @@ for (const [name, root, folder, ambient, configured] of [
   ['foreign host and configured distro', registered, '.agents/worktrees', 'Debian', 'Debian'],
   ['same distro, different host account', registered, 'trees', 'ubuntu', ''],
 ] as const) {
-  it('Git, persistent Bash and search agree on the checkout and user: ' + name, () => {
-    withStore({ [registered]: { username: 'daemon' } }, () => {
-      const saved = [process.env.DSH_WSL_DISTRO, process.env.DSH_WSL_USER]
-      try {
-        process.env.DSH_WSL_DISTRO = ambient
-        process.env.DSH_WSL_USER = ambient ? 'nobody' : ''
-        const tree = root + '/' + folder + '/topic'
-        const cwd = sessionDirectory(fakeContext({ workingDirectory: { get: () => tree } }), { header: { cwd: root } })
-        assert.equal(cwd, tree)
-        const git = worktreeCommand(tree, ['git', 'status'], {})
-        const bash = buildSessionSpec({ ...PROBE_CONFIG, distro: configured }, root, 'review', cwd)!
-        const search = resolveTarget(cwd, configured, root)!
-        const expected = ['ubuntu', 'daemon', '/home/Project/' + folder + '/topic']
-        for (const argv of [git, bash.argv]) {
-          const at = (flag: string) => argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined
-          assert.deepEqual([at('-d')?.toLowerCase(), at('-u'), at('--cd')], expected)
-        }
-        assert.deepEqual([search.distro.toLowerCase(), search.username, search.linuxCwd], expected)
-        assert.equal(bash.env.DSH_WSL_USER, 'daemon')
-      } finally {
-        for (const [i, key] of ['DSH_WSL_DISTRO', 'DSH_WSL_USER'].entries()) {
-          if (saved[i] === undefined) delete process.env[key]
-          else process.env[key] = saved[i]
-        }
+  it('Git, persistent Bash and search agree on the checkout and user: ' + name, t => {
+    workspaceStore(t, { [registered]: { username: 'daemon' } })
+    const saved = [process.env.DSH_WSL_DISTRO, process.env.DSH_WSL_USER]
+    try {
+      process.env.DSH_WSL_DISTRO = ambient
+      process.env.DSH_WSL_USER = ambient ? 'nobody' : ''
+      const tree = root + '/' + folder + '/topic'
+      const cwd = sessionDirectory(fakeContext({ workingDirectory: { get: () => tree } }), { header: { cwd: root } })
+      assert.equal(cwd, tree)
+      const git = worktreeCommand(tree, ['git', 'status'], {})
+      const bash = buildSessionSpec({ ...PROBE_CONFIG, distro: configured }, root, 'review', cwd)!
+      const search = resolveTarget(cwd, configured, root)!
+      const expected = ['ubuntu', 'daemon', '/home/Project/' + folder + '/topic']
+      for (const argv of [git, bash.argv]) {
+        const at = (flag: string) => argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined
+        assert.deepEqual([at('-d')?.toLowerCase(), at('-u'), at('--cd')], expected)
       }
-    })
+      assert.deepEqual([search.distro.toLowerCase(), search.username, search.linuxCwd], expected)
+      assert.equal(bash.env.DSH_WSL_USER, 'daemon')
+    } finally {
+      for (const [i, key] of ['DSH_WSL_DISTRO', 'DSH_WSL_USER'].entries()) {
+        if (saved[i] === undefined) delete process.env[key]
+        else process.env[key] = saved[i]
+      }
+    }
   })
 }
 
@@ -625,21 +593,20 @@ it('refuses a foreign explicit UNC target before translation for search, jobs an
   assert.equal(linuxTarget(alias, 'Ubuntu'), '/home/Project')
 })
 
-it('does not import a foreign ambient user into an unregistered UNC, or fold Linux case', () => {
-  withStore({ [registered]: { username: 'daemon' } }, () => {
-    const saved = [process.env.DSH_WSL_DISTRO, process.env.DSH_WSL_USER]
-    try {
-      process.env.DSH_WSL_DISTRO = 'Debian'
-      process.env.DSH_WSL_USER = 'nobody'
-      const other = alias.toLowerCase()
-      assert.equal(worktreeCommand(other, ['git', 'status'], {}).includes('-u'), false)
-      assert.equal(buildSessionSpec({ ...PROBE_CONFIG, distro: '' }, other)!.argv.includes('-u'), false)
-      assert.equal(resolveTarget(other, undefined)?.username, undefined)
-    } finally {
-      for (const [i, key] of ['DSH_WSL_DISTRO', 'DSH_WSL_USER'].entries()) {
-        if (saved[i] === undefined) delete process.env[key]
-        else process.env[key] = saved[i]
-      }
+it('does not import a foreign ambient user into an unregistered UNC, or fold Linux case', t => {
+  workspaceStore(t, { [registered]: { username: 'daemon' } })
+  const saved = [process.env.DSH_WSL_DISTRO, process.env.DSH_WSL_USER]
+  try {
+    process.env.DSH_WSL_DISTRO = 'Debian'
+    process.env.DSH_WSL_USER = 'nobody'
+    const other = alias.toLowerCase()
+    assert.equal(worktreeCommand(other, ['git', 'status'], {}).includes('-u'), false)
+    assert.equal(buildSessionSpec({ ...PROBE_CONFIG, distro: '' }, other)!.argv.includes('-u'), false)
+    assert.equal(resolveTarget(other, undefined)?.username, undefined)
+  } finally {
+    for (const [i, key] of ['DSH_WSL_DISTRO', 'DSH_WSL_USER'].entries()) {
+      if (saved[i] === undefined) delete process.env[key]
+      else process.env[key] = saved[i]
     }
-  })
+  }
 })

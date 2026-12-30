@@ -18,9 +18,7 @@
  *      and compared with the registry below. A new provider that decides the world cannot be added
  *      without a row, and a row cannot claim coverage no cell exercises.
  *
- * Two cells are known to disagree with the table. They are registered with the reason and the owning
- * ticket instead of being softened into the expectation: `REGISTERED_GAPS` must redden when the cell
- * starts agreeing, so a paid debt cannot be left declared (bidirectional red arithmetic).
+ * A registered gap must fail when the cell starts agreeing. Both historical gaps have closed.
  *
  * The fixture models a **session**, which is why the drive cells set `DSH_WSL_DISTRO`: the host's own
  * env contributor derives it from the same store (`src/index.ts` `shellEnv.register`), and a session
@@ -79,8 +77,8 @@ function outcome(value) {
  * distribution on this machine would answer a shape the session never had (`defaultDistroSync()` is
  * `undefined` on the Linux runner and a real name on a maintainer machine, which is not a reading).
  */
-function bashOf(cwd) {
-  const spec = buildSessionSpec({ ...PROBE_CONFIG, distro: '' }, cwd)
+function bashOf(cwd, distro = '') {
+  const spec = buildSessionSpec({ ...PROBE_CONFIG, distro }, cwd)
   if (spec === undefined) return { kind: 'refused' }
   const at = (flag) => {
     const index = spec.argv.indexOf(flag)
@@ -178,10 +176,6 @@ const REGISTERED_GAPS = new Map([
   // directions — so a new entry has to be earned by a real divergence, not by preference.
 ])
 
-
-
-
-
 /** Run one cell against one provider, with that shape's env in place. */
 async function run(shape, provider) {
   const saved = { ...process.env }
@@ -189,7 +183,7 @@ async function run(shape, provider) {
     for (const [key, value] of Object.entries(shape.sessionEnv)) process.env[key] = value
     process.env.DSH_HOME = home
     if (provider === 'search') return searchOf(shape.cwd, shape.configured)
-    if (provider === 'bash') return bashOf(shape.cwd)
+    if (provider === 'bash') return bashOf(shape.cwd, shape.configured)
     if (provider === 'terminal') return terminalOf(shape.cwd)
     if (provider === 'worktree') return worktreeOf(shape.cwd)
     return await skillsOf(shape.cwd)
@@ -254,30 +248,6 @@ test('every provider derives the same world for the same cwd, or refuses out lou
   assert.deepEqual(disagreements, [], `world decisions disagree:\n  ${disagreements.join('\n  ')}`)
 })
 
-test('a drive username travels only with its own distribution, even without session env', () => {
-  const saved = [process.env.DSH_WSL_DISTRO, process.env.DSH_WSL_USER]
-  try {
-    delete process.env.DSH_WSL_DISTRO
-    delete process.env.DSH_WSL_USER
-    const spec = buildSessionSpec(PROBE_CONFIG, DRIVE_CWD)
-    assert.deepEqual(spec.argv.slice(0, 5), ['wsl.exe', '-d', DRIVE_DISTRO, '-u', 'g1user'])
-    assert.equal(spec.env.DSH_WSL_DISTRO, DRIVE_DISTRO)
-    assert.equal(spec.env.DSH_WSL_USER, 'g1user')
-    process.env.DSH_WSL_DISTRO = DRIVE_DISTRO
-    process.env.DSH_WSL_USER = 'ambient'
-    const override = buildSessionSpec({ ...PROBE_CONFIG, distro: 'Configured' }, DRIVE_CWD)
-    assert.equal(override.argv.includes('-u'), false)
-    assert.equal(override.env.DSH_WSL_USER, undefined)
-    assert.equal(resolveTarget(DRIVE_CWD, 'Configured').username, undefined)
-    assert.equal(resolveTarget(DRIVE_CWD, DRIVE_DISTRO).username, 'g1user')
-  } finally {
-    for (const [i, key] of ['DSH_WSL_DISTRO', 'DSH_WSL_USER'].entries()) {
-      if (saved[i] === undefined) delete process.env[key]
-      else process.env[key] = saved[i]
-    }
-  }
-})
-
 test('the registry arithmetic bites in both directions', async () => {
   // Mutation control for the gate's own logic, in the shape `client-classnames` established: the table
   // is empty today (the two cells it used to carry were closed by the product change behind #101), so
@@ -305,6 +275,44 @@ test('the registry arithmetic bites in both directions', async () => {
   const drift = judge(shape, 'search', { kind: 'world', distro: DRIVE_DISTRO, linuxCwd: '/mnt/f/WRONG' })
   assert.equal(drift.length, 1, 'a provider answering a different Linux directory must redden')
   assert.match(drift[0], /linuxCwd/)
+})
+
+test('bash and search honor UNC, then tool config, then drive registration', () => {
+  for (const [cwd, config, distro, linuxCwd] of [
+    ['\\\\wsl.localhost\\Debian\\repo', 'Configured', 'Debian', '/repo'],
+    ['//wsl$/Debian/repo', 'Configured', 'Debian', '/repo'],
+    [DRIVE_CWD, 'Configured', 'Configured', '/mnt/f/TechEnergy/Code/Scanner'],
+    [DRIVE_CWD, '   ', DRIVE_DISTRO, '/mnt/f/TechEnergy/Code/Scanner'],
+    ['/repo', 'Configured', 'Configured', '/repo'],
+  ]) {
+    for (const resolve of [bashOf, searchOf]) {
+      assert.deepEqual(resolve(cwd, config), { kind: 'world', distro, linuxCwd }, resolve.name + ' ' + cwd)
+    }
+  }
+})
+
+test('a drive username travels only with its own distribution, even without session env', () => {
+  const saved = [process.env.DSH_WSL_DISTRO, process.env.DSH_WSL_USER]
+  try {
+    delete process.env.DSH_WSL_DISTRO
+    delete process.env.DSH_WSL_USER
+    const spec = buildSessionSpec(PROBE_CONFIG, DRIVE_CWD)
+    assert.deepEqual(spec.argv.slice(0, 5), ['wsl.exe', '-d', DRIVE_DISTRO, '-u', 'g1user'])
+    assert.equal(spec.env.DSH_WSL_DISTRO, DRIVE_DISTRO)
+    assert.equal(spec.env.DSH_WSL_USER, 'g1user')
+    process.env.DSH_WSL_DISTRO = DRIVE_DISTRO
+    process.env.DSH_WSL_USER = 'ambient'
+    const override = buildSessionSpec({ ...PROBE_CONFIG, distro: 'Configured' }, DRIVE_CWD)
+    assert.equal(override.argv.includes('-u'), false)
+    assert.equal(override.env.DSH_WSL_USER, undefined)
+    assert.equal(resolveTarget(DRIVE_CWD, 'Configured').username, undefined)
+    assert.equal(resolveTarget(DRIVE_CWD, DRIVE_DISTRO).username, 'g1user')
+  } finally {
+    for (const [i, key] of ['DSH_WSL_DISTRO', 'DSH_WSL_USER'].entries()) {
+      if (saved[i] === undefined) delete process.env[key]
+      else process.env[key] = saved[i]
+    }
+  }
 })
 
 test('the drive registration the session env reads is the one the store holds', async () => {
@@ -385,8 +393,8 @@ const WORLD_REGISTRY = [
   },
   {
     file: 'src/shell.ts',
-    why: 'the one-shot executor builds a host subprocess spec; tests/smoke.ts drives it under a real '
-      + 'distribution (drive workdir and Linux workdir cells), which is the reading this table cannot take offline',
+    why: 'tests/shell.test.ts captures the one-shot spawn, including the session-first fallback, user and '
+      + 'bridged environment. tests/smoke.ts drives the executor under a real distribution',
   },
   {
     file: 'src/host/wsl-relay.ts',
