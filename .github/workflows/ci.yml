@@ -155,50 +155,23 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
-      - run: npm ci
       - uses: actions/cache@v4
         with:
           path: ci/deps/node_modules
           key: pinned-deps-${{ runner.os }}-${{ hashFiles('ci/deps/package-lock.json') }}
-      - name: install pinned host packages into root links
-        run: node ci/install-pinned.mjs
-      - name: install pnpm for the isolated npm-host plugin manager
-        run: |
-          npm i -g pnpm@11
-          Push-Location $env:RUNNER_TEMP; pnpm --version; Pop-Location
-      # In the PR job, restoring the pnpm store took 39s and host preparation still
-      # took 106s (98s with an empty store, run 52539188026). Keep the host within
-      # this job for L3 and leave the nightly and release cache policies independent.
-      - name: provision WSL2 Ubuntu-24.04
+      - name: install root pins, isolated npm host and real Ubuntu WSL2 in parallel
+        id: prepare
+        run: ./acceptance/prepare-core.ps1
+      - name: provision Ubuntu-24.04 when direct import is unavailable
+        if: steps.prepare.outputs.imported != 'true'
         uses: Vampire/setup-wsl@v3
         with:
           distribution: Ubuntu-24.04
           set-as-default: 'true'
           use-cache: 'false'
-      - name: prepare the isolated host while pinning WSL2 and warming 9P
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $env:DSH_HOST_CACHE_ROOT = Join-Path $HOME '.dsh-acceptance-host-cache'
-          "DSH_HOST_CACHE_ROOT=$env:DSH_HOST_CACHE_ROOT" >> $env:GITHUB_ENV
-          $prepare = Start-Job -ArgumentList "$PWD" -ScriptBlock {
-            param($root)
-            $ErrorActionPreference = 'Stop'
-            Set-Location -LiteralPath $root
-            . ./acceptance/lib/host-env.ps1
-            . ./acceptance/lib/npm-host.ps1
-            $timer = [Diagnostics.Stopwatch]::StartNew()
-            $hostInfo = Get-AcceptanceNpmHost $root
-            "Isolated host $($hostInfo.Version) ready in $($timer.ElapsedMilliseconds) ms"
-          }
-          try {
-            ./acceptance/provision-wsl.ps1 -Distro Ubuntu-24.04 -WslVersion 2
-            if ($LASTEXITCODE) { throw "WSL provisioning failed ($LASTEXITCODE)" }
-            Receive-Job -Job $prepare -Wait -ErrorAction Stop
-            if ($prepare.State -ne 'Completed') { throw 'Isolated host setup failed' }
-          } finally {
-            Remove-Job -Job $prepare -Force
-          }
+      - name: verify the fallback kernel and default distribution and warm 9P
+        if: steps.prepare.outputs.imported != 'true'
+        run: ./acceptance/provision-wsl.ps1 -Distro Ubuntu-24.04 -WslVersion 2
       - name: Windows-only route coverage for the Ubuntu seam exclusions
         run: node tests/route-envelope.mjs
       - name: L2 real WSL boundary probes (including real ConPTY relay)
