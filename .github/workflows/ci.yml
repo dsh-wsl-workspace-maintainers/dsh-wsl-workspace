@@ -184,7 +184,7 @@ jobs:
       - name: L2 real WSL boundary and L3 real host integration probes
         run: |
           # L2 uses independent guest markers. L3 owns its web port, profile
-          # and app data. Both finish on the original default before import.
+          # and app data. Both run on the verified Ubuntu-24.04 default.
           $boundary = Start-Job -WorkingDirectory $PWD -ScriptBlock {
             $ErrorActionPreference = 'Stop'
             $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -206,10 +206,10 @@ jobs:
       - name: Finish native Windows worktrees and Forge
         if: "!cancelled() && (steps.prepare.outcome == 'success' || env.DSH_Native_PID != '')"
         run: ./acceptance/prepare-core.ps1 -Wait Native
-      # Only the disposable runner provisions a second distribution. Keep
-      # the existing L2 and L3 defaults untouched until those probes finish.
+      # Setup imports both verified images in order. If 24.04 needed
+      # setup-wsl, leave it as the sole guest until L2 and L3 finish.
       - name: Import the verified Ubuntu 22.04 image as the second WSL2 guest
-        if: steps.prepare.outputs.jammy == 'true'
+        if: steps.prepare.outputs.imported != 'true' && steps.prepare.outputs.jammy == 'true'
         run: |
           . ./acceptance/lib/ubuntu-image.ps1
           Import-UbuntuImage -Release '22.04'

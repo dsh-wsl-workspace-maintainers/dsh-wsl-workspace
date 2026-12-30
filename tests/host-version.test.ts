@@ -97,10 +97,22 @@ test('archiveCandidates derives the packaged host locations without duplicates',
   assert.deepEqual(archiveCandidates({}), [])
 })
 
-test('hostFamilyVersion reads a packaged host through its archive when nothing resolves', t => {
-  const { resources, execPath } = fixture(t)
-  assert.equal(hostFamilyVersion({ ...desktop, execPath, resourcesPath: resources(manifest(latest)), resolve: missing }), latest)
-})
+// Desktop treats an existing archive as authoritative. Vary its bytes
+// independently of profile resolution and build a fresh tree per case.
+for (const [scenario, archived, installed, expected, reason] of [
+  ['reads a packaged host through its archive when nothing resolves', manifest(latest), undefined, latest],
+  ['prefers the Electron archive over a profile-local copy', manifest(latest), stale, latest,
+    'the running archive wins over a stale profile copy'],
+  ['fails closed when an Electron archive exists but is unreadable', null, latest, undefined,
+    'the profile must never override an unreadable running archive'],
+  ['falls back to resolve on Electron when no archive exists', undefined, latest, latest],
+] as const) {
+  test('hostFamilyVersion ' + scenario, t => {
+    const { resources, profile, execPath } = fixture(t)
+    const resolve = installed ? profile(installed) : missing
+    assert.equal(hostFamilyVersion({ ...desktop, execPath, resolve, resourcesPath: resources(archived) }), expected, reason)
+  })
+}
 
 test('hostFamilyVersion prefers a resolved copy over the archive', t => {
   const { path, resources, profile } = fixture(t)
@@ -109,31 +121,12 @@ test('hostFamilyVersion prefers a resolved copy over the archive', t => {
   assert.equal(version, stale, 'a resolvable on-disk closure wins outside Electron')
 })
 
-test('hostFamilyVersion prefers the Electron archive over a profile-local copy', t => {
-  const { resources, profile, execPath } = fixture(t)
-  const resolve = profile(stale)
-  assert.equal(hostFamilyVersion({ ...desktop, execPath, resolve, resourcesPath: resources(manifest(latest)) }),
-    latest, 'the running archive wins over a stale profile copy')
-})
-
-test('hostFamilyVersion fails closed when an Electron archive exists but is unreadable', t => {
-  const { resources, profile, execPath } = fixture(t)
-  const resolve = profile(latest)
-  assert.equal(hostFamilyVersion({ ...desktop, execPath, resolve, resourcesPath: resources(null) }),
-    undefined, 'the profile must never override an unreadable running archive')
-})
-
 test('hostFamilyVersion does not fall through a malformed authoritative Electron archive', t => {
   const { path, resources } = fixture(t)
   const resourcesPath = resources(null, 'bad-resources')
   resources(manifest(latest), join('app', 'resources'))
   assert.equal(hostFamilyVersion({ ...desktop, resourcesPath, execPath: path('app', 'DeepSeek Harness.exe') }),
     undefined, 'the first existing archive is authoritative even when malformed')
-})
-
-test('hostFamilyVersion falls back to resolve on Electron when no archive exists', t => {
-  const { resources, profile, execPath } = fixture(t)
-  assert.equal(hostFamilyVersion({ ...desktop, execPath, resolve: profile(latest), resourcesPath: resources() }), latest)
 })
 
 test('hostFamilyVersion returns undefined when neither strategy names the family', t => {

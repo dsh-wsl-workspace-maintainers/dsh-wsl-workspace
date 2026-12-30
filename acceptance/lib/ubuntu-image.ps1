@@ -1,5 +1,5 @@
 # Only the disposable Windows runner downloads and registers guests. Keep
-# downloads independent of registration so L2/L3 see the original default.
+# downloads independent of registration so 24.04 can be imported first.
 function Get-UbuntuImage {
   param([ValidateSet('24.04', '22.04')][string]$Release)
   if ($Release -eq '24.04') {

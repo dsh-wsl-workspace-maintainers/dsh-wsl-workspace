@@ -150,6 +150,17 @@ function Invoke-Provision {
       if ($job.Name -eq 'jammy-download') {
         $ready = Receive-Job -Job $job -Wait -ErrorAction Stop
         if ($ready -isnot [bool]) { throw 'Missing Ubuntu 22.04 download result' }
+        # Register only after 24.04 is warm, while the isolated host is
+        # installing. P11 must see a stable list throughout its two reads.
+        if ($imported -and $ready) {
+          $timer.Restart()
+          Import-UbuntuImage -Release '22.04'
+          $list = (wsl.exe -l -v | Out-String).Replace([string][char]0, '')
+          if ($LASTEXITCODE -or $list -notmatch '(?m)^\s*\*\s+Ubuntu-24\.04\s+\S+\s+2\s*$') {
+            throw 'Expected Ubuntu-24.04 as the default WSL2 guest after importing Ubuntu'
+          }
+          "Second import completed in $($timer.ElapsedMilliseconds) ms, Ubuntu-24.04 still default"
+        }
       } else {
         Receive-Job -Job $job -Wait -ErrorAction Stop
       }

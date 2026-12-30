@@ -8,17 +8,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import {
-  canonicalWslUnc,
-  getWindowsWorkspace,
-  getWorkspaceUsername,
-  worktreeUsername,
-  listWorkspaceKeys,
-  listWorkspaceRecords,
-  registerWindowsWorkspace,
-  setWorkspaceUsername,
-  unregisterWorkspace,
+  canonicalWslUnc, getWindowsWorkspace, getWorkspaceUsername, listWorkspaceKeys, listWorkspaceRecords,
+  registerWindowsWorkspace, setWorkspaceUsername, unregisterWorkspace, worktreeUsername,
 } from '../src/shared/wsl-credentials.ts'
 import { canonicalWindowsPath } from '../src/shared/paths.ts'
+import { group, row } from './support/preset-source.ts'
 import { workspaceStore } from './support/workspace-store.ts'
 import { transformPresetForWsl, withoutSubagentDelegation } from '../src/host/variants.ts'
 
@@ -30,8 +24,8 @@ test('[invariant] every registered key shape round-trips through removal by any 
   for (const writeSpelling of driveAliases) {
     for (const removeSpelling of driveAliases) {
       registerWindowsWorkspace(writeSpelling, 'Ubuntu', undefined)
-      assert.deepEqual(listWorkspaceKeys(), [canonicalWindowsPath(writeSpelling)])
       const expected = canonicalWindowsPath(writeSpelling)
+      assert.deepEqual(listWorkspaceKeys(), [expected])
       assert.equal(unregisterWorkspace(removeSpelling), expected)
       assert.deepEqual(listWorkspaceKeys(), [], 'removal left a key behind')
       assert.equal(unregisterWorkspace(removeSpelling), null, 'removing an absent key is not idempotent')
@@ -86,85 +80,55 @@ test('[invariant] removing one workspace never removes another or throws on an u
 
 const SUBAGENT_PACKAGE = '@deepseek-ai/dsh-tool-subagent'
 
-/** Every active entry in the output that mounts the delegation package. */
-function mountedSubagents(rows: unknown): number {
-  if (rows === null || typeof rows !== 'object') return 0
-  if (Array.isArray(rows)) return rows.reduce<number>((sum, row) => sum + mountedSubagents(row), 0)
-  const entry = rows as { name?: unknown; config?: unknown }
-  return (entry.name === SUBAGENT_PACKAGE ? 1 : 0) + mountedSubagents(entry.config)
+// Walk config arrays and objects just as the two checks require. A group
+// can be marked by its flag or by name alone. Keep duplicate ids visible.
+type Entry = { id?: unknown; name?: unknown; group?: unknown; config?: unknown }
+function* entries(node: unknown, nested = false): Generator<Entry & { bystander: boolean }> {
+  if (!node || typeof node !== 'object') return
+  if (Array.isArray(node)) {
+    for (const child of node) yield* entries(child, nested)
+    return
+  }
+  const entry = node as Entry
+  const isGroup = entry.group === true || entry.name === 'cordis:group'
+  yield { id: entry.id, name: entry.name, bystander: nested && !isGroup && entry.name !== SUBAGENT_PACKAGE }
+  yield* entries(entry.config, nested || isGroup)
 }
 
 test('[invariant] delegation filtering removes nested mounts without orphaning group bystanders or eating data', () => {
   // Bystanders declare a dependency on the service the delegation rows provide; keeping them while
   // dropping only the delegation rows is the half-drop that tears down the whole composition.
   const bystander = (id: string) => ({ id, name: `@deepseek-ai/${id}`, config: { service: 'subagents' } })
-  const shapes: Array<{ label: string; row: Record<string, unknown> }> = [
-    { label: 'top-level', row: { id: `top-subagent`, name: SUBAGENT_PACKAGE } },
-    { label: 'one group (flag)', row: { id: 'g1', name: 'cordis:group', group: true, config: [
-      bystander('dsh-workflow-ptc'), { id: 's1', name: SUBAGENT_PACKAGE }, bystander('dsh-tool-subagent-control'),
-    ] } },
-    { label: 'one group (name only)', row: { id: 'g2', name: 'cordis:group', config: [
-      { id: 's2', name: SUBAGENT_PACKAGE }, bystander('dsh-tool-workflow'),
-    ] } },
-    { label: 'two levels deep', row: { id: 'outer', name: 'cordis:group', group: true, config: [
-      bystander('outer-sibling'), { id: 'inner', name: 'cordis:group', config: [
-        { id: 's3', name: SUBAGENT_PACKAGE }, bystander('inner-sibling'),
-      ] },
-    ] } },
-  ]
-
-  for (const { label, row } of shapes) {
+  const mount = (id: string) => ({ id, name: SUBAGENT_PACKAGE })
+  const named = (id: string, ...config: object[]) => ({ id, name: 'cordis:group', config })
+  const flagged = (id: string, ...rows: object[]) => ({ ...named(id, ...rows), group: true })
+  const shapes = {
+    'top-level': mount('top-subagent'),
+    'one group (flag)': flagged('g1', bystander('dsh-workflow-ptc'), mount('s1'), bystander('dsh-tool-subagent-control')),
+    'one group (name only)': named('g2', mount('s2'), bystander('dsh-tool-workflow')),
+    'two levels deep': flagged('outer', bystander('outer-sibling'), named('inner', mount('s3'), bystander('inner-sibling'))),
+  }
+  for (const [label, row] of Object.entries(shapes)) {
     const ordinary = { id: `ordinary-${label}`, name: '@me/ordinary', config: { note: `mentions ${SUBAGENT_PACKAGE} as text` } }
+    const original = new Set([...entries(row)].filter(e => e.bystander && typeof e.id === 'string').map(e => e.id))
     const out = withoutSubagentDelegation([ordinary, row])
-    assert.equal(mountedSubagents(out), 0, `${label}: a live delegation mount survived filtering`)
+    const result = [...entries(out)]
+    assert.equal(result.filter(e => e.name === SUBAGENT_PACKAGE).length, 0, `${label}: a live delegation mount survived filtering`)
     assert.ok(out.some(entry => (entry as { id?: string }).id === ordinary.id), `${label}: ordinary entry was removed`)
 
     // Any surviving bystander must sit inside the complete original group, never alone.
-    const originalById = new Map<string, number>()
-    const collect = (node: unknown, inGroup = false): void => {
-      if (node === null || typeof node !== 'object') return
-      if (Array.isArray(node)) { node.forEach(item => collect(item, inGroup)); return }
-      const e = node as { id?: string; name?: unknown; group?: unknown; config?: unknown }
-      const isGroup = e.group === true || e.name === 'cordis:group'
-      if (inGroup && typeof e.id === 'string' && !isGroup && e.name !== SUBAGENT_PACKAGE) {
-        originalById.set(e.id, (originalById.get(e.id) ?? 0) + 1)
-      }
-      collect(e.config, isGroup || inGroup)
-    }
-    collect(row)
-    const surviving = new Map<string, number>()
-    const countSurviving = (node: unknown): void => {
-      if (node === null || typeof node !== 'object') return
-      if (Array.isArray(node)) { node.forEach(countSurviving); return }
-      const e = node as { id?: string; name?: unknown; config?: unknown }
-      if (typeof e.id === 'string' && e.name !== SUBAGENT_PACKAGE && originalById.has(e.id)) {
-        surviving.set(e.id, (surviving.get(e.id) ?? 0) + 1)
-      }
-      countSurviving(e.config)
-    }
-    countSurviving(out)
-    const totalSurviving = [...surviving.values()].reduce((a, b) => a + b, 0)
-    assert.ok(totalSurviving === 0 || totalSurviving === originalById.size,
-      `${label}: partial group survived (kept ${totalSurviving} of ${originalById.size} bystanders)`)
+    const kept = result.filter(e => e.name !== SUBAGENT_PACKAGE && original.has(e.id))
+    const ids = new Set(kept.map(e => e.id))
+    assert.ok(!kept.length || (kept.length === original.size && ids.size === original.size && kept.every(e => e.bystander)),
+      label + ': partial group survived (kept ' + kept.length + ' of ' + original.size + ' bystanders): ' + [...ids].join(', '))
   }
 })
 
 test('[invariant] the text composition channel and parsed filter agree on nested groups and quoted names', () => {
   const shell = 'D:/plugin/lib/shell.js'
   const fsPath = 'D:/plugin/lib/fs.js'
-  const source = [
-    '- id: delegation',
-    '  name: cordis:group',
-    '  group: true',
-    '  config:',
-    '    - id: "tool-subagent"',
-    `      name: '${SUBAGENT_PACKAGE}'`,
-    '    - id: tool-workflow',
-    "      name: '@deepseek-ai/dsh-tool-workflow'",
-    '- id: keep-me',
-    "  name: '@me/ordinary'",
-    '',
-  ].join('\n')
+  const nested = row('"tool-subagent"', '', 'tool-subagent') + '\n' + row('tool-workflow')
+  const source = group('delegation', '', nested) + "\n- id: keep-me\n  name: '@me/ordinary'\n"
   const out = transformPresetForWsl(source, shell, fsPath, undefined, undefined, undefined, undefined, {
     dropSubagentDelegation: true,
   })
@@ -174,19 +138,16 @@ test('[invariant] the text composition channel and parsed filter agree on nested
 })
 
 test('[invariant] path canonicalisers are idempotent and fold drive case to one key', () => {
-  for (const alias of ['D:\\Proj\\Sub\\', 'd:/proj/sub', 'D:\\PROJ\\SUB']) {
-    const once = canonicalWindowsPath(alias)
-    assert.notEqual(once, null, `${alias} should be a canonical drive path`)
-    assert.equal(canonicalWindowsPath(once!), once, 'canonicalWindowsPath is not idempotent')
-  }
-  for (const alias of [
-    '\\\\wsl.localhost\\Ubuntu\\home\\u\\proj',
-    '//wsl.localhost/Ubuntu/home/u/proj/',
-    '\\\\wsl$\\Ubuntu\\home\\u\\proj',
-  ]) {
-    const once = canonicalWslUnc(alias)
-    assert.notEqual(once, null, `${alias} should be a canonical UNC key`)
-    assert.equal(canonicalWslUnc(once!), once, 'canonicalWslUnc is not idempotent')
+  const drives = ['D:\\Proj\\Sub\\', 'd:/proj/sub', 'D:\\PROJ\\SUB']
+  const shares = ['\\\\wsl.localhost\\Ubuntu\\home\\u\\proj', '//wsl.localhost/Ubuntu/home/u/proj/', '\\\\wsl$\\Ubuntu\\home\\u\\proj']
+  for (const [canonical, aliases, kind] of [
+    [canonicalWindowsPath, drives, 'drive path'], [canonicalWslUnc, shares, 'UNC key'],
+  ] as const) {
+    for (const alias of aliases) {
+      const once = canonical(alias)
+      assert.notEqual(once, null, alias + ' should be a canonical ' + kind)
+      assert.equal(canonical(once!), once, canonical.name + ' is not idempotent')
+    }
   }
 })
 
