@@ -92,6 +92,15 @@ test('legacy drive keys remain usable without discarding conflicting registratio
   assert.equal(unregisterWorkspace(old), old)
   assert.deepEqual(getWindowsWorkspace(key), { distro: 'Debian' })
   assert.deepEqual(listWorkspaceKeys(), [key])
+  const other = 'd:\\\\\\projects\\demo'
+  writeFileSync(file, JSON.stringify({ [old]: entry, [other]: { distro: 'Debian' } }))
+  assert.equal(getWindowsWorkspace(key), undefined)
+  assert.throws(() => registerWindowsWorkspace(key, 'Ubuntu', undefined), /duplicate drive alias/)
+  assert.throws(() => unregisterWorkspace(key), /duplicate drive alias/)
+  assert.deepEqual(listWorkspaceKeys(), [old, other])
+  assert.equal(unregisterWorkspace(other), other)
+  assert.deepEqual(getWindowsWorkspace(key), entry)
+  assert.deepEqual(listWorkspaceKeys(), [key])
 })
 
 test('[invariant] removing one workspace never removes another or throws on an unknown path', t => {

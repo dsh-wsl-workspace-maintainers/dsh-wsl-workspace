@@ -264,6 +264,20 @@ export function canonicalWindowsPath(path: string): string | null {
   return `${(match[1] ?? '').toLowerCase()}:\\${rest}`
 }
 
+/** Resolve drive registrations identically on the host and in the browser.
+ * An exact key wins. A lone legacy spelling is usable, competing ones are not. */
+export function preferredDrivePaths(paths: Iterable<string>): Map<string, string | null> {
+  const selected = new Map<string, string | null>()
+  for (const path of paths) {
+    const key = canonicalWindowsPath(path)
+    if (key === null) continue
+    const previous = selected.get(key)
+    if (previous === key || previous === path) continue
+    selected.set(key, path === key || previous === undefined ? path : null)
+  }
+  return selected
+}
+
 /** Distribution names are case-insensitive. An unknown distro cannot identify a workspace. */
 export function sameDistro(left: string | undefined, right: string | undefined): boolean {
   return !!left && left.toLowerCase() === right?.toLowerCase()
