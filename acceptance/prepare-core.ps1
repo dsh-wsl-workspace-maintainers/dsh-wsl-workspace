@@ -39,13 +39,16 @@ function Install-Ubuntu {
 $timer = [Diagnostics.Stopwatch]::StartNew()
 $jobs = @()
 try {
+  # Receive-Job -ErrorAction Stop treats native stderr (including npm
+  # deprecation notices) as PowerShell failures. Preserve the text and
+  # check each native exit code in the worker that owns it.
   $jobs += Start-Job -Name host-install -WorkingDirectory $root -ScriptBlock {
     $ErrorActionPreference = 'Stop'
-    npm.cmd i -g pnpm@11 --no-audit --no-fund
+    npm.cmd i -g pnpm@11 --no-audit --no-fund 2>&1 | Out-String -Stream
     if ($LASTEXITCODE) { throw 'pnpm installation failed' }
     Push-Location $env:RUNNER_TEMP
     try {
-      pnpm.cmd --version
+      pnpm.cmd --version 2>&1 | Out-String -Stream
       if ($LASTEXITCODE) { throw 'pnpm unavailable' }
     } finally { Pop-Location }
     . ./acceptance/lib/host-env.ps1
@@ -56,9 +59,9 @@ try {
   }
   $jobs += Start-Job -Name root-install -WorkingDirectory $root -ScriptBlock {
     $ErrorActionPreference = 'Stop'
-    npm.cmd ci
+    npm.cmd ci 2>&1 | Out-String -Stream
     if ($LASTEXITCODE) { throw 'npm ci failed' }
-    node ci/install-pinned.mjs
+    node ci/install-pinned.mjs 2>&1 | Out-String -Stream
     if ($LASTEXITCODE) { throw 'Pinned host installation failed' }
   }
   $imported = Install-Ubuntu
