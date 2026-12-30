@@ -22,6 +22,7 @@ const LINUX_CWD = LINUX_HOME.replaceAll('\\', '/')
 const PROBE_FILE = '/tmp/w92-changes-probe.txt'
 
 const { add, agent, arm: run, control, makeSession, realmOf, report, scratchRepo } = await consumerProbe({
+  sessionId: 'session-w92',
   tag: 'w92', workspaceRoot: UNC_CWD, scratch: SCRATCH, finish,
   label: 'W92-RC2-CONSUMERS',
   summary: ' — the rc.2 consumers, called, and the realm each holds',
@@ -29,7 +30,6 @@ const { add, agent, arm: run, control, makeSession, realmOf, report, scratchRepo
 })
 
 const arm = (name, rows, measure, inside) => run(name, rows, measure, { inside })
-agent.session = makeSession('session-w92', UNC_CWD)
 const working = row('working-directory', '@deepseek-ai/dsh-working-directory')
 
 await arm('wd', working, async (ctx, loader) => {
@@ -175,7 +175,7 @@ await arm('worktree', [
     add('worktree-call', false, message(error))
     return
   }
-  const wtAgent = { ...agent, id: 'agent-w92-git', session: makeSession('session-w92-git', winCwd) }
+  const wtAgent = { ...agent, id: 'agent-w92-git', session: await makeSession('session-w92-git', winCwd) }
   try {
     const created = await within(worktrees.create(wtAgent, { name: 'w92-probe' }, AbortSignal.timeout(40_000)), 60_000, 'worktrees.create')
     add('worktree-call', true, `create() returned ${JSON.stringify(created).slice(0, 220)} · the checkout exists on disk = ${existsSync(String(created?.path ?? ''))}`)
@@ -226,7 +226,7 @@ await arm('worktree-in-world', working, async (ctx, loader) => {
   }
   add('worktree-path-shape', true, `our isolated fs answers ${JSON.stringify(shaped)} for the repo directory · ${control}`
     + ' · this is the string a host package launches git with when it lives inside wsl-world')
-  const wtAgent = { ...agent, id: 'agent-w92-git-wt', session: makeSession('session-w92-git-wt', winCwd) }
+  const wtAgent = { ...agent, id: 'agent-w92-git-wt', session: await makeSession('session-w92-git-wt', winCwd) }
   // Unexpected success invalidates the premise that a Linux cwd prevents launch.
   try {
     const created = await within(worktrees.create(wtAgent, { name: 'w92-confine-probe' }, AbortSignal.timeout(40_000)), 60_000, 'worktrees.create')

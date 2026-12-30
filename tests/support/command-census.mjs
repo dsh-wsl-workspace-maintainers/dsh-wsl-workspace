@@ -5,6 +5,7 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { repoRoot } from './host-closure.mjs'
+import { sessionPackages, toolPackages } from './profile-fixture.mjs'
 import { shellProfile, DISTRO } from './shell-profile.mjs'
 
 const scenario = (shape, name, command, evidence) => ({ shape, name, command, ...evidence })
@@ -129,8 +130,7 @@ try {
   // Mount the session tool last. The host one-shot tool claims the same name.
   const { ctx, shutdown } = await shellProfile('w51c', '.w51c-', [
     ['shell-env', '@deepseek-ai/dsh-shell-env'],
-    ['tools', '@deepseek-ai/dsh-tools'],
-    ['system-prompt', '@deepseek-ai/dsh-system-prompt'],
+    ...sessionPackages, ...toolPackages,
   ])
   const sessionTool = await import(pathToFileURL(join(repoRoot, 'lib', 'wsl-bash-tool.js')).href)
   const previous = ctx.tools?.get?.('bash')

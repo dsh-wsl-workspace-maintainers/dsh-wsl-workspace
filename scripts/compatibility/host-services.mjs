@@ -1,36 +1,95 @@
-// The host services a hand-built context has to supply before a host tool can be driven at all.
-//
-// WHY THIS EXISTS. `@deepseek-ai/dsh-tool-bash` grew a required service in 0.2.1-rc.2: its foreground
-// path now reads `const cwd = exec.agent === void 0 ? void 0 : await ctx.workingDirectory.ensure(
-// exec.agent, exec.signal)` before building the request. A context assembled by these drivers mounts
-// `dsh-shell-env`, `dsh-tools`, `dsh-system-prompt` and an executor, and nothing provides
-// `workingDirectory`, so every host-arm call died on `Cannot read properties of undefined (reading
-// 'ensure')` — and in the parity driver that turned the *control* into a throw, which would have made
-// every "differs" reading measure our harness instead of the two tools (measured on the 0.2.1-rc.2 CI
-// frame, 2026-10-19: `bash-parity-real: RED` with all four host arms returning `{"kind":"threw"}`).
-//
-// Mounting the real `@deepseek-ai/dsh-working-directory` is not what these contexts can do: it injects
-// `fs`, `sessionProjections` and `systemPrompt`, and the parity arms deliberately compare the *shell*
-// plane with no filesystem provider of the product's shape. So this supplies the one method the tool
-// calls, answering with the session's own directory — which is what an untouched session carries in the
-// product, and what `resolveWorkdir` fell back to before the field existed. The arms stay honest
-// because the drivers assert a foreground result comes back: if this stub ever stops being equivalent,
-// the host arm throws and the gate reddens instead of comparing against a corpse.
-/**
- * Provide `workingDirectory` on a context, returning the session's own cwd the way an unmodified
- * session reports it.
- * @param ctx - the hand-built cordis context, before the host tool is applied.
- * @param sessionCwd - the cwd these drivers give the session (a WSL UNC path, or a Linux path).
- */
-export function provideWorkingDirectory(ctx, sessionCwd) {
-  const provided = ctx.provide?.('workingDirectory', {
-    // The product's service returns the directory the session is *currently* in; these drivers never
-    // move it behind the session header, so the header is the answer.
-    ensure: async (agent) => agent?.session?.header?.cwd ?? agent?.session?.cwd ?? sessionCwd,
-    directory: (agent) => agent?.session?.header?.cwd ?? agent?.session?.cwd ?? sessionCwd,
-    dispose: async () => {},
-  })
-  if (provided === undefined && ctx.workingDirectory === undefined) {
-    throw new Error('provideWorkingDirectory: this cordis gives no handle on the service — the host arm would throw on `ensure`')
+// A fresh Cordis context per arm. The host now separates session storage,
+// projections, tool contributions and the registry that exposes them.
+import { Context } from '@deepseek-ai/cordis'
+import { hostModule, repoRoot } from '../../tests/support/host-closure.mjs'
+import { detachedSession, sessionPackages, toolPackages } from '../../tests/support/profile-fixture.mjs'
+import { load, plane } from './plane.mjs'
+
+export const distro = process.env.WSL_COMPAT_DISTRO ?? 'Ubuntu'
+export const username = process.env.WSL_COMPAT_USER ?? 'root'
+export const linuxHome = username === 'root' ? '/root' : `/home/${username}`
+export const sessionCwd = `\\\\wsl.localhost\\${distro}${linuxHome.replaceAll('/', '\\')}`
+export const frame = () => `plane=${plane()}, distro=${distro}, user=${username}`
+
+export function observations() {
+  const results = []
+  function check(name, pass, detail) {
+    results.push({ name, pass: pass === true })
+    console.log(`  ${pass === true ? 'PASS' : 'FAIL'} ${name}${detail === undefined ? '' : ' — ' + detail}`)
   }
+  return { results, check, passed: () => results.filter(r => r.pass).length }
+}
+
+// A resolved fiber can still be waiting for injections. Report that plugin
+// here, before a missing registry looks like a difference between tools.
+export async function mount(ctx, name, config) {
+  const { namespace } = await hostModule(name)
+  const fiber = ctx.plugin(namespace.default ?? namespace, config)
+  await fiber
+  if (fiber.state !== 2) throw new Error(`${name} did not activate (state ${fiber.state})`)
+}
+
+export async function hostContext() {
+  const ctx = new Context()
+  await mount(ctx, '@deepseek-ai/dsh-subprocess-local')
+  await mount(ctx, '@deepseek-ai/dsh-shell-env')
+  for (const [, name] of [...sessionPackages, ...toolPackages]) await mount(ctx, name)
+  await mount(ctx, '@deepseek-ai/dsh-fs-local')
+  await mount(ctx, '@deepseek-ai/dsh-working-directory')
+  return ctx
+}
+
+export async function ownerOf(ctx, id, cwd = sessionCwd) {
+  return { id, ctx, session: await detachedSession(ctx, id, cwd) }
+}
+
+export async function shellExecutor() {
+  const mod = await load('shell')
+  return mod.default ?? mod.WslShellExecutor
+}
+
+export async function mountShell(ctx, executor, timeoutMs, maxSpillBytes) {
+  await ctx.plugin(executor, {
+    cwd: sessionCwd, distro, username, timeoutMs, maxTimeoutMs: 60_000,
+    maxOutputBytes: 64 * 1024, maxSpillBytes, graceMs: 500,
+  })
+}
+
+export async function oneShot(executor, id, maxSpillBytes) {
+  const ctx = await hostContext()
+  await mountShell(ctx, executor, 30_000, maxSpillBytes)
+  await mount(ctx, '@deepseek-ai/dsh-tool-bash')
+  return { ctx, owner: await ownerOf(ctx, id) }
+}
+
+// Enter through ctx.plugin. Direct apply() bypasses the product's injection
+// checks, which once let a missing subprocess dependency pass every probe.
+export async function mountSession(ctx, config = {}) {
+  const mod = await load('wsl-bash-tool')
+  const fiber = ctx.plugin(mod.default ?? mod, { ...mod.PROBE_CONFIG, distro, username, ...config })
+  await fiber
+  return { fiber, tool: ctx.tools.get('bash') }
+}
+
+export function render(tool, args, result) {
+  return (tool.output?.render?.(args, result) ?? []).map(part => String(part?.text ?? '')).join('')
+}
+
+// Both real PTY arms start in /tmp. The distribution's default user may
+// have no access to /root. The relay reads workspace identity from the store.
+export async function terminalHost(id, options = {}) {
+  const ctx = await hostContext()
+  const cwd = `\\\\wsl.localhost\\${distro}\\tmp`
+  const owner = await ownerOf(ctx, id, cwd)
+  await mount(ctx, '@deepseek-ai/dsh-agent')
+  await ctx.agents.register(owner)
+  await mount(ctx, '@deepseek-ai/dsh-sandbox-policy', { mode: 'danger-full-access', workspaceRoot: cwd })
+  await mount(ctx, '@deepseek-ai/dsh-terminal')
+  const { resolveRelayNode } = await import('../../src/shared/relay-node.ts')
+  const relay = await resolveRelayNode()
+  await mount(ctx, '@deepseek-ai/dsh-terminal-bash', {
+    backendType: 'wsl', shellDialect: 'bash', shellPath: relay?.path ?? process.execPath,
+    shellArgs: [`${repoRoot}/lib/wsl-relay.js`], ...options,
+  })
+  return { ctx, owner, cwd }
 }

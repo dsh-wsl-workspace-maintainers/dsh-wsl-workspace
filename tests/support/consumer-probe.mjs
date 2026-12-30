@@ -6,12 +6,12 @@ import { join } from 'node:path'
 import { canonicalUrl, hostFile, mountedRow } from './host-closure.mjs'
 import {
   composition, detachedSession, message, overlay, pluginRow, profileDir,
-  sandboxRows, sessionWorld, snapshot, webConfig, within, worldRows,
+  sandboxRows, sessionWorld, snapshot, toolPackages, webConfig, within, worldRows,
 } from './profile-fixture.mjs'
 
 export const entryOf = (loader, id) => [...loader.entries()].find(entry => entry.options.id === id)
 
-export async function consumerProbe({ tag, label, summary, skip, scratch, finish, workspaceRoot: root, cleanup = () => {} }) {
+export async function consumerProbe({ tag, label, summary, skip, scratch, finish, workspaceRoot: root, sessionId, cleanup = () => {} }) {
   const rows = []
   const add = (id, ok, detail) => rows.push({ id, ok, detail })
   const filter = `${tag.toUpperCase()}_ONLY`
@@ -40,14 +40,12 @@ export async function consumerProbe({ tag, label, summary, skip, scratch, finish
   const { runProfile } = await import(canonicalUrl(boot))
   const load = name => import(canonicalUrl(hostFile(name)))
   const { createLaunchEnvironmentSnapshot } = await load('@deepseek-ai/dsh-launch-environment')
-  const sessions = await load('@deepseek-ai/dsh-session')
   const cordis = await load('@deepseek-ai/cordis')
   const isolate = (cordis.default ?? cordis).Context.isolate ?? Symbol.for('cordis.isolate')
   const world = worldRows(await sessionWorld(composition(preset)), undefined, 'the generator emitted no wsl-world group')
 
   const profileRows = (mode, workspaceRoot) => [
-    ...mountedRow('system-prompt', '@deepseek-ai/dsh-system-prompt'),
-    ...mountedRow('tools', '@deepseek-ai/dsh-tools'),
+    ...toolPackages.flatMap(([id, name]) => mountedRow(id, name)),
     ...sandboxRows(mode, workspaceRoot),
     ...mountedRow('webserver', '@deepseek-ai/dsh-host-webserver'), ...webConfig,
     ...pluginRow,
@@ -64,25 +62,31 @@ export async function consumerProbe({ tag, label, summary, skip, scratch, finish
     const home = mkdtempSync(join(scratch, `home-${label}-`))
     const profile = tag + label.replace(/[^a-z0-9]/gi, '')
     profileDir(home, profile)
-    const base = fixed ?? profileRows(mode, workspaceRoot)
-    const patch = overlay(home, [
-      ...base, ...world,
-      ...inside.flatMap(([id, path]) => [`        - id: ${id}`, `          name: '${path}'`]),
-      ...extraRows,
-    ])
-    const environment = snapshot(home, createLaunchEnvironmentSnapshot)
     let handle
     try {
+      // Resolve optional providers after filtering. A missing Office package
+      // must fail its own arm without swallowing the three preceding reports.
+      const patch = overlay(home, [
+        ...(fixed ?? profileRows(mode, workspaceRoot)), ...world,
+        ...inside.flatMap(([id, path]) => [`        - id: ${id}`, `          name: '${path}'`]),
+        ...(typeof extraRows === 'function' ? extraRows() : extraRows),
+      ])
+      const environment = snapshot(home, createLaunchEnvironmentSnapshot)
       handle = await within(runProfile({ environment, profile, patchFiles: [patch], args: [] }), 150_000, `${label} profile boot`)
       const loader = handle.ctx.get('loader')
       if (loader === undefined) throw new Error('no loader service on the booted context')
       await within(loader.await(), 90_000, `${label} loader settle`)
+      agent.ctx = handle.ctx
+      agent.session = await makeSession(sessionId, root ?? workspaceRoot)
       await measure(handle.ctx, loader, home)
     } catch (error) {
       add(`arm:${label}`, false, `did not settle: ${message(error).slice(0, 220)}`)
     } finally {
       try {
-        if (handle?.shutdown !== undefined) await within(handle.shutdown(), 20_000, `${label} shutdown`)
+        if (handle?.shutdown) {
+          const stop = typeof handle.shutdown === 'function' ? handle.shutdown() : handle.shutdown.shutdown(0)
+          await within(stop, 20_000, `${label} shutdown`)
+        }
       } catch { /* Keep the arm's result even if shutdown fails. */ }
     }
   }
@@ -120,18 +124,7 @@ export async function consumerProbe({ tag, label, summary, skip, scratch, finish
     return cwd.replaceAll('\\', '/')
   }
 
-  // The working-directory service checks liveness through the agent's own fiber.
-  const agent = {
-    id: `agent-${tag}`,
-    ctx: {
-      fiber: { assertActive: () => {} },
-      on: () => () => {},
-      effect(fn) {
-        try { fn?.() } catch { /* no lifecycle here */ }
-        return () => {}
-      },
-    },
-  }
-  const makeSession = (id, cwd) => detachedSession(sessions, id, cwd)
+  const agent = { id: `agent-${tag}` }
+  const makeSession = (id, cwd) => detachedSession(agent.ctx, id, cwd)
   return { add, agent, arm, control, makeSession, realmOf, report, scratchRepo }
 }

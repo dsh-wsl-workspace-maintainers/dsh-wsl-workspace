@@ -2,7 +2,7 @@
 // importing one class and mounting a second copy breaks instanceof on Windows.
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { canonicalUrl, mountedRow, repoRoot } from './host-closure.mjs'
+import { canonicalUrl, hostModule, mountedRow, repoRoot } from './host-closure.mjs'
 
 export const libPath = file => join(repoRoot, 'lib', file).replaceAll('\\', '/')
 export const message = error => String(error?.message ?? error ?? 'unknown')
@@ -57,7 +57,7 @@ export function sandboxRows(mode, workspaceRoot) {
   return [
     ...mountedRow('subprocess-local', '@deepseek-ai/dsh-subprocess-local'),
     ...mountedRow('fs-local', '@deepseek-ai/dsh-fs-local'),
-    ...mountedRow('session-projection', '@deepseek-ai/dsh-session-projection'),
+    ...sessionRows(),
     ...mountedRow('sandbox-policy', '@deepseek-ai/dsh-sandbox-policy'),
     '      config:',
     `        mode: ${mode}`,
@@ -94,8 +94,24 @@ export function worldRows(generated, mutate = lines => lines, missing = 'the gen
   return mutate(lines.slice(start)).filter(line => line.trim()).map(line => `    ${line}`)
 }
 
-// The store is the default export on older hosts. Only the named Session has the
-// real detached API (snapshotEvents, frozen header, etc.) used by the file tools.
-export function detachedSession({ Session, SESSION_FORMAT_VERSION }, id, cwd) {
-  return Session.create(id, undefined, { version: SESSION_FORMAT_VERSION, id, createdAt: Date.now(), isSeeded: false, cwd })
+// Each boot owns its data and projections. Reusing a Session after shutdown
+// leaves it bound to an expired service, even when the next profile is identical.
+export const sessionPackages = [
+  ['session-data', '@deepseek-ai/dsh-session-data-persisted'],
+  ['session-store', '@deepseek-ai/dsh-session-store'],
+  ['session-projection', '@deepseek-ai/dsh-session-projection'],
+]
+// ToolsService only stores contributions. Registration alone does not
+// select a dispatcher on 0.3, even when every plugin reports active.
+export const toolPackages = [
+  ['system-prompt', '@deepseek-ai/dsh-system-prompt'],
+  ['tools', '@deepseek-ai/dsh-tools'],
+  ['native-registry', '@deepseek-ai/dsh-tool-registry-native'],
+]
+export const sessionRows = () => sessionPackages.flatMap(([id, name]) => mountedRow(id, name))
+
+export async function detachedSession(ctx, id, cwd) {
+  const { namespace: { Session } } = await hostModule('@deepseek-ai/dsh-session-store')
+  const data = await ctx.get('sessionData').create(id, { cwd, isSeeded: false })
+  return Session.fromData(data, { mode: 'create' })
 }

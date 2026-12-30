@@ -177,21 +177,10 @@ try {
     report(rows, 'NOT-MEASURED — src/host/variants.ts did not emit an `isolate: { fs: true }` world, so the arms do not exist')
   }
 
-  // A real detached session supplies snapshotEvents. Before request/header,
-  // only the image-route config is pinned. All calls share that session.
-  const sessions = (await hostModule('@deepseek-ai/dsh-session', overrides)).namespace
-  let session
-  function execution() {
-    if (!session) {
-      const real = detachedSession(sessions, 'w54-session', SCRATCH)
-      session = Object.assign(Object.create(Object.getPrototypeOf(real)), real)
-      session.requestHeader = () => ({ config: { ...route } })
-    }
-    return {
-      signal: new AbortController().signal,
-      agent: { id: 'agent-w54', options: { ...route }, ctx: { fiber: { assertActive: () => {} } }, session },
-    }
-  }
+  // The image route is the only fixture override. Keep the actual Session
+  // and the projections registered by this particular profile.
+  let agent
+  const execution = () => ({ signal: new AbortController().signal, agent })
 
   const unactivated = ctx => inactiveDetail(ctx, ctx.get('loader'))
   const callReadImage = async (tool, filePath) => {
@@ -225,7 +214,7 @@ try {
     }
   }
 
-  const baseRows = [...mount('system-prompt', 'tools', 'attachment', 'llm', 'webserver'), ...webConfig]
+  const baseRows = [...mount('session-data', 'session-store', 'system-prompt', 'tools', 'native-registry', 'attachment', 'llm', 'webserver'), ...webConfig]
   // These belong next to fs, inside the generated group in the isolated arms.
   const workingRows = mount('session-projection', 'working-directory')
   const rootWorldRows = [...baseRows, ...workingRows, ...mount('fs-local', 'tool-fs')]
@@ -246,6 +235,9 @@ try {
     const start = runProfile({ environment, profile, patchFiles: [patch], args: [] })
     const boot = await within(start, 120_000, 'boot ' + profile)
     try {
+      const session = await detachedSession(boot.ctx, 'w54-session', SCRATCH)
+      session.requestHeader = () => ({ config: { ...route } })
+      agent = { id: 'agent-w54', options: { ...route }, ctx: boot.ctx, session }
       const llm = imageRoute(boot.ctx, route.provider, 'realm-probe')
       const info = await llm.resolveModelInfo(route.provider, route.model, undefined)
       if (profile !== 'w54root') await sleep(200)

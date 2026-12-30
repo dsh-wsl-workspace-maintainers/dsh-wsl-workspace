@@ -3,7 +3,7 @@
 // differs: workingDirectory and sessionProjections must share the tool's fs.
 import { join } from 'node:path'
 import { hostRoots } from './host-closure.mjs'
-import { fileRow } from './profile-fixture.mjs'
+import { fileRow, sessionPackages, toolPackages } from './profile-fixture.mjs'
 
 export const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
 
@@ -16,15 +16,14 @@ export function profileBootFile(available) {
 export async function fileSuite(load, extra = {}) {
   const providers = {}
   const packages = {
-    'system-prompt': '@deepseek-ai/dsh-system-prompt',
-    tools: '@deepseek-ai/dsh-tools',
+    ...Object.fromEntries(toolPackages),
     'fs-local': '@deepseek-ai/dsh-fs-local',
     attachment: '@deepseek-ai/dsh-attachment-local',
     llm: '@deepseek-ai/dsh-llm',
     'tool-fs': '@deepseek-ai/dsh-tool-fs',
     webserver: '@deepseek-ai/dsh-host-webserver',
     'working-directory': '@deepseek-ai/dsh-working-directory',
-    'session-projection': '@deepseek-ai/dsh-session-projection',
+    ...Object.fromEntries(sessionPackages),
     ...extra,
   }
   for (const [id, name] of Object.entries(packages)) providers[id] = await load(name)

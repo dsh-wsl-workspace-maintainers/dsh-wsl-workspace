@@ -10,7 +10,8 @@ import { within, message } from './profile-fixture.mjs'
 import { finish } from './report.mjs'
 
 const SCRATCH = mkdtempSync(join(tmpdir(), 'dsh-w138-bundles-'))
-const { add, agent, arm: run, control, makeSession, realmOf, report, scratchRepo } = await consumerProbe({
+const { add, agent, arm: run, control, realmOf, report, scratchRepo } = await consumerProbe({
+  sessionId: 'session-w138-forge',
   tag: 'w138', scratch: SCRATCH, finish,
   label: 'W138-OPTIONAL-BUNDLES',
   summary: ' — the 0.2.2-rc.1 opt-in-bundle consumers, called, and the realm each holds',
@@ -27,8 +28,6 @@ const arm = (name, rows, measure, options) => run(name, rows, measure, { workspa
 // The signal that a consumer holds the HOST's provider rather than ours is the absence of the
 // '#wsl-world' realm suffix our isolate stamps, plus the host provider's constructor name.
 const holdsHost = realm => typeof realm === 'object' && !String(realm.realm).includes('#wsl-world')
-
-agent.session = makeSession('session-w138-forge', FORGE_REPO)
 
 // The forge bundle's own patch rows, verbatim in shape, names resolved to the release under test.
 const FORGE_ROWS = [
@@ -50,7 +49,7 @@ const FORGE_ROWS = [
 ]
 // The services the forge chain injects that the minimal rc.2 base does not carry.
 const FORGE_SUPPORT_ROWS = [
-  ...row('session', '@deepseek-ai/dsh-session'),
+  // The shared base mounts the session store. @deepseek-ai/dsh-session now exports data types and validators.
   ...row('typert', '@deepseek-ai/dsh-typert-registry'),
   ...row('agent', '@deepseek-ai/dsh-agent'),
   ...row('shell-env', '@deepseek-ai/dsh-shell-env'),
@@ -196,7 +195,7 @@ await arm('terminal-panel', [
 })
 
 // ── arm 4: Office kit and tool, with only the converter boundary substituted ──
-await arm('office', [
+await arm('office', () => [
   ...row('typert', '@deepseek-ai/dsh-typert-registry'),
   ...row('agent', '@deepseek-ai/dsh-agent'),
   ...row('working-directory', '@deepseek-ai/dsh-working-directory'),

@@ -78,8 +78,8 @@ async function main() {
   const scope = join(repoRoot, 'ci', 'deps', 'node_modules', '@deepseek-ai')
   const dir = profileDir(home, 'g5', { scope })
   const patch = overlay(dir, [
-    ...mount('system-prompt', 'tools', 'attachment', 'llm', 'fs-local', 'tool-fs',
-      'session-projection', 'working-directory', 'subprocess', 'sandbox-local',
+    ...mount('system-prompt', 'tools', 'native-registry', 'attachment', 'llm', 'fs-local', 'tool-fs',
+      'session-data', 'session-store', 'session-projection', 'working-directory', 'subprocess', 'sandbox-local',
       'sandbox-policy', 'jobs-local', 'tool-jobs', 'agents', 'terminal', 'webserver'),
     ...webConfig, ...worldRows(variant),
   ])
@@ -88,21 +88,12 @@ async function main() {
   const linuxHome = inDistro('printf %s "$HOME"')
   const linuxUser = inDistro('id -un')
   const uncCwd = `\\\\wsl.localhost\\${DISTRO}${linuxHome.replaceAll('/', '\\')}`
-  const sessions = (await hostModule('@deepseek-ai/dsh-session')).namespace
-  const session = detachedSession(sessions, 'g5-session', uncCwd)
-  const execution = () => ({
-    signal: AbortSignal.timeout(60_000),
-    agent: {
-      id: 'agent-g5',
-      options: { provider: 'g5-probe', model: 'g5-probe' },
-      ctx: { fiber: { assertActive: () => {} } },
-      session,
-    },
-  })
-
   const boot = await within(runProfile({ environment, profile: 'g5', patchFiles: [patch], args: [] }), 120_000, 'boot g5')
   try {
     const ctx = boot.ctx
+    const session = await detachedSession(ctx, 'g5-session', uncCwd)
+    const agent = { id: 'agent-g5', options: { provider: 'g5-probe', model: 'g5-probe' }, ctx, session }
+    const execution = () => ({ signal: AbortSignal.timeout(60_000), agent })
     // Every row in the world is a `file:` row; a row that never started is what #89 reported.
     const inactive = await inactiveDetail(ctx, ctx.get('loader'))
     add('world-rows-activated', inactive === '', inactive === ''
@@ -175,7 +166,6 @@ async function main() {
     }
   } finally {
     await within(boot.shutdown.shutdown(0), 30_000, 'shutdown g5').catch(() => {})
-    rmSync(SCRATCH, { recursive: true, force: true })
   }
 
   // A declared gap is not a pass, and it is not a failure either: it is printed with its reason and
@@ -203,6 +193,8 @@ async function main() {
   })
 }
 
+// finish exits synchronously. Include setup and boot failures in cleanup.
+process.once('exit', () => rmSync(SCRATCH, { recursive: true, force: true }))
 main().catch(error => {
   add('probe', false, `the probe itself died: ${outOf(error)}`)
   finish(rows, { label: 'G5-SESSION', summary: ' — the boot did not produce a reading' })
