@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { defaultDistro, defaultDistroSync, listDistros } from '../../src/shared/wsl.ts'
 
-type Mode = 'registry' | 'listing'
+type Mode = 'registry' | 'registry-async' | 'listing'
 type Report = Record<string, unknown>
 export function discover(mode: Mode, calls: unknown[]): Report {
   const { childProbe } = createRequire(import.meta.url)('./child-probe.mjs') as {
@@ -16,7 +16,7 @@ export function discover(mode: Mode, calls: unknown[]): Report {
   }
   const work = mkdtempSync(join(tmpdir(), 'dsh-wsl-discovery-'))
   try {
-    const script = mode === 'registry' ? { calls, default: 'error' } : { calls }
+    const script = mode === 'listing' ? { calls } : { calls, default: 'error' }
     return childProbe('./discovery.ts', work, mode, script, mode, 60_000)
   } finally { rmSync(work, { recursive: true, force: true }) }
 }
@@ -24,7 +24,10 @@ export function discover(mode: Mode, calls: unknown[]): Report {
 if (import.meta.main) {
   const mode = JSON.parse(process.argv[2]!)
   const report: Report = {}
-  if (mode === 'registry') {
+  if (mode === 'registry-async') {
+    // The transport control supplies only the two queries for one reader.
+    report.distro = await defaultDistro() ?? null
+  } else if (mode === 'registry') {
     report.async = await defaultDistro() ?? null
     report.sync = defaultDistroSync() ?? null
   } else {
