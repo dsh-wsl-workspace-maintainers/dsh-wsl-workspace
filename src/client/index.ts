@@ -34,7 +34,7 @@ import { mountWorkspaceMenuExit } from './workspaceMenuExit.ts'
 import { raiseWslNotice, WslNoticeOverlay } from './notice.tsx'
 import { ensureStyles } from './styles.ts'
 import { zh, en } from './locales.ts'
-import { canonicalWindowsPath, isWslUnc, joinUnc, mntToWindowsPath, workspaceKey } from '../shared/paths.ts'
+import { canonicalWindowsPath, isWslUnc, joinUnc, mntToWindowsPath, preferredDrivePaths, workspaceKey } from '../shared/paths.ts'
 import { distroOfWorkspace, isWslWorkspace, mountReferenceNavigation, referenceCoordinate, referenceSourceWorld, type ReferenceSession } from './references.ts'
 
 /** Required services (cordis fiber inject). */
@@ -637,9 +637,10 @@ export function apply(ctx: ClientContext): void {
         if (disposed || revision !== workspaceRevision) return
         const keys = new Set<string>()
         const distros = new Map<string, string>()
+        const selected = preferredDrivePaths(records.map(record => record.path))
         for (const record of records) {
           const canonical = canonicalWindowsPath(record.path)
-          if (canonical === null) continue
+          if (canonical === null || selected.get(canonical) !== record.path) continue
           keys.add(canonical)
           if (record.distro !== undefined && record.distro !== '') distros.set(canonical, record.distro)
         }

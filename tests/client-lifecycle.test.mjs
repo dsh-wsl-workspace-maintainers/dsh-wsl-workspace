@@ -4,6 +4,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import fs from 'node:fs'
+import { workspaceStore } from './support/workspace-store.ts'
+import { getWindowsWorkspace, listWorkspaceRecords } from '../src/shared/wsl-credentials.ts'
 
 const source = fs.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
 const flush = () => new Promise(resolve => setImmediate(resolve))
@@ -339,6 +341,39 @@ client('current: a drive workspace is translated from the registered distributio
   await flush()
   opened(f, url('s1', '//wsl.localhost/Ubuntu/etc/hosts'))
 })
+test('drive references agree with the host across legacy store spellings and session bindings', async t => {
+  const file = workspaceStore(t)
+  const cwd = 'D:/Projects/Demo'
+  const canonical = ['d:\\projects\\demo', { distro: 'Debian' }]
+  const legacy = ['d:\\\\projects\\demo', { distro: 'Ubuntu' }]
+  const other = ['d:\\\\\\projects\\demo', { distro: 'Fedora' }]
+  for (const [label, entries, expected] of [
+    ['canonical first', [canonical, legacy], 'Debian'],
+    ['canonical last', [legacy, canonical], 'Debian'],
+    ['legacy only', [legacy], 'Ubuntu'],
+    ['conflicting aliases', [legacy, other], undefined],
+    ['reversed aliases', [other, legacy], undefined],
+  ]) {
+    fs.writeFileSync(file, JSON.stringify(Object.fromEntries(entries)))
+    for (const binding of [undefined, { status: 'unknown' }, { status: 'bound', distro: 'Debian' }]) {
+      await t.test(label + ' / ' + (binding?.status ?? 'old host'), async t => {
+        assert.equal(getWindowsWorkspace(cwd)?.distro, expected)
+        const records = listWorkspaceRecords()
+        assert.equal(records.length, entries.length)
+        const f = await start(t, {
+          ...sidebar, cwd, blank: false, preset: 'wsl-standard', records,
+          referenceBindings: binding && { s1: binding },
+        })
+        f.open(addressFor('s1', cwd, '/tmp/project-review.md'))
+        await flush()
+        const distro = binding?.distro ?? expected
+        assert.deepEqual(f.opened.map(call => call[1]), distro
+          ? ['dsh-resource://file/session/s1///wsl.localhost/' + distro + '/tmp/project-review.md'] : [])
+      })
+    }
+  }
+})
+
 client('current: a session outside the WSL world keeps its references untouched', { ...sidebar, cwd: 'C:\\Users\\mille\\plain-workspace' }, f => {
   const address = local(f, '/mnt/d/x.txt')
   f.open(address)
