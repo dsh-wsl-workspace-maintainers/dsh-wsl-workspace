@@ -12,7 +12,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { WslSkillsProvider, type WslSkillIo } from '../src/host/wsl-skills.ts'
-
 /** In-memory filesystem node. */
 interface FakeNode {
   directory: boolean
@@ -721,6 +720,22 @@ test('stops watching when the registration is disposed', async () => {
   assert.equal(invalidations, 0)
 })
 
+/** A fake guest on the independent metadata channel, with no foreground IO. */
+function metadataOf(base: WslSkillIo, before: (op: string) => void): NonNullable<WslSkillIo['observe']> {
+  return async () => async (op, path) => {
+    before(op)
+    try {
+      if (op === 'list') {
+        const entries = await base.readdir(unc(path), { withFileTypes: true })
+        return ['directory', ...entries.map(e => (e.isDirectory() ? 'd' : e.isSymbolicLink() ? 'l' : 'f') + e.name)]
+      }
+      const info = await base.stat(unc(path))
+      if (info.isDirectory()) return ['directory']
+      return ['file', new Date(info.mtimeMs ?? 0).toISOString() + '|' + (info.size ?? 0)]
+    } catch { return ['missing'] }
+  }
+}
+
 test('does not poll a stopped distribution, and resumes when it runs again (issue #130)', async () => {
   const root = tree()
   dir(root, ['home', 'mille', 'repro-ws-root', 'proj', '.dsh', 'skills'])
@@ -733,7 +748,7 @@ test('does not poll a stopped distribution, and resumes when it runs again (issu
     readdir: async (path, options) => { reads += 1; return base.readdir(path, options) },
     stat: async path => { reads += 1; return base.stat(path) },
     readFile: async (path, options) => { reads += 1; return base.readFile(path, options) },
-    distroRunning: async () => running,
+    observe: metadataOf(base, () => { if (!running) throw Error('stopped') }),
   }
   const control = countingControl()
   const provider = new WslSkillsProvider(control, io, 10)
@@ -751,8 +766,49 @@ test('does not poll a stopped distribution, and resumes when it runs again (issu
   running = true
   await delay(80)
   assert.equal(control.invalidations(), 1, 'the first poll after it runs sees the change')
-  assert.equal(reads > afterInitial, true)
+  assert.equal(reads, afterInitial, 'live ticks also avoid the share')
   control.dispose()
+})
+
+test('#130 a shutdown mid-walk suspends the sample and preserves the catalog for three discovery periods', async t => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'] })
+  const root = tree()
+  const folder = ['home', 'mille', 'repro-ws-root', 'proj', '.dsh', 'skills']
+  dir(root, folder)
+  file(root, [...folder, 'one.md'], SKILL_MD('one', 'First'))
+  const base = createIo(root)
+  const control = countingControl()
+  t.after(() => control.dispose())
+  let running = true
+  let suspendOnListing = false
+  let reads = 0
+  const io: WslSkillIo = {
+    ...base,
+    observe: metadataOf(base, op => {
+      if (!running) throw Error('distribution stopped before the read')
+      reads++
+      if (suspendOnListing && op === 'list') running = false
+    }),
+  }
+  const provider = new WslSkillsProvider(control, io)
+  assert.equal((await provider.list({ cwd: CWD_WORKSPACE_ROOT })).length, 1)
+  const tick = async () => {
+    t.mock.timers.tick(3000)
+    await new Promise<void>(done => setImmediate(done))
+  }
+  for (let i = 0; i < 9; i++) await tick()
+  const before = reads
+  suspendOnListing = true
+  await tick()
+  for (let i = 0; i < 30; i++) await tick()
+  assert.equal(reads, before + 1, 'no descent or subsequent reads while stopped')
+  assert.equal(control.invalidations(), 0)
+  suspendOnListing = false
+  running = true
+  file(root, [...folder, 'two.md'], SKILL_MD('two', 'Second'))
+  await tick()
+  assert.equal(control.invalidations(), 1)
+  assert.equal((await provider.list({ cwd: CWD_WORKSPACE_ROOT })).length, 2)
 })
 
 test('publishes a project skill added mid-session as a new scan root too', async () => {
@@ -949,6 +1005,32 @@ test('skill root budget warns only past 64 roots, once per provider across repea
   // A second, uncached scan root on the SAME provider that also truncates must not warn a second time.
   await provider.list({ cwd: '\\\\wsl.localhost\\Ubuntu\\home\\mille\\second-workspace' })
   assert.equal(cut.warnings.length, 1, 'provider deduplicates deterministic budget warnings across walks')
+})
+
+test('#130 a slow 4096-directory discovery publishes the last new root on its first walk', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'] })
+  const control = countingControl()
+  t.after(() => control.dispose())
+  let probes = 0
+  const root = rootWithPlainDirectories(4095)
+  const base = createIo(root)
+  const observe = metadataOf(base, op => {
+    if (op === 'list' && ++probes % 16 === 0) t.mock.timers.tick(300)
+  })
+  const provider = new WslSkillsProvider(control, { ...base, observe })
+  const options = { cwd: CWD_WORKSPACE_ROOT }
+  assert.deepEqual(await provider.list(options), [])
+  const late = ['home', 'mille', 'repro-ws-root', 'd4094', '.dsh', 'skills']
+  dir(root, late)
+  file(root, [...late, 'late.md'], SKILL_MD('late', 'New at the end'))
+  for (let i = 0; i < 10; i++) {
+    t.mock.timers.tick(3000)
+    await new Promise<void>(done => setImmediate(done))
+  }
+  assert.ok(Date.now() > 60000)
+  assert.equal(probes, 4097, '4096 directories and one skill listing')
+  assert.equal(control.invalidations(), 1)
+  assert.deepEqual((await provider.list(options)).map(skill => skill.name), ['late'])
 })
 
 test('directory visit budget warns at 4097 directories but not on an exact 4096-directory fit', async () => {

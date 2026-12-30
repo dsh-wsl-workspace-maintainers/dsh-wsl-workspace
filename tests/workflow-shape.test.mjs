@@ -35,6 +35,7 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
  * finding this map exists to make loud; `test:docs-claims` is a row that is honest about not being wired.
  */
 const MAINTAINER_ONLY = {
+  'test:wsl-idle': 'Requires WSLg and an unused, stopped distribution. CI intentionally keeps the WSL2 test guest running.',
   'test:replay': 'plants defects into the working tree and reverts them; a tree with a planted defect is what a CI job must never be. Its recorded output is what CI checks (`test:readings`).',
   'test:shapes': 'the offline half is `test:world`; the real arm spawns `wsl.exe` per shape.',
   'test:node:fresh': 'a local convenience: build, then the node bucket, for when `lib/` may be stale.',

@@ -33,8 +33,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { dirname, isAbsolute, join } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { homedir } from 'node:os'
-import { joinUnc, mntToWindowsPath, normalizeLinuxPath, isAbsoluteLinuxPath, isValidWslUsername, parseWslUnc } from './shared/paths.ts'
-import { canonicalWslUnc, getWindowsWorkspace, getWorkspaceUsername, listWorkspaceKeys, listWorkspaceRecords, registerWindowsWorkspace, setWorkspaceUsername, unregisterWorkspace } from './shared/wsl-credentials.ts'
+import { joinUnc, mntToWindowsPath, normalizeLinuxPath, isAbsoluteLinuxPath, isValidWslUsername } from './shared/paths.ts'
+import { canonicalWslUnc, workspaceTarget, listWorkspaceKeys, listWorkspaceRecords, registerWindowsWorkspace, setWorkspaceUsername, unregisterWorkspace } from './shared/wsl-credentials.ts'
 import { defaultDistro, listDistros } from './shared/wsl.ts'
 import { referenceBinding, waitForReferenceBinding } from './shared/reference-world.ts'
 import { isElectronHost, persistentShellAllowed, resolveRelayNode } from './shared/relay-node.ts'
@@ -986,7 +986,7 @@ async function waitForSubprocess(ctx: Context): Promise<SubprocessProbeFace | un
 async function materializeVariants(
   agentPresets: AgentPresetsService,
   dshHome: string,
-  paths: { shell: string; fs: string; relay: string; node: string; sandbox: string; search: string; jobs: string; bashTool: string; terminalTool: string; terminalService: string; image: string; subprocess: string; shellMode: 'session' | 'pty' },
+  paths: { shell: string; fs: string; relay: string; node: string; sandbox: string; search: string; jobs: string; bashTool: string; terminalTool: string; terminalService: string; terminalBackend: string; image: string; subprocess: string; shellMode: 'session' | 'pty' },
   persistentShell: boolean,
   track: (dispose: unknown) => void,
   generation: number,
@@ -1100,7 +1100,7 @@ async function materializeOne(
   agentPresets: AgentPresetsService,
   preset: AgentPresetRosterEntry,
   userRoot: string,
-  paths: { shell: string; fs: string; relay: string; node: string; sandbox: string; search: string; jobs: string; bashTool: string; terminalTool: string; terminalService: string; image: string; subprocess: string; shellMode: 'session' | 'pty' },
+  paths: { shell: string; fs: string; relay: string; node: string; sandbox: string; search: string; jobs: string; bashTool: string; terminalTool: string; terminalService: string; terminalBackend: string; image: string; subprocess: string; shellMode: 'session' | 'pty' },
   persistentShell: boolean,
   track: (dispose: unknown) => void,
   generated: Set<string>,
@@ -1116,6 +1116,7 @@ async function materializeOne(
     bashPath: paths.bashTool,
     terminalTool: paths.terminalTool,
     terminalService: paths.terminalService,
+    terminalBackend: paths.terminalBackend,
     mode: paths.shellMode,
   } : undefined, paths.search, paths.jobs, paths.image, { dropSubagentDelegation: dropSubagentDelegation && !usesDeclarations, subprocessPath: process.env.DSH_WSL_SUBPROCESS === '1' ? paths.subprocess : undefined })
   // 0.1.7-alpha.1+ publishes a variant as a declaration row (the composition is
@@ -1221,6 +1222,7 @@ export function apply(ctx: Context, config: Config): void {
   // The door's terminal registry: a subclass that disables the host PTY fence only in
   // this isolated realm, so a WSL session can still switch permission modes (issue #70).
   const terminalServicePath = join(packageRoot, 'lib', 'wsl-terminal-service.js').replace(/\\/g, '/')
+  const terminalBackendPath = join(packageRoot, 'lib', 'wsl-terminal-backend.js').replace(/\\/g, '/')
   const sandboxPath = join(packageRoot, 'lib', 'wsl-sandbox.js').replace(/\\/g, '/')
   // The in-distribution `grep`/`glob` twin that replaces the host search suite.
   const searchPath = join(packageRoot, 'lib', 'wsl-search.js').replace(/\\/g, '/')
@@ -1242,11 +1244,7 @@ export function apply(ctx: Context, config: Config): void {
   // Windows sandbox cannot start at all. Refuse that one shape in words instead of letting the worker
   // die with a Win32 code. See `src/host/wsl-run-code-guard.ts` for the measurements behind it.
   applyRunCodeGuard(ctx)
-  // Issue #146/#153: the host worktree runtime runs Windows git from its own scope, so a worktree
-  // created under a WSL workspace records UNC metadata the distribution's git cannot read. Refuse
-  // that shape and point at `git worktree add` inside the distribution. See
-  // `src/host/wsl-worktree-guard.ts`; remove this guard when the host resolves worktrees through the
-  // session's execution world.
+  // Refuse UNC tool creation if neither the automatic router nor a legacy adapter is active.
   applyWorktreeGuard(ctx)
 
   const agentPresets = ctx.get('agentPresets') as unknown as AgentPresetsService | undefined
@@ -1347,6 +1345,7 @@ export function apply(ctx: Context, config: Config): void {
           bashTool: bashToolPath,
           terminalTool: terminalToolPath,
           terminalService: terminalServicePath,
+          terminalBackend: terminalBackendPath,
           image: imagePath,
           subprocess: subprocessPath,
           shellMode,
@@ -1426,25 +1425,9 @@ export function apply(ctx: Context, config: Config): void {
       },
       resolve(execution) {
         const cwd = execution.agent?.session.header.cwd
-        const unc = cwd === undefined ? null : parseWslUnc(cwd)
-        if (unc !== null) {
-          const username = getWorkspaceUsername(joinUnc(unc.distro, unc.linuxPath))
-          return username === undefined || username === ''
-            ? { DSH_WSL_DISTRO: unc.distro }
-            : { DSH_WSL_DISTRO: unc.distro, DSH_WSL_USER: username }
-        }
-        // A Windows-drive cwd belongs to a `/mnt/<drive>` WSL workspace (9P
-        // cannot serve drvfs, so those register under their drive path): the
-        // stored distro drives `wsl.exe -d` for bash.
-        if (cwd !== undefined && /^[A-Za-z]:[\\/]/.test(cwd)) {
-          const entry = getWindowsWorkspace(cwd)
-          if (entry !== undefined && entry.distro !== undefined && entry.distro !== '') {
-            return entry.username === undefined || entry.username === ''
-              ? { DSH_WSL_DISTRO: entry.distro }
-              : { DSH_WSL_DISTRO: entry.distro, DSH_WSL_USER: entry.username }
-          }
-        }
-        return {}
+        const { distro, username } = workspaceTarget(cwd)
+        if (!distro) return {}
+        return username ? { DSH_WSL_DISTRO: distro, DSH_WSL_USER: username } : { DSH_WSL_DISTRO: distro }
       },
     }), 'dsh-wsl-workspace: per-session distro env fact')
   }

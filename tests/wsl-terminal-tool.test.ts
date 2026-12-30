@@ -10,6 +10,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
+import { workspaceStore } from './support/workspace-store.ts'
 import { apply, backendCwd, pickSession, settleNote } from '../src/host/wsl-terminal-tool.ts'
 
 /** One published session, as the registry reports it. */
@@ -26,7 +27,7 @@ function sendResult(waitReason: 'stdin_read' | 'inferred_idle' | 'timeout' | 'se
 }
 
 /** A registry double that records every call and answers scripted results. */
-function harness(options: { sessions?: Snapshot[], delta?: string, result?: ReturnType<typeof sendResult>, spawnId?: string, spawnMotd?: string, spawnThrows?: string } = {}) {
+function harness(options: { directory?: () => string, sessions?: Snapshot[], delta?: string, result?: ReturnType<typeof sendResult>, spawnId?: string, spawnMotd?: string, spawnThrows?: string } = {}) {
   const calls: { method: string, args: unknown[] }[] = []
   const sessions = options.sessions ?? []
   const registry = {
@@ -67,6 +68,7 @@ function harness(options: { sessions?: Snapshot[], delta?: string, result?: Retu
     get: (key: string) => {
       if (key === 'tools') return { register: (tool: unknown) => { registered = tool as typeof registered } }
       if (key === 'terminals') return registry
+      if (key === 'workingDirectory' && options.directory) return { get: options.directory }
       return undefined
     },
     effect: (fn: () => unknown) => { fn(); return () => {} },
@@ -91,7 +93,8 @@ test('a Linux cwd is translated through the session distribution, never handed t
   assert.equal(backendCwd('/tmp', UNC), '\\\\wsl.localhost\\Ubuntu\\tmp', 'a Linux path becomes this distribution\'s UNC path')
   assert.equal(backendCwd('sub/dir', UNC), '\\\\wsl.localhost\\Ubuntu\\home\\ruler\\proj\\sub\\dir', 'a relative path joins the session directory')
   assert.equal(backendCwd('D:\\work', UNC), 'D:\\work', 'a Windows drive path passes through (the relay maps it)')
-  assert.equal(backendCwd('\\\\wsl.localhost\\Other\\srv', UNC), '\\\\wsl.localhost\\Other\\srv', 'a UNC path is already usable')
+  assert.throws(() => backendCwd('//wsl$/Other/srv', UNC), /Other.*Ubuntu/)
+  assert.equal(backendCwd('//wsl$/ubuntu/srv', UNC), '//wsl$/ubuntu/srv')
   assert.throws(() => backendCwd('/tmp', 'D:\\plain'), /names no distribution/, 'a Linux path with no distribution to translate through is refused, not guessed')
 })
 
@@ -212,4 +215,26 @@ test('the tool registers under its own name with the action set the schema adver
   assert.equal(registered?.name, 'wsl_terminal')
   assert.deepEqual(registered?.parameters.properties.action?.enum, ['open', 'send', 'read', 'signal', 'close', 'list'])
   assert.deepEqual(registered?.parameters.required, ['action'], 'only the action is required — every other key belongs to one action')
+})
+
+test('new terminals follow the live checkout, including a relative cwd', async () => {
+  const checkout = UNC + '\\.agents\\worktrees\\review'
+  let directory = checkout
+  const { calls, tool } = harness({ directory: () => directory })
+  await tool.execute({ action: 'open', cwd: 'docs' }, exec)
+  directory = UNC
+  await tool.execute({ action: 'open' }, exec)
+  const paths = calls.filter(c => c.method === 'spawn').map(c => (c.args[1] as { cwd: string }).cwd)
+  assert.deepEqual(paths, [checkout + '\\docs', UNC])
+})
+
+test('the drive registration belongs to the original workspace after a checkout move', async t => {
+  workspaceStore(t, { 'd:\\project': { distro: 'Ubuntu', username: 'first' } })
+  const root = 'D:\\Project'
+  const { calls, tool } = harness({ directory: () => root + '\\trees\\feature' })
+  const owner = { agent: { id: 'one', session: { header: { cwd: root } } } }
+  await tool.execute({ action: 'open', cwd: '/srv/shared' }, owner)
+  assert.equal((callArgs(calls, 'spawn')[1] as { cwd: string }).cwd, '\\\\wsl.localhost\\Ubuntu\\srv\\shared')
+  await assert.rejects(tool.execute({ action: 'open', cwd: '//wsl$/Debian/tmp' }, owner), /Debian.*Ubuntu/)
+  assert.equal(calls.length, 1)
 })

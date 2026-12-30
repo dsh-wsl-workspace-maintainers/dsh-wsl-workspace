@@ -36,11 +36,11 @@ import { clampTimeout, deadline, MAX_TIMER_DELAY_MS, timeoutOf } from '@deepseek
 import {
   isWindowsPathShaped,
   isValidWslUsername,
-  joinUnc,
   parseWslUnc,
   windowsToMntPath,
 } from './shared/paths.ts'
-import { getWorkspaceUsername } from './shared/wsl-credentials.ts'
+import { getWorkspaceUsername, shellUsername } from './shared/wsl-credentials.ts'
+import { setShellTarget } from './shared/wsl-env.ts'
 import { defaultDistroSync } from './shared/wsl.ts'
 import { observeReferenceDistro } from './shared/reference-world.ts'
 
@@ -243,7 +243,6 @@ export class WslShellExecutor extends ShellExecutor {
     let distro: string
     let linuxCwd: string
     let windowsCwd: string
-    let username: string | undefined
     const unc = parseWslUnc(workdir)
     if (unc !== null) {
       distro = unc.distro
@@ -252,12 +251,10 @@ export class WslShellExecutor extends ShellExecutor {
       // cwd is irrelevant (`--cd` sets the Linux side), and spawning with a
       // UNC cwd is a documented Node/Windows edge. SystemRoot always exists.
       windowsCwd = process.env.SystemRoot ?? process.cwd()
-      username = this.resolveUser(spec, joinUnc(unc.distro, unc.linuxPath))
     } else if (workdir.startsWith('/')) {
       distro = this.resolveDistro(spec)
       linuxCwd = workdir
       windowsCwd = process.cwd()
-      username = this.resolveUser(spec, undefined)
     } else {
       const mnt = windowsToMntPath(workdir)
       if (mnt === null) {
@@ -266,9 +263,9 @@ export class WslShellExecutor extends ShellExecutor {
       distro = this.resolveDistro(spec)
       linuxCwd = mnt
       windowsCwd = workdir
-      username = this.resolveUser(spec, undefined)
     }
-    const env = this.withWslEnv(spec)
+    const username = shellUsername(distro, spec.dshEnv, unc ? getWorkspaceUsername(workdir) : undefined, this.config.username)
+    const env = this.withWslEnv(spec, distro, username)
     // A login shell (`-lc`) loads /etc/profile + the user profile chain, and
     // several of those reset the cwd to $HOME (observed on Ubuntu 22.04 with
     // a zsh user default: `wsl.exe --cd <dir> -e bash -lc 'pwd'` prints the
@@ -317,29 +314,6 @@ export class WslShellExecutor extends ShellExecutor {
   }
 
   /**
-   * Resolve the Linux user bash runs as. The chain: the calling session's
-   * workspace user (`DSH_WSL_USER`, contributed by the host half), then the
-   * workspace's stored username when the workdir is a UNC path, then the
-   * configured `username`. Absent everywhere, the distribution's default
-   * user runs. Invalid values are skipped (they were validated on write;
-   * the guard is defense in depth).
-   * @param spec - the resolved execution spec (its dshEnv carries the session fact).
-   * @param uncKey - canonical UNC key of the workdir when it is a UNC path.
-   * @returns the username, or undefined for the distro default user.
-   */
-  private resolveUser(spec: ShellExecSpec, uncKey: string | undefined): string | undefined {
-    const candidates = [
-      spec.dshEnv?.DSH_WSL_USER,
-      uncKey === undefined ? undefined : getWorkspaceUsername(uncKey),
-      this.config.username,
-    ]
-    for (const candidate of candidates) {
-      if (candidate !== undefined && candidate !== '' && isValidWslUsername(candidate)) return candidate
-    }
-    return undefined
-  }
-
-  /**
    * Merge the caller env layers and inject `WSLENV` so the Windows-side
    * values reach the Linux process. Windows-path-shaped values get the `/p`
    * translation flag (they become `/mnt/<drive>/…` inside WSL); the ambient
@@ -347,16 +321,16 @@ export class WslShellExecutor extends ShellExecutor {
    * @param spec - the resolved execution spec.
    * @returns the explicit environment map for the spawn.
    */
-  private withWslEnv(spec: ShellExecSpec): Record<string, string> {
+  private withWslEnv(spec: ShellExecSpec, distro: string, username: string | undefined): Record<string, string> {
     const env: Record<string, string> = { ...ENV_OVERRIDES, ...spec.env, ...spec.dshEnv }
+    env.WSLENV = process.env.WSLENV ?? ''
+    setShellTarget(env, distro, username)
     const flags: string[] = []
     for (const [key, value] of Object.entries(env)) {
       if (key.toUpperCase() === 'WSLENV') continue
       flags.push(isWindowsPathShaped(value) ? `${key}/p` : key)
     }
-    const ambient = process.env.WSLENV
-    const merged = [ambient, flags.join(':')].filter(part => part !== undefined && part !== '').join(':')
-    env.WSLENV = merged
+    env.WSLENV = [env.WSLENV, ...flags].filter(Boolean).join(':')
     return env
   }
 

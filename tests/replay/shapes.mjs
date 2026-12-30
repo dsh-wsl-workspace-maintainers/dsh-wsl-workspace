@@ -43,7 +43,7 @@ export const WORKSPACE_SHAPES = [
     cwd: '\\\\wsl.localhost\\Ubuntu-24.04\\home\\u\\proj',
     sessionEnv: { DSH_WSL_DISTRO: 'Ubuntu-24.04' },
     world: { distro: 'Ubuntu-24.04', linuxCwd: '/home/u/proj' },
-    expect: { search: 'world', bash: 'world', terminal: 'world', skills: 'world' },
+    expect: { search: 'world', bash: 'world', terminal: 'world', skills: 'world', worktree: 'world' },
   },
   {
     id: 'linux-absolute',
@@ -54,7 +54,7 @@ export const WORKSPACE_SHAPES = [
     // Two contracts, both honest: search and bash answer a *tool argument* and can serve a bare Linux
     // path from the configured distribution; the keyboard door takes a *session path* a Windows process
     // must start in, so it refuses out loud. No workspace shape produces a bare Linux cwd.
-    expect: { search: 'world', bash: 'world', terminal: 'refused', skills: 'quiet' },
+    expect: { search: 'world', bash: 'world', terminal: 'refused', skills: 'quiet', worktree: 'refused' },
   },
   {
     id: 'linux-mnt',
@@ -62,7 +62,7 @@ export const WORKSPACE_SHAPES = [
     configured: 'Ubuntu-24.04',
     sessionEnv: { DSH_WSL_DISTRO: 'Ubuntu-24.04' },
     world: { distro: 'Ubuntu-24.04', linuxCwd: '/mnt/f/proj' },
-    expect: { search: 'world', bash: 'world', terminal: 'refused', skills: 'quiet' },
+    expect: { search: 'world', bash: 'world', terminal: 'refused', skills: 'quiet', worktree: 'refused' },
   },
   {
     id: 'drive-workspace',
@@ -70,21 +70,21 @@ export const WORKSPACE_SHAPES = [
     sessionEnv: { DSH_WSL_DISTRO: DRIVE_DISTRO },
     world: { distro: DRIVE_DISTRO, linuxCwd: '/mnt/f/TechEnergy/Code/Scanner' },
     // #86's shape: the one where six providers had a branch and the seventh did not.
-    expect: { search: 'world', bash: 'world', terminal: 'world', skills: 'world' },
+    expect: { search: 'world', bash: 'world', terminal: 'world', skills: 'world', worktree: 'refused' },
   },
   {
     id: 'relative',
     cwd: 'proj/src',
     sessionEnv: {},
     world: undefined,
-    expect: { search: 'refused', bash: 'refused', terminal: 'refused', skills: 'quiet' },
+    expect: { search: 'refused', bash: 'refused', terminal: 'refused', skills: 'quiet', worktree: 'refused' },
   },
   {
     id: 'absent',
     cwd: undefined,
     sessionEnv: {},
     world: undefined,
-    expect: { search: 'refused', bash: 'refused', terminal: 'refused', skills: 'quiet' },
+    expect: { search: 'refused', bash: 'refused', terminal: 'refused', skills: 'quiet', worktree: 'refused' },
   },
   // The four rows stage 3 added. Their expectations were measured against the seams on 2026-10-21,
   // not guessed: a cell that disagrees with the code is a finding, and the table is where it lands.
@@ -93,14 +93,14 @@ export const WORKSPACE_SHAPES = [
     cwd: DRIVE_CWD_SPACES,
     sessionEnv: { DSH_WSL_DISTRO: DRIVE_DISTRO },
     world: { distro: DRIVE_DISTRO, linuxCwd: '/mnt/f/TechEnergy/Code/My Project' },
-    expect: { search: 'world', bash: 'world', terminal: 'world', skills: 'world' },
+    expect: { search: 'world', bash: 'world', terminal: 'world', skills: 'world', worktree: 'refused' },
   },
   {
     id: 'wsl-unc-spaces',
     cwd: '\\\\wsl.localhost\\Ubuntu-24.04\\home\\u\\My Project',
     sessionEnv: { DSH_WSL_DISTRO: 'Ubuntu-24.04' },
     world: { distro: 'Ubuntu-24.04', linuxCwd: '/home/u/My Project' },
-    expect: { search: 'world', bash: 'world', terminal: 'world', skills: 'world' },
+    expect: { search: 'world', bash: 'world', terminal: 'world', skills: 'world', worktree: 'world' },
   },
   {
     id: 'wsl-unc-symlink',
@@ -110,14 +110,14 @@ export const WORKSPACE_SHAPES = [
     // The world decision does not resolve the link — that is the file layer's job — so every provider
     // must answer the same pair. What the *share* does with the link is the `real` half.
     real: 'the 9P share presents an external symlink as another owner; skills-real has carried that reading since 2026-09-30',
-    expect: { search: 'world', bash: 'world', terminal: 'world', skills: 'world' },
+    expect: { search: 'world', bash: 'world', terminal: 'world', skills: 'world', worktree: 'world' },
   },
   {
     id: 'wsl-unc-long',
     cwd: LONG_UNC_CWD,
     sessionEnv: { DSH_WSL_DISTRO: 'Ubuntu-24.04' },
     world: { distro: 'Ubuntu-24.04', linuxCwd: LONG_LINUX_CWD },
-    expect: { search: 'world', bash: 'world', terminal: 'world', skills: 'world' },
+    expect: { search: 'world', bash: 'world', terminal: 'world', skills: 'world', worktree: 'world' },
   },
   {
     id: 'wsl-unc-unreadable',
@@ -127,12 +127,12 @@ export const WORKSPACE_SHAPES = [
     // Deciding the world does not touch the share, so the derivation is the same as any UNC row; the
     // failure this row exists for is the *listing*, which has to come back as a sentence.
     real: 'needs a live distribution: the point is that a refused read reaches the user in words, not as a crash',
-    expect: { search: 'world', bash: 'world', terminal: 'world', skills: 'world' },
+    expect: { search: 'world', bash: 'world', terminal: 'world', skills: 'world', worktree: 'world' },
   },
 ]
 
 /** Providers the table drives, in the order a failure is reported. */
-export const PROVIDERS = ['search', 'bash', 'terminal', 'skills']
+export const PROVIDERS = ['search', 'bash', 'terminal', 'skills', 'worktree']
 
 /** The drive registrations a temp `DSH_HOME` store needs for the drive rows to be deterministic. */
 export function workspaceStoreEntries() {
