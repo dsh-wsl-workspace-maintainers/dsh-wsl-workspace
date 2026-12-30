@@ -18,7 +18,6 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import type {} from '@deepseek-ai/dsh-workspace'
 import z from '@deepseek-ai/schemastery'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { randomUUID } from 'node:crypto'
@@ -473,7 +472,12 @@ export function apply(ctx: Context, config?: Config): void {
   const sessions = new Map<string, SessionEntry>()
   // An archive may remove and recreate a checkout at the identical path.
   // Its former shell would still be attached to the deleted directory.
-  ctx.on?.('workspace/session-archived', ({ sessionId }) => {
+  // The workspace registry is optional and only a transitive host package.
+  // Describe its event locally so a profile without that bundle can load Bash.
+  const archiveEvents = ctx as unknown as {
+    on?(name: 'workspace/session-archived', listener: (event: { sessionId: string }) => void): unknown
+  }
+  archiveEvents.on?.('workspace/session-archived', ({ sessionId }) => {
     for (const [key, entry] of sessions) {
       if (entry.sessionId !== sessionId) continue
       sessions.delete(key)
