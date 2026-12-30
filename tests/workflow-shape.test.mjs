@@ -4,12 +4,10 @@
 // Manual gates need a reason below, including known gaps such as docs-claims.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { readdirSync } from 'node:fs'
+import { join } from 'node:path'
 import yaml from 'js-yaml'
-
-const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+import { json, read, root } from '../scripts/gate-files.mjs'
 
 /**
  * Scripts a maintainer runs by hand, each with the reason it is not on CI. An unexplained orphan is the
@@ -38,13 +36,13 @@ const RUNS_INSIDE_A_BUCKET = {
   'test:profile': '`test:host-seams` runs `tests/host-profile-isolation.mjs` on nightly; the named script is the local spelling.',
 }
 
-const scripts = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')).scripts
-const dir = join(repoRoot, '.github', 'workflows')
+const scripts = json('package.json').scripts
+const dir = join(root, '.github', 'workflows')
 const workflows = new Map()
 const jobs = []
 const steps = []
 for (const name of readdirSync(dir).filter(name => /\.ya?ml$/.test(name))) {
-  const doc = yaml.load(readFileSync(join(dir, name), 'utf8'))
+  const doc = yaml.load(read(join(dir, name)))
   workflows.set(name, doc)
   for (const [id, spec] of Object.entries(doc.jobs ?? {})) {
     const where = name + '#' + id
@@ -60,7 +58,7 @@ const npmCalls = commands.flatMap(({ where, step }) =>
 test('nightly reads the checked-out bundle before installation, with Windows replay', () => {
   const nightly = workflows.get('acceptance-nightly.yml').jobs
   const core = workflows.get('ci.yml').jobs
-  const l0 = readFileSync(join(repoRoot, 'acceptance/run-l0.mjs'), 'utf8')
+  const l0 = read('acceptance/run-l0.mjs')
   assert.ok(core['acceptance-l0'].steps.some(s => s.run === 'node acceptance/run-l0.mjs'))
   assert.ok(l0.includes('scripts/verify-artifact-identity.mjs'))
   assert.ok(l0.includes('scripts/verify-install.mjs'))

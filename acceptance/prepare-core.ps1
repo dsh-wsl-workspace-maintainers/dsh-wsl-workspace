@@ -161,8 +161,12 @@ function Invoke-Provision {
     if ($imported) { Import-UbuntuImage -Release '24.04' }
     "Ubuntu import=$imported in $($timer.ElapsedMilliseconds) ms"
     if ($imported) {
-      ./acceptance/provision-wsl.ps1 -Distro Ubuntu-24.04 -WslVersion 2
-      if ($LASTEXITCODE) { throw "WSL provisioning failed ($LASTEXITCODE)" }
+      # Pin the first registration before adding the second. Only its
+      # distro-specific 9P warmup can overlap the next import.
+      $warmup = $null
+      ./acceptance/provision-wsl.ps1 -Distro Ubuntu-24.04 -WslVersion 2 -WarmupJob ([ref]$warmup)
+      if ($LASTEXITCODE -or !$warmup) { throw "WSL provisioning failed ($LASTEXITCODE)" }
+      $jobs += $warmup
     } else {
       # A failed curl must not set the Actions shell exit status on this path.
       $global:LASTEXITCODE = 0
@@ -171,8 +175,8 @@ function Invoke-Provision {
       if ($job.Name -eq 'jammy-download') {
         $ready = Receive-Job -Job $job -Wait -ErrorAction Stop
         if ($ready -isnot [bool]) { throw 'Missing Ubuntu 22.04 download result' }
-        # Register only after 24.04 is warm, while the isolated host is
-        # installing. P11 must see a stable list throughout its two reads.
+        # The loop joins both the host and the warmup before P11 can
+        # take its two readings of the registered distributions.
         if ($imported -and $ready) {
           $timer.Restart()
           Import-UbuntuImage -Release '22.04'

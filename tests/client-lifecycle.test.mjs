@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { setImmediate as flush } from 'node:timers/promises'
 import fs from 'node:fs'
+import { temporaryDirectory } from '../scripts/gate-files.mjs'
 import { workspaceStore } from './support/workspace-store.ts'
 import { getWindowsWorkspace, listWorkspaceRecords } from '../src/shared/wsl-credentials.ts'
 import { deferred, healthy, observable, ok, partial, presets, source, standard } from './support/client-host.mjs'
@@ -477,41 +478,40 @@ test('[invariant] link translation follows the source execution world, never wor
 test('a real ordinary file has one address for metadata, contents, native and Linux references', async t => {
   const { default: path } = await import('node:path')
   const { parseSessionFileAddress, fileAddressFor, sessionFileAddress } = await import('../src/client/references.ts')
-  const base = process.platform === 'win32' ? (await import('node:os')).tmpdir() : '/mnt/d'
+  const windows = process.platform === 'win32'
+  const base = windows ? (await import('node:os')).tmpdir() : '/mnt/d'
   if (!fs.existsSync(base)) { t.skip('requires Windows or the standard /mnt/d mount'); return; }
-  const dir = fs.mkdtempSync(path.join(base, 'dsh-preview-regression-'))
-  try {
-    const windows = process.platform === 'win32'
-    const nativeCwd = windows ? dir : dir.replace(/^\/mnt\/([a-z])/, (_, drive) => `${drive.toUpperCase()}:`).replaceAll('/', '\\')
-    const toLinux = path => path.replace(/^([A-Za-z]):/, (_, drive) => `/mnt/${drive.toLowerCase()}`).replaceAll('\\', '/')
-    const linuxCwd = windows ? toLinux(dir) : dir
-    const name = '报告 #100%.md'
-    const file = path.join(dir, name)
-    fs.writeFileSync(file, '# preview regression: ordinary file\n')
-    const f = await start(t, { ...driveSession, cwd: nativeCwd })
-    const options = { params: { line: 3, column: 2 }, revealIfOpened: true }
-    const address = sessionFileAddress('s1', `${linuxCwd}/${name}`)
-    f.open(address, options)
-    f.tab('other-tab-session', address, options)
-    const expected = fileAddressFor('s1', nativeCwd, `${nativeCwd}/${name}`)
-    assert.equal(f.opened[0][1], expected)
-    assert.equal(f.opened[1][2], expected)
-    assert.equal(f.opened[0][2], options)
-    assert.equal(f.opened[1][3], options)
-    const paths = f.opened.map(call => {
-      const parsed = parseSessionFileAddress(call[call[0] === 'openResource' ? 1 : 2])
-      assert.equal(parsed.sessionId, 's1')
-      assert.ok(path.win32.isAbsolute(parsed.path), 'Desktop rejects relative paths in document previews')
-      const absolute = path.win32.resolve(nativeCwd, 'another-tree', parsed.path)
-      return windows ? absolute : toLinux(absolute)
-    })
-    assert.equal(paths[0], paths[1])
-    assert.ok(fs.statSync(paths[0]).isFile())
-    assert.equal(fs.readFileSync(paths[1], 'utf8'), fs.readFileSync(file, 'utf8'))
-    f.open(expected)
-    assert.equal(f.opened.at(-1)[1], expected, 'native spelling reuses the same content identity')
-    f.dispose()
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  using preview = temporaryDirectory('dsh-preview-regression-', base)
+  const dir = preview.path
+  const nativeCwd = windows ? dir : dir.replace(/^\/mnt\/([a-z])/, (_, drive) => `${drive.toUpperCase()}:`).replaceAll('/', '\\')
+  const toLinux = path => path.replace(/^([A-Za-z]):/, (_, drive) => `/mnt/${drive.toLowerCase()}`).replaceAll('\\', '/')
+  const linuxCwd = windows ? toLinux(dir) : dir
+  const name = '报告 #100%.md'
+  const file = path.join(dir, name)
+  fs.writeFileSync(file, '# preview regression: ordinary file\n')
+  const f = await start(t, { ...driveSession, cwd: nativeCwd })
+  const options = { params: { line: 3, column: 2 }, revealIfOpened: true }
+  const address = sessionFileAddress('s1', `${linuxCwd}/${name}`)
+  f.open(address, options)
+  f.tab('other-tab-session', address, options)
+  const expected = fileAddressFor('s1', nativeCwd, `${nativeCwd}/${name}`)
+  assert.equal(f.opened[0][1], expected)
+  assert.equal(f.opened[1][2], expected)
+  assert.equal(f.opened[0][2], options)
+  assert.equal(f.opened[1][3], options)
+  const paths = f.opened.map(call => {
+    const parsed = parseSessionFileAddress(call[call[0] === 'openResource' ? 1 : 2])
+    assert.equal(parsed.sessionId, 's1')
+    assert.ok(path.win32.isAbsolute(parsed.path), 'Desktop rejects relative paths in document previews')
+    const absolute = path.win32.resolve(nativeCwd, 'another-tree', parsed.path)
+    return windows ? absolute : toLinux(absolute)
+  })
+  assert.equal(paths[0], paths[1])
+  assert.ok(fs.statSync(paths[0]).isFile())
+  assert.equal(fs.readFileSync(paths[1], 'utf8'), fs.readFileSync(file, 'utf8'))
+  f.open(expected)
+  assert.equal(f.opened.at(-1)[1], expected, 'native spelling reuses the same content identity')
+  f.dispose()
 })
 
 const bindings = referenceBindings => ({ ...sidebar, referenceBindings })

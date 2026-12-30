@@ -1,6 +1,7 @@
 param(
   [string]$Distro = 'Ubuntu-24.04',
-  [ValidateSet(1, 2)][int]$WslVersion = 2
+  [ValidateSet(1, 2)][int]$WslVersion = 2,
+  [ref]$WarmupJob
 )
 # ASCII-only helper: Vampire/setup-wsl does not take wsl-version; pin and verify explicitly.
 $ErrorActionPreference = 'Stop'
@@ -43,7 +44,19 @@ if ($after.Version -ne $WslVersion -or -not $after.Default) {
   throw "$Distro is WSL$($after.Version), default=$($after.Default). Expected WSL$WslVersion as default."
 }
 Write-Output "provision-wsl: $Distro verified as WSL$WslVersion in $($timer.ElapsedMilliseconds) ms (convert=$convert, set-default=$setDefault)"
-$timer.Restart()
-wsl.exe -d $Distro -- bash -c 'mkdir -p /tmp/dsh-wsl-compat /tmp/dsh-wsl-relay-ws && (nohup sleep 2400 >/dev/null 2>&1 & echo kept-alive)'
-if ($LASTEXITCODE) { throw "Cannot warm $Distro (exit $LASTEXITCODE)" }
-Write-Output "provision-wsl: warmup completed in $($timer.ElapsedMilliseconds) ms"
+
+# Only the PR worker can join a background warmup. Other workflows need
+# a warm guest when this script returns, including WSL1 and fallback setup.
+$warm = {
+  param($Distro)
+  $ErrorActionPreference = 'Stop'
+  $timer = [Diagnostics.Stopwatch]::StartNew()
+  wsl.exe -d $Distro -- bash -c 'mkdir -p /tmp/dsh-wsl-compat /tmp/dsh-wsl-relay-ws && (nohup sleep 2400 >/dev/null 2>&1 & echo kept-alive)' 2>&1 | Out-String -Stream
+  if ($LASTEXITCODE) { throw "Cannot warm $Distro (exit $LASTEXITCODE)" }
+  Write-Output "provision-wsl: warmup completed in $($timer.ElapsedMilliseconds) ms"
+}
+if ($null -eq $WarmupJob) {
+  & $warm $Distro
+} else {
+  $WarmupJob.Value = Start-Job -Name warmup -WorkingDirectory $PWD -ArgumentList $Distro -ScriptBlock $warm
+}

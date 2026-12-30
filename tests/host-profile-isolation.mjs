@@ -1,12 +1,11 @@
 // #47: a desktop profile may see neither the host's asar packages nor a
 // compatible hoisted js-yaml. Copy the package and lib into each arm: a link
 // would realpath the plugin back into this checkout and invalidate the test.
-import { cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { cpSync, existsSync, mkdirSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { hostRoots, packageManifest, repoRoot } from './support/host-closure.mjs'
-import { fail } from '../scripts/gate-files.mjs'
+import { fail, temporaryDirectory } from '../scripts/gate-files.mjs'
 import { checks } from './support/checks.mjs'
 import { already, boot, declarations, findRow, variantPath, waitFor, write } from './support/plugin-host.mjs'
 import {
@@ -60,29 +59,29 @@ const COPIES = { '4': YAML4_DIR, '5': YAML5_DIR }
 
 // Always unlink each tracked junction before removing a scratch tree. A walk
 // through the target would remove the real installed package.
-const scratch = new Map()
+const scratch = []
 function temp(prefix) {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  scratch.set(dir, [])
+  const dir = { ...temporaryDirectory(prefix), links: [] }
+  scratch.push(dir)
   return dir
 }
 
 function removeScratch() {
-  for (const [dir, links] of scratch) {
+  for (const { links, remove } of scratch) {
     for (const dst of links) {
       try { unlinkSync(dst) } catch (error) { if (error.code !== 'ENOENT') throw error }
     }
-    rmSync(dir, { recursive: true, force: true })
+    remove()
   }
 }
 process.once('exit', removeScratch)
 
 function buildArm(spec) {
-  const arm = temp(`dsh-wsl-arm${spec.n}-`)
+  const { path: arm, links } = temp(`dsh-wsl-arm${spec.n}-`)
   function link(src, dst) {
     mkdirSync(dirname(dst), { recursive: true })
     symlinkSync(src, dst, isWin ? 'junction' : 'dir')
-    scratch.get(arm).push(dst)
+    links.push(dst)
   }
   const nm = join(arm, 'node_modules')
   const pkgDir = join(nm, 'dsh-wsl-workspace')
@@ -108,7 +107,7 @@ function buildArm(spec) {
     link(pick, join(pkgDir, 'node_modules', name))
   }
 
-  const home = temp(`dsh-wsl-home${spec.n}-`)
+  const { path: home } = temp(`dsh-wsl-home${spec.n}-`)
   // This sweep runs after generation. A surviving ghost exposes an aborted loop.
   write(variantPath(home, 'wsl-ghost', 'agent.cordis.yml'), '# stale\n')
 
@@ -321,6 +320,6 @@ for (const spec of ARMS) {
 
 process.off('exit', removeScratch)
 removeScratch()
-check([...scratch.keys()].every(dir => !existsSync(dir)), 'every scratch tree this file made is gone again')
+check(scratch.every(dir => !existsSync(dir.path)), 'every scratch tree this file made is gone again')
 report.finish()
 process.exit(process.exitCode)
