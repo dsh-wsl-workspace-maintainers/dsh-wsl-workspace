@@ -4,6 +4,9 @@ import {
   compareReleases, hostLacksSubagentGate, isWslVariantId, transformPresetForWsl,
   variantIdFor, withoutSubagentDelegation,
 } from '../src/host/variants.ts'
+import {
+  compose, customBash, editor, fixed, folded, group, persona, row, sentence, suffix, terminalRows,
+} from './support/preset-source.ts'
 
 const SHELL = 'D:/plugin/lib/shell.js', FS = 'D:/plugin/lib/fs.js'
 const SEARCH = 'D:/plugin/lib/wsl-search.js', JOBS = 'D:/plugin/lib/wsl-jobs.js'
@@ -25,21 +28,7 @@ const transform = (source: string, ...args: [
 const dropDelegation = (source: string) =>
   transform(source, undefined, undefined, undefined, undefined, { dropSubagentDelegation: true })
 
-// Keep YAML as text. Whitespace, key order and !!js tags are part of the input.
-const compose = (...rows: string[]) => rows.join('\n\n') + '\n'
-const indent = (text: string) => text.replace(/^./gm, '    $&')
-function row(id: string, config = '', pkg = id) {
-  return `- id: ${id}\n  name: '@deepseek-ai/dsh-${pkg}'` + (config ? '\n  config:\n' + indent(config) : '')
-}
-const group = (id: string, isolate: string, rows: string) =>
-  `- id: ${id}\n  name: cordis:group\n  group: true\n  isolate:\n${indent(isolate)}\n  config:\n${indent(rows)}`
-const persona = (text: string) => row('persona', text)
-const sentence = 'You are a coding agent.'
-const suffix = 'Your working directory is {{cwd}}.'
-const folded = (key: string, value = sentence) => `${key}: >-\n  ${value}`
 const plain = persona('text: ' + sentence)
-const fixed = persona('text: You are a helpful software engineer assistant.\ncomplete: true\nincludeRuntimeContext: false')
-const editor = row('str-replace-editor', 'maxOutputChars: 16000', 'tool-str-replace-editor')
 const standard = compose(
   '# identity\n' + persona(folded('text', 'You are a coding agent powered by the {{model}} model. Your working\n  directory is {{cwd}}.')),
   // The consumer ledger also checks for literal package names in exercised fixtures.
@@ -49,17 +38,10 @@ const standard = compose(
   row('tool-fs'), row('tool-fs-search', 'sampleOverCapGlobResults: false'), row('tool-jobs'),
 )
 const minimal = compose(fixed,
-  group('persistent-shell', 'terminals: true', [
-    row('pty', '', 'terminal'), row('terminal-bash', 'timeoutMs: 300000'),
-    row('persistent-bash', 'timeoutMs: 300000', 'tool-bash-persistent'),
-  ].join('\n\n')),
+  group('persistent-shell', 'terminals: true', terminalRows('timeoutMs: 300000').join('\n\n')),
   group('filesystem', 'fs: true', row('fs-local', 'cwd: !!js process.env.DSH_CWD ?? process.cwd()') + '\n\n' + editor),
 )
-const prefab = compose(fixed, `- id: custom-bash
-  name: ./custom-bash.mjs
-  disabled: !!js process.platform !== 'win32'
-  config:
-    bashPath: 'C:\\Program Files\\Git\\bin\\bash.exe'`,
+const prefab = compose(fixed, customBash,
   group('bootstrap-filesystem', 'fs: true', row('fs-local') + '\n' + editor),
 )
 const copied = compose(plain,

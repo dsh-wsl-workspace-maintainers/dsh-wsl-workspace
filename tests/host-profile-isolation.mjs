@@ -1,131 +1,38 @@
-/**
- * Issue #47 — the variant generator borrowed two modules from the Host at call
- * time, and a DSH Desktop profile has neither of them the way the docblock assumed:
- * the Host's code lives inside `app.asar` while Node walks the *filesystem* upward
- * for a bare specifier, and a sibling plugin's hoisted `js-yaml` can be a major whose
- * 4.x schema API is gone. One borrowed module failing threw out of the whole
- * materialize loop, so zero variants were registered AND the stale-directory sweep
- * that lives after the loop never ran; the only trace was a swallowed console line.
- *
- * This file rebuilds that shape with real packages and real resolution — no stubs.
- * Each arm is a profile-shaped tree under the temp dir: the plugin's committed
- * `package.json` + `lib/` copied in (COPIED, never linked — the ESM loader realpaths
- * a module URL, so a link would walk the arm's resolution out of the arm and silently
- * dissolve every hostile property), the Host packages junctioned per name, and a
- * hoisted `js-yaml` of the wrong major taken from `ci/deps-conflict`.
- *
- * CONTRACT OF THIS FILE — read before triaging a red. A red line is the reproduction,
- * and the repair direction is written next to it. Do not weaken an assertion to make a
- * frame green, and do not "fix" it inside the test either.
- * Arms 1/2/3/4 are the shapes the report measured on a real deployment; arm 5 is a
- * repair-side arm — its red means "nothing names the copy we are standing on", not
- * "a fifth defect".
- *
- * Run from the plugin directory, after `node ci/install-pinned.mjs`:
- *   node tests/host-profile-isolation.mjs
- */
-
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+// #47: a desktop profile may see neither the host's asar packages nor a
+// compatible hoisted js-yaml. Copy the package and lib into each arm: a link
+// would realpath the plugin back into this checkout and invalidate the test.
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { checks } from './support/checks.mjs'
+import { already, boot, declarations, variantPath, waitFor, write } from './support/plugin-host.mjs'
+import {
+  compose, dataExport, dataPreset, fs, minimalPreset, pty, pwsh, skill, source, standardPersona, winDisabled,
+} from './support/preset-source.ts'
 
 const NAME = 'HOST PROFILE ISOLATION'
 const isWin = process.platform === 'win32'
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const depsModules = join(repoRoot, 'ci', 'deps', 'node_modules')
 const conflictModules = join(repoRoot, 'ci', 'deps-conflict', 'node_modules')
-
-/**
- * The one boot line a healthy arm may still write, on win32.
- *
- * The plugin probes its session shell at boot where it can. An arm's fake context exposes no
- * `subprocess`, so there is no seam to probe with, and the plugin says exactly that
- * (`persistent shell: session probe skipped, no subprocess service to probe with; mounted
- * unverified`) — a diagnostic, not a failure. On Linux the whole win32 probe branch is skipped,
- * so this line never appears there, and the two outcome cells below were written as if a healthy
- * frame were silent. Measured 2026-10-06 on Windows 10 with the tree at `60354d5` (before the
- * keyboard-door work): this is the only line the healthy control arm writes, so A0c and A6b were
- * red on the one platform this plugin exists for while green in CI.
- */
+const report = checks(NAME)
+const { check } = report
+// A healthy Windows boot can report that no subprocess service was available.
 const BOOT_DIAGNOSTIC = /^dsh-wsl-workspace: persistent shell: session probe skipped/
-
-/** The captured lines that are failures — everything except that boot diagnostic. */
 const failuresIn = (captured) => captured.filter(line => !BOOT_DIAGNOSTIC.test(line))
-
-// ── fixture documents: the entry-list dialect the Host publishes ────────────
-// Row-for-row in the shape tests/host-declare.mjs uses, because what the arms
-// compare is the transform's output.
-const STANDARD_SRC = `# standard
-- id: persona
-  name: '@deepseek-ai/dsh-persona'
-  config:
-    suffix: >-
-      Your working directory is {{cwd}}.
-
-- id: tool-pwsh
-  name: '@deepseek-ai/dsh-tool-pwsh'
-  disabled: !!js process.platform === 'win32'
-
-- id: tool-fs
-  name: '@deepseek-ai/dsh-tool-fs'
-
-- id: skill-filesystem
-  name: '@deepseek-ai/dsh-skill-filesystem'
-
-- id: data-export
-  name: '@me/dsh-data-export'
-  disabled: !!js process.platform === 'win32'
-`
-const MINIMAL_SRC = `- id: persona
-  name: '@deepseek-ai/dsh-persona'
-  config:
-    text: You are a helpful software engineer assistant.
-    complete: true
-
-- id: persistent-shell
-  name: cordis:group
-  group: true
-  isolate:
-    terminals: true
-  config:
-    - id: pty
-      name: '@deepseek-ai/dsh-terminal'
-`
-const DATA_SRC = `- id: persona
-  name: '@deepseek-ai/dsh-persona'
-  config:
-    text: You are a data-mode agent.
-
-- id: tool-fs
-  name: '@deepseek-ai/dsh-tool-fs'
-`
-
+const STANDARD_SRC = compose(standardPersona, pwsh + winDisabled, fs, skill, dataExport + winDisabled)
 const SOURCES = {
-  standard: { name: 'Standard mode', order: 1, text: STANDARD_SRC },
-  minimal: { name: '极简模式', order: 3, text: MINIMAL_SRC },
-  data: { name: 'Data mode', order: 8, text: DATA_SRC },
+  standard: source('Standard mode', 1, STANDARD_SRC),
+  minimal: source('极简模式', 3, minimalPreset(pty)),
+  data: dataPreset,
 }
 
-// The `@deepseek-ai/*` names the plugin's own built files import statically, so an arm
-// that could not resolve them could not load the plugin at all — which would make every
-// red in this file mean "fixture", never "generation".
+// Static dependencies including Cordis proxy symbols (#142) and the terminal
+// service base class must resolve before generation can even be exercised.
 const HOST_PACKAGES = [
-  // The framework itself: `lib/reference-world-*.js` imports `symbols` from it (issue #142's
-  // proxy unwrapping), and a real profile always carries it — this list models the profile, so
-  // leaving it out would make the arm red for a fixture gap rather than a generation defect.
-  'cordis',
-  'schemastery',
-  'dsh-shell',
-  'dsh-timeout',
-  'dsh-fs',
-  'dsh-fs-local',
-  'dsh-sandbox',
-  'dsh-tools',
-  'dsh-tool-fs-search',
-  // `lib/wsl-terminal-service.js` (mounted by the session tier's `terminal-door` row) statically
-  // imports the host base class it scopes; a real profile carries it, so an arm must too.
-  'dsh-terminal',
+  'cordis', 'schemastery', 'dsh-shell', 'dsh-timeout', 'dsh-fs', 'dsh-fs-local',
+  'dsh-sandbox', 'dsh-tools', 'dsh-tool-fs-search', 'dsh-terminal',
 ]
 const INCLUDE_NAME = 'cordis-plugin-include'
 
@@ -147,11 +54,7 @@ if (YAML4 === null || YAML5 === null) {
   process.exit(1)
 }
 
-/**
- * Only the range spellings this repo's own manifest uses. Against `^4.1.0`, 4.3.2 is a
- * yes and 5.4.2 is a no; any other spelling is a shape this harness has not read, so it
- * says UNKNOWN instead of guessing.
- */
+// These are the caret ranges the plugin manifest uses. Refuse unknown shapes.
 function satisfies(range, version) {
   const want = /^\^(\d+)\.(\d+)\.\d+$/.exec(range)
   if (want === null || version === null) return 'UNKNOWN'
@@ -162,50 +65,33 @@ function satisfies(range, version) {
 
 const COPIES = { '4': YAML4_DIR, '5': YAML5_DIR }
 
-/**
- * Delete an arm tree WITHOUT ever following a link into its target. Every link this
- * file created is unlinked by name first — tracked rather than probed, because a
- * Windows junction is reported as a directory by `lstat` on some Node versions, and a
- * recursive walk that follows one would delete the real package it points at.
- */
+// Always unlink each tracked junction before removing a scratch tree. A walk
+// through the target would remove the real installed package.
 function removeTreeBare(dir) {
-  if (!existsSync(dir)) return
-  // Only this tree's links, and only after untracking them: dropping another arm's
-  // link from the list would leave it live for that arm's own removal pass.
-  for (let i = createdLinks.length - 1; i >= 0; i--) {
-    const dst = createdLinks[i]
-    if (dst !== dir && !dst.startsWith(join(dir, ''))) continue
-    createdLinks.splice(i, 1)
-    try {
-      lstatSync(dst)
-      unlinkSync(dst)
-    } catch { /* already gone */ }
+  for (const dst of createdLinks.get(dir) ?? []) {
+    try { unlinkSync(dst) } catch (error) { if (error.code !== 'ENOENT') throw error }
   }
+  createdLinks.delete(dir)
   rmSync(dir, { recursive: true, force: true })
 }
 
-const createdLinks = []
-
-function link(src, dst) {
-  mkdirSync(dirname(dst), { recursive: true })
-  symlinkSync(src, dst, isWin ? 'junction' : 'dir')
-  createdLinks.push(dst)
+const createdLinks = new Map()
+const scratch = []
+function temp(prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  scratch.push(dir)
+  return dir
 }
 
-const scratch = []
-
-/**
- * Build one profile-shaped tree.
- * @param spec.n        arm number (names the temp dir).
- * @param spec.include  whether the Host's include package is on the tree at all.
- * @param spec.hoisted  which js-yaml major sits at the profile root.
- * @param spec.nested   `5` forces the installer-shaped copy handed to the plugin itself
- *                     to be the hostile major; otherwise the nested copies are materialised
- *                     from the copied manifest, so no arm is rigged by this file.
- */
 function buildArm(spec) {
-  const arm = mkdtempSync(join(tmpdir(), `dsh-wsl-arm${spec.n}-`))
-  scratch.push(arm)
+  const arm = temp(`dsh-wsl-arm${spec.n}-`)
+  const links = []
+  createdLinks.set(arm, links)
+  function link(src, dst) {
+    mkdirSync(dirname(dst), { recursive: true })
+    symlinkSync(src, dst, isWin ? 'junction' : 'dir')
+    links.push(dst)
+  }
   const nm = join(arm, 'node_modules')
   const pkgDir = join(nm, 'dsh-wsl-workspace')
   mkdirSync(pkgDir, { recursive: true })
@@ -231,134 +117,58 @@ function buildArm(spec) {
     link(pick, join(pkgDir, 'node_modules', name))
   }
 
-  const home = mkdtempSync(join(tmpdir(), `dsh-wsl-home${spec.n}-`))
-  scratch.push(home)
-  // A leftover of the retired directory mechanism. Its removal lives AFTER the
-  // generation loop, so whether it survived is the readout of whether that loop
-  // completed — the same signal the report read off a real deployment.
-  mkdirSync(join(home, '.agent-presets', 'wsl-ghost'), { recursive: true })
-  writeFileSync(join(home, '.agent-presets', 'wsl-ghost', 'agent.cordis.yml'), '# stale\n', 'utf8')
+  const home = temp(`dsh-wsl-home${spec.n}-`)
+  // This sweep runs after generation. A surviving ghost exposes an aborted loop.
+  write(variantPath(home, 'wsl-ghost', 'agent.cordis.yml'), '# stale\n')
 
   return { arm, nm, pkgDir, home, entry: join(pkgDir, 'lib', 'index.js') }
 }
 
-/**
- * Containment compared on realpaths: a Windows temp dir arrives as an 8.3 short path
- * from `mkdtemp` while a resolved module path arrives long, and comparing the two
- * spellings directly would report "outside the arm" for a file that is inside it.
- */
+// Normalize 8.3 names and compare at path boundaries.
 function inside(child, parent) {
   try {
-    return realpathSync(child).startsWith(realpathSync(parent))
-  } catch {
-    return false
-  }
+    const root = realpathSync(parent), file = realpathSync(child)
+    return file === root || file.startsWith(root + sep)
+  } catch { return false }
 }
 
-let failures = 0
-const check = (condition, label) => {
-  if (condition) console.log(`ok: ${label}`)
-  else {
-    console.log(`not ok: ${label}`)
-    failures += 1
-  }
-}
-
-/**
- * Boot one arm's own copy of the plugin against a roster face and let the
- * fire-and-forget generation settle.
- * @param face.failFor a source id whose composition the roster cannot read (arm 4).
- */
-async function runArm(arm, face = {}) {
-  const registered = []
-  const captured = []
-  const disposers = []
-  const mod = await import(pathToFileURL(arm.entry).href)
-
+async function runArm(arm, { failFor } = {}) {
+  const { apply } = await import(pathToFileURL(arm.entry).href)
   process.env.DSH_HOME = arm.home
-  const sources = face.sources ?? SOURCES
-  const healthy = Object.entries(sources).filter(([, s]) => s.broken !== true)
-
-  const fakeCtx = {
-    get: (key) => {
-      if (key === 'webServer') return { register: () => () => {} }
-      if (key === 'agentPresets') {
-        return {
-          list: async () => [
-            ...healthy.map(([id, s]) => ({ id, name: s.name, order: s.order })),
-            ...(face.brokenId ? [{ id: face.brokenId, broken: 'row names a plugin that cannot be resolved' }] : []),
-            { id: 'wsl-already', name: 'WSL already', order: 9 },
-          ],
-          readDocument: async (id) => {
-            if (face.failFor === id) throw new Error(`the roster cannot read "${id}"`)
-            return { agentPreset: id, content: sources[id].text, name: sources[id].name }
-          },
-          register: async (definition) => {
-            registered.push(definition)
-            return async () => {}
-          },
-        }
-      }
-      return undefined
-    },
-    effect: (fn) => {
-      const disposer = fn()
-      if (typeof disposer === 'function') disposers.push(disposer)
-      return () => {}
-    },
-  }
-
+  const { registered, agentPresets } = declarations(SOURCES, [already], failFor)
+  const captured = []
   const sink = { error: console.error, warn: console.warn }
-  console.error = (...args) => captured.push(args.map(String).join(' '))
-  console.warn = (...args) => captured.push(args.map(String).join(' '))
+  console.warn = console.error = (...args) => captured.push(args.map(String).join(' '))
   const started = Date.now()
-  let timedOut = true
+  let disposers = [], settled
   try {
-    mod.apply(fakeCtx, { route: '/wsl-workspace/api' })
-    // Completion is "nothing arrived for 800 ms", not "the count reached the healthy
-    // number": an aborted frame registers nothing and would otherwise burn the whole
-    // deadline, and a stray warning line must not end a healthy frame early either.
-    const deadline = Date.now() + 30_000
-    let seen = -1
-    let quietSince = Date.now()
-    while (Date.now() < deadline) {
+    const frame = boot(apply, { agentPresets })
+    disposers = frame.disposers
+    // A failed generation may publish no rows. Wait for 800 ms of quiet
+    // after activity on either channel, even if the first event is a warning.
+    let seen = -1, quietSince
+    settled = await waitFor(() => {
       const total = registered.length + captured.length
-      if (total > 0 && total === seen && Date.now() - quietSince > 800) {
-        timedOut = false
-        break
-      }
       if (total !== seen) {
         seen = total
         quietSince = Date.now()
       }
-      await new Promise(r => setTimeout(r, 50))
-    }
+      return total > 0 && Date.now() - quietSince > 800
+    }, 50, 30_000)
   } finally {
     Object.assign(console, sink)
     for (const dispose of disposers) {
-      try {
-        await dispose()
-      } catch { /* a disposer's own failure is not what this file measures */ }
+      try { await dispose() } catch { /* isolate generation diagnostics */ }
     }
   }
-
   return {
-    registered,
-    captured,
-    staleGone: !existsSync(join(arm.home, '.agent-presets', 'wsl-ghost')),
-    timedOut,
-    elapsed: Date.now() - started,
+    registered, captured, timedOut: !settled, elapsed: Date.now() - started,
+    staleGone: !existsSync(variantPath(arm.home, 'wsl-ghost')),
   }
 }
 
-/**
- * Walk up from the built file the way Node does and report the FIRST
- * `node_modules/<specifier>` the walk meets. Both loaders dereference a Windows
- * junction — measured: an in-arm `import.meta.resolve('js-yaml')` answers with the
- * `ci/deps` target URL — so the resolved path alone cannot tell whether the walk
- * escaped the arm. Doing the walk here, on the traversed spellings, can, and it is
- * the same ancestor sequence Node uses.
- */
+// Follow Node's ancestor walk as well as import.meta.resolve: the latter
+// realpaths junctions and cannot tell which arm supplied the dependency.
 function nearestModule(startDir, specifier) {
   let dir = startDir
   const trail = []
@@ -372,30 +182,17 @@ function nearestModule(startDir, specifier) {
   }
 }
 
-const PROBE_SOURCE = [
-  'const attempt = (specifier) => {',
-  '  try {',
-  '    return { url: import.meta.resolve(specifier) }',
-  '  } catch (error) {',
-  '    return { code: error.code }',
-  '  }',
-  '}',
-  'export const probed = {',
-  '  yaml: attempt(\'js-yaml\'),',
-  '  include: attempt(\'@deepseek-ai/cordis-plugin-include\'),',
-  '}',
-].join('\n')
-
-/**
- * Ask the ESM loader itself, from a file standing inside the arm's copy: what the
- * product's `import()` sees, including the failure code it gets (`ERR_MODULE_NOT_FOUND`,
- * where a CommonJS probe would answer `MODULE_NOT_FOUND` and measure the wrong thing).
- */
 async function esmProbe(arm) {
   const file = join(dirname(arm.entry), 'peer-probe.mjs')
-  writeFileSync(file, PROBE_SOURCE, 'utf8')
-  const module = await import(pathToFileURL(file).href)
-  return module.probed
+  writeFileSync(file, `
+function attempt(specifier) {
+  try { return { url: import.meta.resolve(specifier) } }
+  catch (error) { return { code: error.code } }
+}
+export const yaml = attempt('js-yaml')
+export const include = attempt('@deepseek-ai/cordis-plugin-include')
+`)
+  return import(pathToFileURL(file).href)
 }
 
 // The pinned Host schema, for the equivalence control. Resolved out of ci/deps by
@@ -432,7 +229,7 @@ const ARM4_IDS = 'wsl-data,wsl-minimal'
 
 for (const spec of ARMS) {
   const arm = buildArm(spec)
-  const armFailuresAt = failures
+  const armFailuresAt = report.failures
   console.log(`\n=== arm ${spec.n} — ${spec.title} ===`)
   let outcome
   try {
@@ -534,7 +331,7 @@ for (const spec of ARMS) {
 
   // A red has to carry its own reason: what the product wrote is the measurement, and
   // without it a red line only says "a count was short".
-  if (failures > armFailuresAt) {
+  if (report.failures > armFailuresAt) {
     console.log(outcome.captured.length > 0
       ? `# arm ${spec.n}: the product said —\n#${outcome.captured.join('\n#')}`
       : `# arm ${spec.n}: the product said nothing at all`)
@@ -553,6 +350,5 @@ for (const spec of ARMS) {
 
 for (const dir of scratch) removeTreeBare(dir)
 check(scratch.every(dir => !existsSync(dir)), 'every scratch tree this file made is gone again')
-
-console.log(failures === 0 ? `${NAME} PASSED` : `${NAME} FAILED (${failures} failing)`)
-process.exit(failures === 0 ? 0 : 1)
+report.finish()
+process.exit(process.exitCode)
