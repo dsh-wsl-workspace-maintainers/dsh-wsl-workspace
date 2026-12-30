@@ -36,6 +36,9 @@ const SUITES = [
     ['--test', '--experimental-strip-types', 'tests/tech-debt-exposure.test.ts']],
 ]
 
+const allowed = new Set(process.platform === 'win32'
+  ? ['the native non-win32 listDistros run']
+  : ['a non-ENOENT stat failure is not reported as absent', 'the same-name replacement cells'])
 let failed = 0
 let redCount = 0
 let skipCount = 0
@@ -48,7 +51,15 @@ for (const [label, argv] of SUITES) {
   const skipLines = lines.filter(l => /^SKIP:/.test(l.trim()))
   console.log(`\n=== ${label}: rc ${result.status} — ${verdict || '(no verdict line)'} ===`)
   for (const line of lines.filter(l => l.startsWith('not ok:') || l.startsWith('✖ '))) console.error(`  ${line.trim()}`)
-  for (const line of skipLines) console.warn(`  ${line.trim()}`)
+  for (const line of skipLines) {
+    const name = line.trim().slice(6).split(' — ')[0]
+    if (!label.startsWith('route-envelope') || !allowed.delete(name)) {
+      console.error('Unexpected skip: ' + name)
+      failed += 1
+    }
+    console.warn(line.trim())
+  }
+  if (lines.some(line => /^(?:# skipped |ℹ skipped )[1-9]/.test(line.trim()))) failed += 1
 
   if (result.status !== 0 && redLines.length === 0) {
     // A suite that exits non-zero **without naming a red** was invisible to the old ledger. Count the

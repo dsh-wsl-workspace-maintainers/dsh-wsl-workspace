@@ -71,7 +71,7 @@ import {
 import type { RetainedItems } from '@deepseek-ai/dsh-output-retention'
 import type { SpillRef } from '@deepseek-ai/dsh-spill'
 import { isAbsoluteLinuxPath, parseWslUnc, sameDistro, windowsToMntPath } from '../shared/paths.ts'
-import { decodeWslOutput, defaultDistroSync } from '../shared/wsl.ts'
+import { decodeWslDiagnostic, defaultDistroSync } from '../shared/wsl.ts'
 import { observeReferenceDistro } from '../shared/reference-world.ts'
 import { workspaceTarget } from '../shared/wsl-credentials.ts'
 
@@ -846,7 +846,7 @@ interface WslRun {
    * Bytes, not text. `wsl.exe` answers in UTF-16LE on most Windows builds, and decoding here is what
    * put a NUL between every character of the detail, made the 300-character budget count bytes, and
    * stopped the invalid-pattern classifier from ever matching. One decode policy
-   * ({@link decodeWslOutput}) runs where the text is used.
+   * ({@link decodeWslDiagnostic}) runs where the text is used.
    */
   stderr: Buffer
   aborted: boolean
@@ -931,11 +931,11 @@ function acceptRun(run: WslRun, toolName: string, rawOutputMaxBytes: number): Bu
   const code = run.code ?? -1
   if (code === 0 || (code === 1 && toolName === 'grep')) return run.stdout
   // One decode, at the point of use, through the shared shape-aware decoder.
-  const stderrText = decodeWslOutput(run.stderr)
+  const stderrText = decodeWslDiagnostic(run.stderr)
   const firstLine = (text: string): string => text.trim().split('\n')[0] ?? ''
   // A launch failure writes its own sentence to **stdout** — the distribution `wsl.exe` could not
   // find — so the detail falls back there instead of reporting a bare exit code with nothing after it.
-  const reason = firstLine(stderrText) === '' ? firstLine(decodeWslOutput(run.stdout)) : firstLine(stderrText)
+  const reason = firstLine(stderrText) === '' ? firstLine(decodeWslDiagnostic(run.stdout)) : firstLine(stderrText)
   // Truncated **after** decoding, on characters. The budget is 300 characters, and slicing the bytes
   // would cut a UTF-16LE answer at roughly 150 letters.
   const detail = reason.slice(0, 300)

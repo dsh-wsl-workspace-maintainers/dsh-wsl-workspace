@@ -10,20 +10,20 @@
 // defects is the only reading that says whether the next one of these would be caught.
 //
 // What a row means. Each catalog unit with a `replay` arm plants each of its replay variants (the
-// smallest edit that puts its defect's class back into the tree), runs the gates in cost order, and
-// reverts. A unit is `caught` only when **every** replay variant reddens a gate. Units observed only by
+// smallest edit that puts its defect's class back into the tree), runs the closest gates first, and
+// reverts. A unit is `caught` only when **every** variant has related failure evidence. Units observed only by
 // an independent probe live in the same `CATALOG` and are counted in `catalogStats`, not hidden under a
 // frozen 20 denominator. `source` reads the failing check's own name (`issue-named`, `invariant`,
 // `generic`), and `invariantStrict` counts units whose replay variants all hit `[invariant]` checks.
 //
-// Nothing here asserts a target. The table in `defects.mjs` carries no expectation, so a rise in the
-// count can only come from a gate that actually reddens.
+// A failed check outside the expected behavior is inconclusive. Keep its original failure
+// visible for review without counting it towards the release reading.
 
 import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 import {
-  LIB_READING, assertCleanTree, baselineRed, buildLib, firstRed, plant, repoRoot, revert, runGate, runnableIds,
+  LIB_READING, assertCleanTree, baselineRed, buildLib, failureEvidence, plant, repoRoot, revert, runGate, runnableIds,
 } from '../../scripts/mutation-engine.mjs'
 import { CATALOG, catalogStats, gatesFor, replayVariants, unitLabel } from './defects.mjs'
 
@@ -44,7 +44,7 @@ function options(argv) {
     list: argv.includes('--list'),
     dry: argv.includes('--dry'),
     allReds: argv.includes('--all-reds'),
-    onlyGates: onlyGates === undefined ? undefined : onlyGates.split(',').map(id => id.trim()).filter(Boolean),
+    onlyGates: onlyGates === undefined ? undefined : [...new Set(onlyGates.split(',').map(id => id.trim()).filter(Boolean))],
   }
 }
 
@@ -62,8 +62,8 @@ function checkPlants(units) {
       const hits = spec.patch !== undefined
         ? (spec.patch(source) === source ? 0 : 1)
         : source.split(spec.find).length - 1
-      const label = hits === 1 ? 'ok  ' : hits === 0 ? 'STALE' : 'AMBIG'
-      if (hits !== 1) bad += 1
+      const label = !unit.evidence ? 'NO EVIDENCE' : hits === 1 ? 'ok  ' : hits === 0 ? 'STALE' : 'AMBIG'
+      if (hits !== 1 || !unit.evidence) bad += 1
       console.log(`${label} ${unit.id.padEnd(28)} ${spec.file} (${hits})`)
     }
   }
@@ -86,59 +86,44 @@ function checkPlants(units) {
  * @returns `'issue-named' | 'invariant' | 'generic'`.
  */
 function catchSource(issue, names) {
-  if (issue !== null && issue !== undefined && names.some(name => name.includes(`#${issue}`))) return 'issue-named'
+  if (issue != null && names.some(name => new RegExp('#' + issue + '(?!\\d)').test(name))) return 'issue-named'
   return names.some(name => name.includes('[invariant]')) ? 'invariant' : 'generic'
 }
 
-/**
- * The checks that reddened, as the runner said them. Collects enough names to see an invariant behind
- * two targeted regressions; callers take `slice(0, 2)` when only a short label is wanted.
- * @param output - the red gate's own stdout+stderr.
- * @returns up to 20 failing check names, or the closing lines when nothing matched.
- */
-function summarise(output) {
-  const names = []
-  for (const match of output.matchAll(/^\s*(?:✖|not ok \d+ -)\s+(.+?)(?:\s*\(\d+[^)]*\))?\s*$/gm)) {
-    const name = match[1].trim()
-    // The runner repeats a header before its summary; it is not the name of a check.
-    if (name === '' || name === 'failing tests:') continue
-    if (!names.includes(name)) names.push(name)
-    if (names.length === 20) break
-  }
-  if (names.length === 0) {
-    for (const match of output.matchAll(/(?:AssertionError|Error): ([^\n]{10,160})/g)) {
-      names.push(match[1].trim())
-      break
+// An override can select a plane outside the catalog. Never rebuild over an injected
+// lib/ defect. Conversely, a rebuild of src/ would itself trip libsync, so run it first.
+function measure(unit, spec) {
+  const gates = [], names = [], invalid = []
+  let built = spec.file.startsWith('lib/')
+  const ids = runnableIds(opts.onlyGates ?? gatesFor(unit, spec))
+  if (!built && ids.includes('libsync')) ids.sort((a, b) => Number(b === 'libsync') - Number(a === 'libsync'))
+  for (const id of ids) {
+    if (!built && LIB_READING.has(id)) {
+      const build = buildLib()
+      if (!build.ok) return { verdict: 'INVALID', detail: 'lib build failed: ' + build.detail.slice(-400) }
+      built = true
     }
-  }
-  if (names.length > 0) return names
-  return [output.trim().split('\n').filter(line => line.trim() !== '').slice(-2).join(' | ').slice(0, 200)]
-}
-
-/**
- * Run every consulted gate and report all of the reds, not the first one.
- *
- * First-red ordering is what makes a late gate look useless: a plant caught by `unit` in five seconds
- * never reaches the plane that might also have caught it. This mode is how the real-machine layer
- * (`seams` / `session` / `wsl`) is asked whether anything depends on it.
- */
-function worstGate(ids, needsBuild) {
-  const reds = []
-  let built = null
-  for (const id of runnableIds(ids)) {
-    if (needsBuild && LIB_READING.has(id) && built === null) {
-      built = buildLib()
-      if (!built.ok) return { gate: ['build'], output: built.detail }
+    const result = checkGate(id)
+    if (result.ok) continue
+    const evidence = failureEvidence(id, result, unit, spec.file)
+    if (evidence.length) {
+      gates.push(id)
+      names.push(...evidence)
+      planeCatches[id] = (planeCatches[id] ?? 0) + 1
+    } else {
+      const reason = result.timedOut ? 'timeout' : 'unattributed exit ' + result.status
+      const marker = result.output.match(/^(?:✖ |not ok |[ \t]*\w*Error[: ]).+/m)?.[0]
+      invalid.push(id + ': ' + reason + (marker ? ' — ' + marker.trim().slice(0, 140) : ''))
     }
-    const result = runGate(id)
-    if (!result.ok) reds.push({ id, ...result })
+    if (!opts.allReds) break
   }
-  if (reds.length === 0) return { gate: null, output: '' }
+  if (invalid.length) return { verdict: 'INVALID', detail: invalid.join(', '), gates, caughtAs: names[0] }
+  if (!gates.length) return { verdict: 'MISS', detail: spec.note + ' — no gate reddened' }
+  const source = catchSource(unit.issue, names)
+  const primary = names.find(name => catchSource(unit.issue, [name]) === source)
   return {
-    gate: reds.map(entry => entry.id),
-    output: reds.map(entry => entry.output).join('\n'),
-    timedOut: reds.some(entry => entry.timedOut && !entry.timedOutAfterFailure),
-    timedOutAfterFailure: false,
+    verdict: 'caught', gates, detail: gates.join('+') + ': ' + spec.note,
+    source, caughtAs: [primary, ...names.filter(name => name !== primary)].slice(0, 2).join(' / ').slice(0, 240),
   }
 }
 
@@ -155,23 +140,31 @@ if (opts.list) {
   process.exit(0)
 }
 
-if (opts.dry) checkPlants(units)
-
 if (units.length === 0) {
   const probeOnly = selectedCatalog.filter(unit => replayVariants(unit).length === 0)
   const hint = probeOnly.length > 0
-    ? `selected unit(s) have no offline replay arm and are observed by probe drills: ${probeOnly.map(u => `${unit.id} (run node acceptance/${u.variants.some(v => v.drill?.bucket === 'corpus') ? 'corpus-drills.mjs' : 'drills.mjs'} --only=${u.code ?? u.issue})`).join(', ')}`
+    ? `selected unit(s) have no offline replay arm and are observed by probe drills: ${probeOnly.map(u => `${u.id} (run node acceptance/${u.variants.some(v => v.drill?.bucket === 'corpus') ? 'corpus-drills.mjs' : 'drills.mjs'} --only=${u.code ?? u.issue})`).join(', ')}`
     : `--only named nothing in the catalog (${CATALOG.map(unit => unit.id).join(', ')})`
   console.error(`replay: ${hint}`)
   process.exit(2)
 }
+
+if (opts.dry) checkPlants(units)
 
 // Precondition 1: the sweep reverts with `git checkout --`, so a dirty tree is not a measurement.
 assertCleanTree('replay')
 
 // Precondition 2: every gate this run will consult must be green on the clean tree. A gate red for an
 // environment reason (no jsdom, no pinned closure) answers "caught" for every plant.
-const idsInScope = opts.onlyGates ?? [...new Set(units.flatMap(gatesFor))]
+const idsInScope = opts.onlyGates ?? [...new Set(units.flatMap(unit => gatesFor(unit)))]
+const runnable = new Set(runnableIds(idsInScope))
+const excluded = idsInScope.filter(id => !runnable.has(id))
+const skippedByFlag = (process.env.DSH_REPLAY_SKIP_GATES ?? '').split(',').map(id => id.trim()).filter(Boolean)
+const noGates = units.filter(unit => !runnableIds(opts.onlyGates ?? gatesFor(unit)).length)
+if (noGates.length) {
+  for (const unit of noGates) console.error('INVALID: nothing to consult for ' + unit.id + ' on this platform')
+  process.exit(2)
+}
 const red = baselineRed(idsInScope)
 if (red.length > 0) {
   console.error(`replay: these gates are red on a clean tree — an environment, not a measurement: ${red.join(', ')}`)
@@ -183,6 +176,10 @@ const started = Date.now()
 const rows = []
 /** How many gate runs this invocation actually paid for, so a no-op adjudication cannot read as a rate. */
 let gateRuns = 0
+function checkGate(id) {
+  gateRuns += 1
+  return runGate(id)
+}
 /** Per-plane catch counts, only meaningful with `--all-reds` (first-red ordering hides the rest). */
 const planeCatches = {}
 for (const unit of units) {
@@ -191,59 +188,13 @@ for (const unit of units) {
     const applied = plant(plantSpec)
     if (applied !== 1) {
       revert(plantSpec.file)
-      results.push({ verdict: 'INVALID', detail: `the find-string matched ${applied} times, not once` })
+      results.push({ variantId: plantSpec.variantId, verdict: 'INVALID', detail: `the find-string matched ${applied} times, not once` })
       continue
     }
     try {
-      // `--only-gates` **replaces** the consulted set rather than intersecting it: the units list the
-      // gates their class normally reaches, so intersecting with `seams` would consult nothing and
-      // report "0 of 20" as if that were a reading about the plane. (It did, on the first run.)
-      const consulted = opts.onlyGates === undefined ? gatesFor(unit) : opts.onlyGates
-      // A plant judged against no gate is a broken run, not a miss — `lessons.zh.md` #2 is this exact
-      // accident (four gates exited 0 because a prerequisite was missing, and the frame read green).
-      // Note the guard is about an *empty* consulted set: a fast green is not evidence of a broken
-      // instrument. The first `session` adjudication was believed to be one and was not — the gate
-      // really does answer in 7.5 s, and 0 of 31 plants is a reading about the gate.
-      if (runnableIds(consulted).length === 0) {
-        throw new Error(`nothing to consult for ${unit.id}: every gate in [${consulted.join(',')}] is filtered out on this platform`)
-      }
-      // A bundle-reading plane cannot see an `src/` plant unless the bundle is rebuilt for it. The
-      // per-plant `build` flag is tuned to the everyday gates, so consulting `session`/`seams`/`wsl`
-      // has to force the rebuild itself — the first plane run silently measured a stale `lib/`.
-      const needsBuild = plantSpec.build === true || consulted.some(id => LIB_READING.has(id))
-      gateRuns += runnableIds(consulted).length
-      const { gate, output, timedOut, timedOutAfterFailure } = opts.allReds
-        ? worstGate(consulted, needsBuild)
-        : firstRed(consulted, needsBuild)
-      if (gate === null) {
-        results.push({ verdict: 'MISS', detail: `${plantSpec.note} — no gate reddened` })
-        continue
-      }
-      // A failed `lib/` build before the gates ran is NOT a catch: when `clean-lib` deletions are blocked
-      // (e.g. by a sandbox shim) or the bundler crashes, gate='build' used to count as "caught" and reported
-      // 20/20 without ever running `test:node`. Only the gates' own reds count. (#89's undeclared bare
-      // import is caught upstream by `install`, so no unit relies on a build failure to be caught.)
-      if (gate === 'build' || (Array.isArray(gate) && gate.includes('build'))) {
-        results.push({ verdict: 'INVALID', detail: `lib build failed before any gate ran (not a catch): ${output.slice(-400)}` })
-        continue
-      }
-      // A process-tree timeout without any observed assertion failure is a hung instrument, not a
-      // catch: never credit a hang to the test suite. `revert` still runs in `finally` below.
-      if (timedOut && !timedOutAfterFailure) {
-        results.push({ verdict: 'INVALID', detail: `gate ${String(gate)} timed out without an assertion failure (not a catch): ${plantSpec.note}` })
-        continue
-      }
-      const names = summarise(output)
-      const gates = Array.isArray(gate) ? gate : [gate]
-      results.push({
-        verdict: 'caught',
-        detail: `${gates.join('+')}${timedOut ? ' (timeout after assertion failure)' : ''}: ${plantSpec.note}`,
-        gates,
-        source: gates.includes('build') ? 'build' : catchSource(unit.issue, names),
-        caughtAs: names.slice(0, 2).join(' / ').slice(0, 200),
-      })
+      results.push({ variantId: plantSpec.variantId, ...measure(unit, plantSpec) })
     } catch (error) {
-      results.push({ verdict: 'ERROR', detail: String(error?.message ?? error) })
+      results.push({ variantId: plantSpec.variantId, verdict: 'ERROR', detail: String(error?.message ?? error) })
     } finally {
       revert(plantSpec.file)
     }
@@ -254,7 +205,6 @@ for (const unit of units) {
   const verdict = invalid.length > 0 ? 'INVALID' : missed.length > 0 ? 'MISS' : 'caught'
   const notIssueNamed = caught.filter(row => row.source !== 'issue-named' && row.source !== 'build').length
   const invariantCaught = caught.filter(row => row.source === 'invariant').length
-  for (const row of caught) (row.gates ?? []).forEach(g => { planeCatches[g] = (planeCatches[g] ?? 0) + 1 })
   rows.push({
     issue: unit.issue,
     ...(unit.code === undefined ? {} : { code: unit.code }),
@@ -267,8 +217,11 @@ for (const unit of units) {
     plants: results,
   })
   const label = verdict === 'caught' ? (rows.at(-1).strict ? 'OK  ' : 'ok  ') : verdict === 'INVALID' ? 'BAD ' : 'MISS'
-  console.log(`${label} ${unit.id.padEnd(28)} ${unitLabel(unit).padEnd(6)} ${verdict.padEnd(7)} ${caught.map(row => `${row.detail}${row.source === undefined ? '' : ` [${row.source}]`}`).join(' ; ') || missed.map(row => row.detail).join(' ; ') || invalid.map(row => row.detail).join(' ; ')}`)
-  for (const row of results) if (row.caughtAs !== undefined) console.log(`       ↳ ${row.caughtAs}`)
+  console.log(`${label} ${unit.id.padEnd(28)} ${unitLabel(unit).padEnd(6)} ${verdict}`)
+  for (const row of results) {
+    console.log(`       ${row.variantId} ${row.verdict}: ${row.detail}${row.source ? ' [' + row.source + ']' : ''}`)
+    if (row.caughtAs) console.log(`       ↳ ${row.caughtAs}`)
+  }
 }
 
 const stats = catalogStats(CATALOG)
@@ -276,10 +229,14 @@ const caughtOf = list => list.filter(row => row.verdict === 'caught').length
 const strictOf = list => list.filter(row => row.strict).length
 const invariantStrictCount = list => list.filter(row => row.invariantStrict === true).length
 const broken = rows.filter(row => row.verdict === 'INVALID').length
-const skipped = runnableIds(idsInScope).length !== idsInScope.length
+const complete = opts.only === undefined && opts.onlyGates === undefined && !opts.allReds && !excluded.length && !skippedByFlag.length
 const allPlants = rows.flatMap(row => row.plants)
 const variantsCaught = allPlants.filter(row => row.verdict === 'caught').length
-const isFullRun = opts.only === undefined && opts.onlyGates === undefined && !opts.allReds
+const after = complete && !broken ? baselineRed(idsInScope) : []
+if (after.length) console.error('replay: clean control failed after restoration: ' + after.join(', '))
+const invalidRun = broken > 0 || after.length > 0
+const isFullRun = complete && !invalidRun && rows.length === stats.replayUnits && allPlants.length === stats.replayVariants
+const missed = variantsCaught < allPlants.length
 
 console.log('')
 // Denominators come from the live catalog: actual entries with a replay arm, and actual replay variants.
@@ -292,8 +249,7 @@ console.log(`replay: ${caughtOf(rows)} of ${denominator}${isFullRun ? '' : ' (se
 console.log(`catalog: ${stats.catalogUnits} defect entries / ${stats.catalogVariants} variants total;`
   + ` ${stats.replayUnits} entries / ${stats.replayVariants} variants have a replay arm;`
   + ` ${stats.probeOnlyUnits} entries are probe-only; drill observations ${stats.acceptanceDrills} acceptance + ${stats.corpusDrills} corpus`)
-if (skipped) console.log('note: `win32` gate rows were skipped on this platform; those units were judged without it.')
-const skippedByFlag = (process.env.DSH_REPLAY_SKIP_GATES ?? '').split(',').map(id => id.trim()).filter(Boolean)
+if (excluded.length) console.log('Partial run, excluded gates: ' + excluded.join(', '))
 if (skippedByFlag.length > 0) {
   console.log(`ADJUDICATION RUN, not the headline: gates removed by DSH_REPLAY_SKIP_GATES=${skippedByFlag.join(',')}.` +
     ' A unit that still reddened was caught by something else; a unit that went MISS names a gate that was load-bearing.')
@@ -317,26 +273,23 @@ if (opts.json) {
     catalogUnits: stats.catalogUnits,
     catalogVariants: stats.catalogVariants,
     gates: idsInScope,
-    skippedGates: (process.env.DSH_REPLAY_SKIP_GATES ?? '').split(',').filter(entry => entry !== ''),
+    skippedGates: [...new Set([...excluded, ...skippedByFlag])],
+    platform: process.platform, gateRuns,
     rows,
   }, null, 2)}\n`
   // Partial/adjudication runs must never overwrite the full benchmark's reading file.
-  if (isFullRun) {
+  if (isFullRun && !missed) {
     const path = resolve(repoRoot, 'tests', 'replay', 'last-run.json')
     writeFileSync(path, payload, 'utf8')
     console.log(`replay: wrote ${relative(repoRoot, path)}`)
   } else {
-    console.log('replay: partial/adjudication run — `last-run.json` left untouched')
+    console.log('replay: incomplete or unsuccessful run — last-run.json left untouched')
   }
 }
 
 if (Object.keys(planeCatches).length > 1 || opts.onlyGates !== undefined) {
-  console.log(`per-plane red plants (${opts.allReds ? 'every consulted gate ran' : 'first-red ordering'}): ${JSON.stringify(planeCatches)}`)
-  if (opts.onlyGates !== undefined) {
-    console.log(`exclusive to the consulted set (${opts.onlyGates.join(',')}): plants that reddened here and are not counted as caught by the everyday gates — the answer to "does anything depend on this plane" is that number, not the rate.`)
-  }
+  console.log(`per-plane red plants (${opts.allReds ? 'all gates requested' : 'first-red ordering'}): ${JSON.stringify(planeCatches)}`)
 }
 
-// The benchmark reports; it does not gate. A plant that cannot be applied, however, means the table
-// and the tree have drifted apart, and that is worth failing a run over.
-process.exit(broken > 0 ? 2 : 0)
+// Full runs and strict selections fail on misses. Inconclusive measurements always fail.
+process.exit(invalidRun ? 2 : missed && (opts.strict || complete) ? 1 : 0)

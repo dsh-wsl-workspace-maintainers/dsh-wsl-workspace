@@ -7,15 +7,16 @@ New-Item -ItemType Directory -Force $resultsDir | Out-Null
 $stamp = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH-mm-ss-fffZ')
 $d8File = Join-Path $resultsDir "d8-$stamp.json"
 
-& "$Root\acceptance\d8-arm.ps1" -Root $Root | Out-File -FilePath $d8File -Encoding utf8
-$d8Text = Get-Content $d8File -Raw
-try { $d8 = $d8Text | ConvertFrom-Json } catch { $d8 = $null }
-"D8 arm: $(if($d8){$d8.verdict}else{'HARNESS_ERROR'})"
-if (-not $d8 -or $d8.verdict -ne 'CAUGHT') {
-  Get-Content $d8File -Tail 30
-  "D8 arm did not complete cleanly; refusing to run the remaining drills."
-  exit 1
+try {
+  & (Join-Path $Root 'acceptance/d8-arm.ps1') -Root $Root | Out-File -FilePath $d8File -Encoding utf8
+  $d8 = Get-Content -LiteralPath $d8File -Raw | ConvertFrom-Json -ErrorAction Stop
+} catch { $d8 = $null }
+if (-not $d8 -or $d8.verdict -notin @('CAUGHT', 'MISSED', 'HARNESS_ERROR')) {
+  $d8 = [pscustomobject]@{id='D8'; verdict='HARNESS_ERROR'}
+  $d8 | ConvertTo-Json | Set-Content -LiteralPath $d8File -Encoding utf8
 }
+"D8 arm: $($d8.verdict)"
+# Always collect the independent D1-D7 readings. The aggregate must still fail on D8.
 $env:DSH_DRILL_ROOT = $Root
 $env:DSH_DRILL_HOST_URL = ''
 $env:DSH_DRILL_CDP = ''

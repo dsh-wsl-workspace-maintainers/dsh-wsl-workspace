@@ -9,7 +9,30 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { gateTimeoutMs, observedFailure, runTimedCommand } from './mutation-engine.mjs'
+import { gateTimeoutMs, observedFailure, runTimedCommand, failureEvidence } from './mutation-engine.mjs'
+
+test('replay associates the assertion with its failing check in TAP and spec reports', () => {
+  const check = (output, props) => failureEvidence('unit', { status: 1, output, ...props }, { evidence: /workdir/ })
+  const tap = "not ok 2 - workdir round trip\n  code: 'ERR_ASSERTION'"
+  const spec = '✖ workdir round trip (2.1ms)\n  AssertionError [ERR_ASSERTION]: mismatch'
+  for (const output of ['process crashed', 'ok 1 - workdir\nnot ok 2 - unrelated',
+    '✖ workdir\n  Error: EACCES\n✖ unrelated\n  AssertionError [ERR_ASSERTION]: workdir',
+    tap.replace('ERR_ASSERTION', 'ENOENT'), tap.replace('round trip', 'file.test.mjs'),
+    'SyntaxError: bad import\n' + spec, 'ERR_MODULE_NOT_FOUND\n' + tap]) assert.deepEqual(check(output), [])
+  for (const report of [tap, spec]) {
+    assert.deepEqual(check(report, { status: 7 }), [])
+    assert.deepEqual(check(report, { timedOut: true }), [])
+    assert.deepEqual(check(report), ['workdir round trip'])
+  }
+})
+
+test('libsync must name the planted artifact, never incidental changes from a rebuild', () => {
+  const red = { status: 1, output: 'verify-lib-sync: RED\n     M lib/index.js' }
+  const check = file => failureEvidence('libsync', red, { evidence: /lib/ }, file)
+  assert.deepEqual(check('src/index.ts'), [])
+  assert.deepEqual(check('lib/client.js'), [])
+  assert.deepEqual(check('lib/index.js'), ['lib/index.js differs from HEAD'])
+})
 
 function alive(pid) {
   try {

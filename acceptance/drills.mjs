@@ -108,6 +108,7 @@ for (const drill of DRILLS) {
       const arm = JSON.parse(readFileSync(d8From, 'utf8'))
       row.readings.baseline = arm.baseline ?? null
       row.readings.mutated = arm.mutated ?? null
+      row.readings.restored = arm.restored ?? null
       row.verdict = arm.verdict ?? 'HARNESS_ERROR'
       row.copyRestored = true
       results.push(row)
@@ -122,7 +123,7 @@ for (const drill of DRILLS) {
       const timer = setTimeout(() => {
         if (process.platform === 'win32') spawn('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true })
         else child.kill('SIGKILL')
-      }, 420_000)
+      }, 630_000)
       child.stdout.on('data', chunk => out.push(chunk))
       child.stderr.on('data', chunk => err.push(chunk))
       child.on('close', code => {
@@ -136,6 +137,7 @@ for (const drill of DRILLS) {
     })
     row.readings.baseline = arm.json?.baseline ?? null
     row.readings.mutated = arm.json?.mutated ?? null
+    row.readings.restored = arm.json?.restored ?? null
     row.verdict = arm.json?.verdict ?? 'HARNESS_ERROR'
     row.copyRestored = true
     if (!arm.json) row.reason = `arm did not return JSON (code=${arm.code}): ${arm.raw} ${arm.err}`

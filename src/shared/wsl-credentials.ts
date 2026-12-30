@@ -11,7 +11,7 @@
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { canonicalWindowsPath, canonicalWslUnc, isValidWslUsername, parseWslUnc, sameDistro } from './paths.ts'
+import { canonicalWindowsPath, canonicalWslUnc, isValidWslUsername, parseWslUnc, preferredDrivePaths, sameDistro } from './paths.ts'
 
 export { canonicalWslUnc }
 
@@ -51,9 +51,23 @@ function readStore(): WorkspaceStore {
   try {
     const parsed: unknown = JSON.parse(readFileSync(storePath(), 'utf8'))
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
-    return parsed as WorkspaceStore
+    const store = parsed as WorkspaceStore
+    migrateDriveKeys(store)
+    return store
   } catch {
     return {}
+  }
+}
+
+/** Fold a single old drive spelling in memory. Conflicts must stay addressable
+ * by their original keys for explicit removal, regardless of insertion order. */
+function migrateDriveKeys(store: WorkspaceStore): void {
+  for (const [key, path] of preferredDrivePaths(Object.keys(store))) {
+    if (path === null || path === key) continue
+    const entry = store[path]
+    if (entry === undefined) continue
+    store[key] = entry
+    delete store[path]
   }
 }
 
@@ -86,6 +100,10 @@ function uncKeys(store: WorkspaceStore, key: string): string[] {
     const candidate = parseWslUnc(path)
     return candidate?.linuxPath === target.linuxPath && sameDistro(candidate.distro, target.distro)
   })
+}
+
+function hasConflictingAlias(store: WorkspaceStore, key: string): boolean {
+  return Object.keys(store).some(path => path !== key && canonicalWindowsPath(path) === key)
 }
 
 function writeStore(store: WorkspaceStore): void {
@@ -125,7 +143,11 @@ function liveStore(): { store: WorkspaceStore; dropped: string[] } {
       dropped.push(key)
     }
   }
-  if (dropped.length > 0) writeStore(store)
+  if (dropped.length > 0) {
+    // Expiry can leave one surviving legacy spelling. Resolve it on this read.
+    migrateDriveKeys(store)
+    writeStore(store)
+  }
   return { store, dropped }
 }
 
@@ -249,6 +271,7 @@ export function registerWindowsWorkspace(winPath: string, distro: string, userna
     entry.username = trimmed
   }
   const store = readStore()
+  if (hasConflictingAlias(store, key)) throw new Error('wsl-workspace: remove the duplicate drive alias before registering')
   store[key] = entry
   // Stamp the directory this registration was made for, so a same-name
   // replacement is recognised as a different folder (see {@link WorkspaceEntry.born}).
@@ -291,7 +314,11 @@ export function unregisterWorkspace(path: string): string | null {
   if (aliases.length > 1 && !aliases.includes(path)) {
     throw new Error('wsl-workspace: remove the duplicate UNC alias by its exact stored path')
   }
-  const removed = aliases.length > 1 ? path : aliases[0] ?? key
+  let removed = aliases.length > 1 ? path : aliases[0] ?? key
+  if (aliases.length === 0 && hasConflictingAlias(store, key)) {
+    if (path === key || !Object.hasOwn(store, path)) throw new Error('wsl-workspace: remove the duplicate drive alias first')
+    removed = path
+  }
   if (!Object.hasOwn(store, removed)) return null
   delete store[removed]
   writeStore(store)

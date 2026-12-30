@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { decodeWslOutput, textOf, wslExecutableCandidates } from '../src/shared/wsl.ts'
+import { decodeWslDiagnostic, decodeWslOutput, textOf, wslExecutableCandidates } from '../src/shared/wsl.ts'
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -34,10 +34,20 @@ test('a UTF-8 capture without NUL bytes is returned verbatim', () => {
   assert.equal(decodeWslOutput(buffer), 'Ubuntu\nUbuntu-24.04\n')
 })
 
-test('a UTF-8 capture with one embedded NUL is not mistaken for UTF-16LE', () => {
-  const buffer = Buffer.from('a\0b', 'utf8')
-  assert.equal(buffer.length, 3)
-  assert.equal(decodeWslOutput(buffer), 'a\0b')
+test('odd-length UTF-8 with embedded NULs survives the sampling boundary', () => {
+  for (const pairs of [1, 2047, 2048, 4096]) {
+    const text = 'a\0'.repeat(pairs) + 'b'
+    assert.equal(decodeWslOutput(Buffer.from(text)), text)
+  }
+})
+
+test('diagnostics preserve localized text without reinterpreting valid UTF-8', () => {
+  const text = '找不到指定的发行版。\r\n'
+  for (const encoding of ['utf16le', 'utf8'] as const) {
+    assert.equal(decodeWslDiagnostic(Buffer.from(text, encoding)), text)
+  }
+  const ambiguous = Buffer.from('中'.repeat(10) + '\r\n', 'utf16le')
+  assert.equal(decodeWslDiagnostic(ambiguous), ambiguous.toString('utf8'))
 })
 
 test('an empty capture decodes to an empty string and never throws', () => {

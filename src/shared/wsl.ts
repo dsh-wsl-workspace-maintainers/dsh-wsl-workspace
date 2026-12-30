@@ -6,6 +6,7 @@
  * @module dsh-wsl-workspace/shared/wsl
  */
 
+import { isUtf8 } from 'node:buffer'
 import { execFile, execFileSync } from 'node:child_process'
 import type { ExecFileOptions } from 'node:child_process'
 
@@ -107,16 +108,18 @@ export function wslExecutableCandidates(wslPath: string): string[] {
  * @returns whether the shape says UTF-16LE.
  */
 function looksUtf16Le(buffer: Buffer): boolean {
-  const sample = Math.min(buffer.length, 4096)
+  const sample = buffer.length
   // UTF-16LE is a sequence of two-byte code units. An odd byte count cannot be a complete
   // UTF-16LE text, and decoding it as such silently drops the trailing byte: `a\0b` (3 bytes,
   // one NUL at an odd offset) used to pass the parity/density guard and come back as `"a"`.
   // Prefer UTF-8 for the odd-length shape; a genuinely truncated UTF-16LE answer is lossy either
   // way, and this is the shape a UTF-8 stream with one embedded NUL actually has.
   if (sample < 2 || sample % 2 !== 0) return false
+  // Bound the NUL scan only. Parity is a property of the complete capture.
+  const inspected = Math.min(sample, 4096)
   let even = 0
   let odd = 0
-  for (let index = 0; index < sample; index += 1) {
+  for (let index = 0; index < inspected; index += 1) {
     if (buffer[index] !== 0) continue
     if (index % 2 === 0) even += 1
     else odd += 1
@@ -124,7 +127,7 @@ function looksUtf16Le(buffer: Buffer): boolean {
   const nuls = even + odd
   if (nuls === 0) return false
   const parity = Math.max(even, odd) / nuls
-  const density = nuls / sample
+  const density = nuls / inspected
   // Density is the weaker half of the guard and is set low on purpose: CJK console output carries
   // fewer NULs per byte than ASCII does. The BOM check in `decodeWslOutput` is what covers the rest.
   return parity >= 0.9 && density >= 0.1
@@ -158,6 +161,16 @@ export function decodeWslOutput(buffer: Buffer | string, encoding?: 'utf8' | 'ut
   if (encoding === 'utf16le') return buffer.toString('utf16le')
   if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) return buffer.toString('utf16le')
   return looksUtf16Le(buffer) ? buffer.toString('utf16le') : buffer.toString('utf8')
+}
+
+const wideCrlf = Buffer.from('\r\n', 'utf16le')
+
+/** A localized wsl.exe diagnostic can lack both a BOM and enough ASCII for the NUL heuristic. */
+export function decodeWslDiagnostic(buffer: Buffer): string {
+  if (buffer.length % 2 === 0 && buffer.subarray(-4).equals(wideCrlf) && !isUtf8(buffer)) {
+    return decodeWslOutput(buffer, 'utf16le')
+  }
+  return decodeWslOutput(buffer)
 }
 
 /**

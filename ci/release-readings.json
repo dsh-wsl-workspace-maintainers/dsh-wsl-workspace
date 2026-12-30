@@ -128,14 +128,16 @@
       }
     },
     "0.7.15": {
-      "takenAt": "2026-12-29 0554",
-      "head": "78af098",
-      "tableSha": "e9ae2b93bc51",
+      "takenAt": "2026-12-29 1244",
+      "head": "da02433",
+      "tableSha": "8c8a3c0ee0f7",
       "replay": {
+        "platform": "win32",
+        "gateRuns": 51,
         "caught": 34,
         "total": 34,
         "strict": 32,
-        "invariantStrict": 4,
+        "invariantStrict": 3,
         "variantsCaught": 51,
         "variantsTotal": 51,
         "catalogUnits": 38,
@@ -155,6 +157,8 @@
         "head": "ef1e465"
       },
       "drills": {
+        "head": "78af098",
+        "takenAt": "2026-12-29 0554",
         "caught": 8,
         "total": 8,
         "allCaught": true,

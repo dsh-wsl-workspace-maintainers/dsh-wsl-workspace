@@ -46,7 +46,7 @@ function Invoke-Arm($srcRoot, $port, $cdp, $tag) {
   }
 }
 
-$ports = Get-FreeTcpPorts 4
+$ports = Get-FreeTcpPorts 6
 $baseline = Invoke-Arm $Root $ports[0] $ports[1] 'base'
 $genErr = Join-Path $ScratchRoot "d8-copy-$PID.err"
 $env:DSH_DRILL_ROOT = $Root
@@ -61,6 +61,10 @@ try {
 } finally {
   & $nodeBin (Join-Path $Root 'acceptance\lib\remove-copy.mjs') $mutatedCopy 2>&1 | Out-Null
 }
-$verdict = if ($baseline.ok -eq $true -and $mutated.ok -eq $false -and $mutated.reading.healthyErrors -gt 0 -and $mutated.reading.matched -gt 0) { 'CAUGHT' } else { 'MISSED' }
-[pscustomobject]@{ id = 'D8'; verdict = $verdict; baseline = $baseline; mutated = $mutated } | ConvertTo-Json -Depth 8
+$restored = Invoke-Arm $Root $ports[4] $ports[5] 'restored'
+$observed = $mutated.reading.sawMarker -eq $true -and $mutated.reading.matched -gt 0
+$verdict = if (-not $baseline.ok -or -not $restored.ok -or -not $observed) { 'HARNESS_ERROR' }
+  elseif ($mutated.ok -eq $false -and $mutated.reading.healthyErrors -gt 0) { 'CAUGHT' }
+  else { 'MISSED' }
+[pscustomobject]@{ id = 'D8'; verdict = $verdict; baseline = $baseline; mutated = $mutated; restored = $restored } | ConvertTo-Json -Depth 8
 exit $(if ($verdict -eq 'CAUGHT') { 0 } else { 1 })

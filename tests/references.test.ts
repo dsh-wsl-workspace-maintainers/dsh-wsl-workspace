@@ -114,23 +114,24 @@ test('parseSessionFileAddress ignores a query or fragment suffix', () => {
   assert.deepEqual(parsed, { sessionId: id, path: '/root/x' })
 })
 
-test('fileAddressFor keeps a translated path inside the workspace relative', () => {
+test('fileAddressFor keeps the absolute location even inside the current workspace', () => {
   const id = 'session-1'
-  // Inside the drive workspace: relative, exactly as the Files panel builds it.
+  // Inside the drive workspace: the tab must survive a later directory change.
   assert.equal(
     fileAddressFor(id, DRIVE_CWD, 'D:\\AORUS\\Documents\\deepseek-harness\\default-workspace\\src\\a.ts'),
-    sessionFileAddress(id, 'src/a.ts'),
+    sessionFileAddress(id, DRIVE_CWD + '/src/a.ts'),
   )
   // Inside the UNC workspace.
   assert.equal(
     fileAddressFor(id, UNC_CWD, '\\\\wsl.localhost\\Ubuntu\\root\\workspace\\memcache\\VERSION'),
-    sessionFileAddress(id, 'VERSION'),
+    sessionFileAddress(id, UNC_CWD + '/VERSION'),
   )
   // The root itself, and a path outside it.
-  assert.equal(fileAddressFor(id, DRIVE_CWD, DRIVE_CWD), sessionFileAddress(id, ''))
+  assert.equal(fileAddressFor(id, DRIVE_CWD, DRIVE_CWD), sessionFileAddress(id, DRIVE_CWD))
   assert.equal(fileAddressFor(id, DRIVE_CWD, 'D:\\other\\a.ts'), sessionFileAddress(id, 'D:/other/a.ts'))
-  // A relative path is left relative, and an unknown cwd changes nothing.
-  assert.equal(fileAddressFor(id, DRIVE_CWD, 'src/a.ts'), sessionFileAddress(id, 'src/a.ts'))
+  // Relative input needs a known root. An absolute input needs none.
+  assert.equal(fileAddressFor(id, DRIVE_CWD, './src/a.ts'), sessionFileAddress(id, DRIVE_CWD + '/src/a.ts'))
+  assert.equal(fileAddressFor(id, undefined, './src/a.ts'), sessionFileAddress(id, 'src/a.ts'))
   assert.equal(fileAddressFor(id, undefined, '/root/x'), sessionFileAddress(id, '/root/x'))
 })
 
@@ -141,20 +142,19 @@ test('rewriteReferenceAddress fixes the issue’s primary case: a drive workspac
   const rewritten = rewriteReferenceAddress(address, () => session)
   assert.equal(
     rewritten,
-    sessionFileAddress(id, 'pkg/package.json'),
+    sessionFileAddress(id, DRIVE_CWD + '/pkg/package.json'),
   )
   // And the host can open what it now carries.
   const parsed = parseSessionFileAddress(rewritten)
-  assert.equal(parsed?.path, 'pkg/package.json')
+  assert.equal(parsed?.path, 'D:/AORUS/Documents/deepseek-harness/default-workspace/pkg/package.json')
 })
 
 test('rewriteReferenceAddress fixes the issue’s UNC case and keeps working ones intact', () => {
   const id = 'session-1'
   const session: ReferenceSession = { cwd: UNC_CWD, distro: UBUNTU }
-  // An in-distribution path under a UNC cwd already resolved correctly through
-  // the share; the rewrite makes it the workspace-relative address instead.
+  // Keep the absolute UNC address when opening an in-workspace document.
   const inside = fileAddressFor(id, UNC_CWD, '/root/workspace/memcache/VERSION')
-  assert.equal(rewriteReferenceAddress(inside, () => session), sessionFileAddress(id, 'VERSION'))
+  assert.equal(rewriteReferenceAddress(inside, () => session), sessionFileAddress(id, UNC_CWD + '/VERSION'))
   // A drvfs path under a UNC cwd: the host rebased it under the share, where
   // 9P refuses the mount. The drive spelling is the repair.
   const drvfs = fileAddressFor(id, UNC_CWD, '/mnt/d/ProgramData/ws/.test-runs/probe.txt')
@@ -198,11 +198,13 @@ test('a drvfs path is translated even when the distribution is unknown', () => {
 test('workspace classification and distribution lookup use the canonical drive key', () => {
   const driveKeys = new Set(['d:\\aorus\\documents\\deepseek-harness\\default-workspace'])
   const distros = new Map([['d:\\aorus\\documents\\deepseek-harness\\default-workspace', UBUNTU]])
-  assert.equal(isWslWorkspace(DRIVE_CWD, driveKeys), true)
   assert.equal(isWslWorkspace('D:\\AORUS\\Documents\\deepseek-harness\\DEFAULT-WORKSPACE', driveKeys), true)
   assert.equal(isWslWorkspace(UNC_CWD, new Set()), true)
   assert.equal(isWslWorkspace('C:\\Users\\mille\\plain', driveKeys), false)
-  assert.equal(distroOfWorkspace(DRIVE_CWD, distros), UBUNTU)
+  for (const cwd of [DRIVE_CWD, DRIVE_CWD.replace('D:', 'D:/')]) {
+    assert.equal(distroOfWorkspace(cwd, distros), UBUNTU)
+    assert.equal(isWslWorkspace(cwd, driveKeys), true)
+  }
   assert.equal(distroOfWorkspace(UNC_CWD, new Map()), UBUNTU)
   assert.equal(distroOfWorkspace('C:\\Users\\mille\\plain', distros), undefined)
   assert.equal(distroOfWorkspace(DRIVE_CWD, new Map()), undefined)
@@ -223,6 +225,7 @@ test('workspace classification and distribution lookup use the canonical drive k
  */
 test('the mirrored address grammar agrees with the package that owns it', async (t) => {
   let owner: {
+    fileAddressFor?(sessionId: string, cwd: string, path: string): string
     sessionFileAddress?(sessionId: string, path: string): string
     parseFileAddress?(address: string): { scope: string; sessionId?: string; path: string } | undefined
   }
@@ -239,6 +242,13 @@ test('the mirrored address grammar agrees with the package that owns it', async 
   if (typeof owner.sessionFileAddress !== 'function' || typeof owner.parseFileAddress !== 'function') {
     t.skip('this release\'s copy exports no address grammar: it arrived with the document preview in 0.1.5-rc.1, and the releases that have no preview have no file addresses to translate')
     return
+  }
+  if (owner.fileAddressFor) {
+    for (const cwd of [UNC_CWD, DRIVE_CWD]) {
+      const file = cwd + '/nested/a #1.md'
+      assert.equal(fileAddressFor('s', cwd, file), owner.fileAddressFor('s', cwd, file))
+      assert.equal(fileAddressFor('s', cwd, './nested/a #1.md'), owner.fileAddressFor('s', cwd, './nested/a #1.md'))
+    }
   }
   const build = owner.sessionFileAddress
   const parse = owner.parseFileAddress
@@ -268,7 +278,7 @@ test('rewriting retains navigation suffixes and encoded special filename charact
   const suffix = '?line=12&column=3#L12'
   const address = sessionFileAddress('source #1', `/mnt/d/projects/demo/${name}`) + suffix
   assert.equal(rewriteReferenceAddress(address, () => ({ cwd: 'D:/projects/demo', distro: undefined })),
-    sessionFileAddress('source #1', name) + suffix)
+    sessionFileAddress('source #1', 'D:/projects/demo/' + name) + suffix)
 })
 
 
@@ -304,7 +314,7 @@ test('repeated mounting retires previous hooks, including later chains, without 
   controller.openResource(address, options)
   controller.openResourceIn('target', address, options)
   assert.equal(lookups, 2)
-  assert.deepEqual(calls, [[sessionFileAddress('source', 'report.md'), options], ['target', sessionFileAddress('source', 'report.md'), options]])
+  assert.deepEqual(calls, [[sessionFileAddress('source', 'D:/projects/demo/report.md'), options], ['target', sessionFileAddress('source', 'D:/projects/demo/report.md'), options]])
   second()
   second() // disposal is idempotent
   assert.equal(controller.openResource, originalOpen)

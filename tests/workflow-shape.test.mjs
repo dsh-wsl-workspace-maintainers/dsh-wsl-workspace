@@ -51,6 +51,7 @@ const MAINTAINER_ONLY = {
   'test:rc2-consumers': 'driven by `test:host-seams`.',
 }
 const RUNS_INSIDE_A_BUCKET = {
+  'verify:artifact': 'acceptance/run-l0.mjs runs verify-artifact-identity in its isolated checkout.',
   'typecheck': '`runtime-tests` runs `node scripts/typecheck-gate.mjs`, which is the same check against a recorded budget; the raw count is the local reading.',
   'release:readings': 'a pre-tag act by design: it runs the replay, which rewrites the working tree. What CI checks is its recorded output.',
   'test:profile': '`test:host-seams` runs `tests/host-profile-isolation.mjs` on nightly; the named script is the local spelling.',
@@ -79,6 +80,25 @@ function steps() {
   }
   return out
 }
+
+test('nightly reads the checked-out bundle before installation, with Windows replay', () => {
+  const jobs = workflows().find(w => w.name === 'acceptance-nightly.yml').doc.jobs
+  const core = workflows().find(w => w.name === 'ci.yml').doc.jobs
+  const l0 = readFileSync(join(repoRoot, 'acceptance/run-l0.mjs'), 'utf8')
+  assert.ok(core['acceptance-l0'].steps.some(s => s.run === 'node acceptance/run-l0.mjs'))
+  assert.ok(l0.includes('scripts/verify-artifact-identity.mjs'))
+  assert.ok(l0.includes('scripts/verify-install.mjs'))
+  assert.ok(core['runtime-tests'].steps.some(s => s.run === 'node scripts/typecheck-gate.mjs --strict'))
+  const replay = jobs['replay-heartbeat']
+  assert.match(replay['runs-on'], /^windows-/)
+  assert.ok(replay.steps.some(s => s.run?.includes('test:replay -- --strict --json')))
+  const names = jobs['compat-wsl-matrix'].steps.map(s => s.uses ?? s.run)
+  const order = ['actions/checkout@', 'actions/setup-node@', 'node scripts/verify-lib-sync.mjs --check-only', 'npm ci']
+  const valid = steps => order.every((prefix, i) => steps[i]?.startsWith(prefix))
+  assert.ok(valid(names))
+  assert.ok(!valid([names[2], names[0], names[1], ...names.slice(3)]))
+  assert.ok(!valid(names.filter((_, i) => i !== 2)))
+})
 
 test('every CI step actually runs something', () => {
   const all = steps()

@@ -25,8 +25,8 @@ jobs:
     # Non-blocking CI heartbeat for the ruler itself: replay once dropped silently between 0.7.15 and
     # #158 because the benchmark never ran in CI. Reports into step summary and an artifact; release
     # blocking stays with `test:readings`.
-    name: replay ruler heartbeat (ubuntu, non-blocking)
-    runs-on: ubuntu-latest
+    name: replay ruler heartbeat (windows, non-blocking)
+    runs-on: windows-latest
     timeout-minutes: 45
     continue-on-error: true
     steps:
@@ -43,7 +43,7 @@ jobs:
       - name: install pinned host packages
         run: node ci/install-pinned.mjs
       - name: replay the defect table
-        run: npm run test:replay -- --json
+        run: npm run test:replay -- --strict --json
       - name: write replay summary
         if: always()
         run: |
@@ -235,13 +235,13 @@ jobs:
       TMP: 'C:\tmp'
       TEMP: 'C:\tmp'
     steps:
-      - name: committed lib equals HEAD
-        run: node scripts/verify-lib-sync.mjs --check-only
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
+      - name: committed lib equals HEAD
+        run: node scripts/verify-lib-sync.mjs --check-only
       # `npm ci` stays, and the reason is a measurement rather than caution: `scripts/verify-plane-log.mjs`
       # derives the legal entry list by importing `tsdown.config.ts`, which imports `tsdown`, so a job without
       # the dev tree fails its plane-evidence step with "install build dependencies before running entry-count
