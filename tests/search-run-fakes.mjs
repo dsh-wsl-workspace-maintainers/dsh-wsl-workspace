@@ -1,10 +1,7 @@
 // Run each transport scenario through the shipped registration in its own
 // process. Every invocation has to prove the fake answered all spawns.
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { checks } from './support/checks.mjs'
-import { childProbe } from './support/child-probe.mjs'
+import { isolatedProbe } from './support/child-probe.mjs'
 
 const { check: assert, finish } = checks('SEARCH RUN FAKES')
 const RAW_MAX = 100, TIMEOUT_MS = 12345
@@ -13,16 +10,15 @@ const ROOT_HEADER = CHECKOUT + '\0'
 const config = { distro: 'Ubuntu', timeoutMs: TIMEOUT_MS, rawOutputMaxBytes: RAW_MAX, wslPath: 'wsl.exe' }
 const nulFree = text => text.replace(/\u0000/g, '')
 const nulCount = text => text.length - nulFree(text).length
-const work = mkdtempSync(join(tmpdir(), 'dsh-search-run-fakes-'))
 const scenarios = []
 function runScenario(label, entry, options = {}) {
   const script = { calls: [{ match: { file: 'wsl.exe' }, ...entry }], default: 'error' }
-  const report = childProbe('./search-execute.mjs', work, label, script, { config, cwd: CHECKOUT, ...options })
+  const report = isolatedProbe('./search-execute.mjs', label, script, { config, cwd: CHECKOUT, ...options }, 90_000)
   scenarios.push([label, report])
   return report
 }
 
-try {
+{
   const empty = { code: 0, stdout: '', stderr: '' }
   const hit = ROOT_HEADER + './src/file.ts\0' + '7:TODO\n'
   const plain = runScenario('contract', { ...empty, stdout: hit })
@@ -198,8 +194,6 @@ try {
   // This also verifies that callback registration remained visible with --import alone.
   assert((plain.calls ?? []).length === 1 && plain.calls[0].matched === true && plain.armedAfter === true,
     'the fake is visible to the search executor through --import alone (no live distribution needed)')
-} finally {
-  rmSync(work, { recursive: true, force: true })
 }
 finish()
 process.exit(process.exitCode)

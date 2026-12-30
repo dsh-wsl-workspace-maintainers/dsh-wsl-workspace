@@ -40,10 +40,14 @@ export function repository(root, run) {
       ...(review ? [['remote', 'add', 'origin', review.url], ['update-ref', review.ref, 'HEAD']] : []))
   }
 
-  function location(path) {
-    const [top, dir] = batch(['-C', path, 'rev-parse', '--show-toplevel'], ['-C', path, 'rev-parse', '--absolute-git-dir'])
+  // Read the linked checkout's coordinates alongside adjacent Git checks.
+  function location(path, ...queries) {
+    if (!run || path === undefined) return batch(...queries)
+    const rows = batch(...queries, ['-C', path, 'rev-parse', '--show-toplevel'], ['-C', path, 'rev-parse', '--absolute-git-dir'])
+    const [top, dir] = rows.splice(queries.length)
     assert.equal(top, root + '/' + path)
     assert.ok(dir.startsWith(root + '/.git/worktrees/'))
+    return rows
   }
   return { git, batch, location, initialize }
 }

@@ -246,16 +246,19 @@ jobs:
       - name: Concurrent worktrees in two WSL2 distributions and Windows
         id: trees
         run: |
-          # Two independent processes at a time. After matrix cleanup the
-          # public PR can use its slot while lifecycle finishes its restart.
           ./acceptance/prepare-core.ps1 -Start Lifecycle
           $timer = [Diagnostics.Stopwatch]::StartNew()
           $env:DSH_TEST_WORKTREE_MATRIX = '1'
           npm.cmd run test:worktree
           if ($LASTEXITCODE) { throw "Concurrent worktree matrix failed ($LASTEXITCODE)" }
           "matrix worktree completed in $($timer.ElapsedMilliseconds) ms"
+      - name: Finish Ubuntu 22.04 worktree lifecycle
+        if: "!cancelled() && (steps.trees.outcome == 'success' || env.DSH_Lifecycle_PID != '')"
+        run: ./acceptance/prepare-core.ps1 -Wait Lifecycle
+      # Let the Ubuntu lifecycle finish its restart before Forge resolves the
+      # public checkout in the same distro. Still run review if lifecycle failed.
       - name: Fetch the selected public PR branch in restricted WSL and reopen it
-        if: github.event_name == 'pull_request' && !github.event.repository.private && github.event.pull_request.head.repo.full_name == github.repository
+        if: "!cancelled() && steps.trees.outcome == 'success' && github.event_name == 'pull_request' && !github.event.repository.private && github.event.pull_request.head.repo.full_name == github.repository"
         env:
           DSH_TEST_WSL_DISTRO: Ubuntu
           DSH_TEST_WORKTREE_PR: ${{ github.event.pull_request.html_url }}
@@ -270,9 +273,6 @@ jobs:
           npm.cmd run test:worktree
           if ($LASTEXITCODE) { throw "Public PR fetch and reopen failed ($LASTEXITCODE)" }
           "review worktree completed in $($timer.ElapsedMilliseconds) ms"
-      - name: Finish Ubuntu 22.04 worktree lifecycle
-        if: "!cancelled() && (steps.trees.outcome == 'success' || env.DSH_Lifecycle_PID != '')"
-        run: ./acceptance/prepare-core.ps1 -Wait Lifecycle
       - uses: actions/upload-artifact@v4
         if: always()
         with:

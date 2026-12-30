@@ -4,7 +4,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { childProbe } from './support/child-probe.mjs'
+import { isolatedProbe } from './support/child-probe.mjs'
 import { json } from '../scripts/gate-files.mjs'
 import { checks } from './support/checks.mjs'
 import { dialogRoute, listen } from './support/loopback.mjs'
@@ -382,7 +382,7 @@ try {
   }
   const silentEmpty = ({ envelope }) => envelope?.ok === true && Array.isArray(envelope.value) && !envelope.value.length
   const namesFailure = ({ envelope }) => /wsl\.exe|is WSL installed|cannot list WSL distributions/i.test(String(envelope?.error))
-  const report = childProbe('./list-distros.mjs', work, 'list-distros-failure', script)
+  const report = isolatedProbe('./list-distros.mjs', 'list-distros-failure', script, {}, 90_000)
   assert(report.armed === true, 'the listDistros probe reached the faked child_process (positive control)')
   assert((report.calls ?? []).length > 0 && (report.calls ?? []).every((call) => call.matched === true),
     `every spawn the probe made was answered by the script, so nothing reached a real wsl.exe (${JSON.stringify(report.calls)})`)
@@ -397,7 +397,7 @@ try {
 
   if (process.platform !== 'win32') {
     // With no --import and no script variable the platform itself must answer.
-    const native = childProbe('./list-distros.mjs', work, 'native-list-distros')
+    const native = isolatedProbe('./list-distros.mjs', 'native-list-distros', undefined, {}, 90_000)
     assert(native.armed === false, 'the native probe ran with no fake installed (the platform itself answered)')
     assert(!silentEmpty(native),
       `on ${process.platform} the route never answers {ok:true, value: []} for an unavailable wsl.exe (got ${JSON.stringify(native.envelope).slice(0, 200)})`)

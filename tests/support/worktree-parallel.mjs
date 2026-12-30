@@ -7,7 +7,7 @@ import { workspaceKey } from '../../src/shared/paths.ts'
 import { setWorkspaceUsername } from '../../src/shared/wsl-credentials.ts'
 import { hostModule } from './host-closure.mjs'
 
-export async function parallelWorktrees(ctx, fixture, call, signal, windowsRoot, windowsGit) {
+export async function parallelWorktrees(ctx, { fixture, call, request, archive, signal }, windowsRoot, windowsGit) {
   const { namespace: { setSandboxMode } } = await hostModule('@deepseek-ai/dsh-sandbox-policy')
   const targets = [
     ['Ubuntu-24.04', 'nobody'],
@@ -42,9 +42,9 @@ export async function parallelWorktrees(ctx, fixture, call, signal, windowsRoot,
         change: name => run('/usr/bin/touch', '--', linux + '/' + relative + '/' + name),
         clean: name => run('/bin/rm', '--', linux + '/' + relative + '/' + name),
         present: () => git('worktree', 'list', '--porcelain').includes('worktree ' + linux + '/' + relative + '\n'),
-        verify() {
+        verify(...queries) {
           assert.equal(run('/usr/bin/stat', '-c', '%U', linux + '/' + relative), user)
-          location(relative)
+          return location(relative, ...queries)
         },
       })
     }
@@ -53,7 +53,10 @@ export async function parallelWorktrees(ctx, fixture, call, signal, windowsRoot,
       change: name => writeFileSync(join(windowsRoot, relative, name), 'windows\n'),
       clean: name => unlinkSync(join(windowsRoot, relative, name)),
       present: () => existsSync(join(windowsRoot, relative)),
-      verify: () => assert.ok(existsSync(join(windowsRoot, relative))),
+      verify(...queries) {
+        assert.ok(existsSync(join(windowsRoot, relative)))
+        return queries.map(args => windowsGit(...args))
+      },
     })
     const results = await Promise.allSettled(checkouts.map(async (item, index) => {
       const { root, git, mode } = item
@@ -93,8 +96,7 @@ export async function parallelWorktrees(ctx, fixture, call, signal, windowsRoot,
       const agent = await create('-panel')
       const { session } = agent
       const panel = ctx.forgePanel
-      await panel.requestWorktree(session, null, 'parallel', signal)
-      await ctx.waterfall('agent/pre-step', { agent, step: 1, signal }, async () => ({ kind: 'accept', messages: [] }))
+      await request(agent, 'parallel')
       samePath(ctx.workingDirectory.get(session), join(root, relative))
       await check(agent, relative)
       item.verify()
@@ -103,17 +105,13 @@ export async function parallelWorktrees(ctx, fixture, call, signal, windowsRoot,
       const diff = JSON.stringify(await panel.localDiff(session, { kind: 'unstaged' }, signal))
       for (let i = 0; i < checkouts.length; i++) assert.equal(diff.includes('only-' + i + '.txt'), i === index)
       item.clean(marker)
-      await ctx.workspaceRegistry.archiveSession(session.id)
-      const pending = await ctx.worktrees.cleanupOf(session.id, null)
-      assert.ok(pending)
-      assert.equal((await ctx.worktrees.cleanupOf(session.id, pending.revision)).status, 'removed')
-      assert.equal(item.present(), false)
+      await archive(session.id, 'removed', item.present)
       await ctx.workspaceRegistry.unarchiveSession(session.id)
       await panel.restoreWorktree(session, signal)
       await check(agent, relative)
-      item.verify()
-      assert.equal(git('-C', relative, 'branch', '--show-current'), 'parallel')
-      assert.doesNotMatch(git('worktree', 'list', '--porcelain'), /prunable/)
+      const [branch, listing] = item.verify(['-C', relative, 'branch', '--show-current'], ['worktree', 'list', '--porcelain'])
+      assert.equal(branch, 'parallel')
+      assert.doesNotMatch(listing, /prunable/)
     }))
     for (const [index, result] of results.entries()) {
       if (result.status === 'rejected') {
