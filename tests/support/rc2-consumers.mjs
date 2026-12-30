@@ -2,15 +2,12 @@
 // by dsh-base and dsh-web-app. Compare opt-in worktrees beside and inside the
 // isolate: the provider depends on the mount point. W92_ONLY selects one arm.
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { existsSync } from 'node:fs'
 import { hostFile, mountedRow as row, mountedPath, inactiveDetail } from './host-closure.mjs'
 import { consumerProbe, entryOf } from './consumer-probe.mjs'
 import { within, message } from './profile-fixture.mjs'
 import { finish } from './report.mjs'
 
-const SCRATCH = mkdtempSync(join(tmpdir(), 'dsh-w92-consumers-'))
 const DISTRO = process.env.WSL_COMPAT_DISTRO ?? 'Ubuntu'
 // A directory that exists on this machine's distribution: `workingDirectory.ensure` resolves and stats
 // it through the host's local fs, and a fixture that is not there would read as a product failure.
@@ -21,9 +18,9 @@ const LINUX_CWD = LINUX_HOME.replaceAll('\\', '/')
 // because two rows in arm 2 need the same path and only one of them is skipped when the emitter is absent.
 const PROBE_FILE = '/tmp/w92-changes-probe.txt'
 
-const { add, agent, arm: run, control, makeSession, realmOf, report, scratchRepo } = await consumerProbe({
+const { add, agent, arm: run, control, makeSession, checkCall, realmOf, report, scratchRepo } = await consumerProbe({
   sessionId: 'session-w92',
-  tag: 'w92', workspaceRoot: UNC_CWD, scratch: SCRATCH, finish,
+  tag: 'w92', workspaceRoot: UNC_CWD, prefix: 'dsh-w92-consumers-', finish,
   label: 'W92-RC2-CONSUMERS',
   summary: ' — the rc.2 consumers, called, and the realm each holds',
   skip: 'SKIP: rc2-consumers — the realm question is about `\\\\wsl.localhost\\…` spellings and the Windows fs provider; the ubuntu runner cannot answer it',
@@ -31,19 +28,21 @@ const { add, agent, arm: run, control, makeSession, realmOf, report, scratchRepo
 
 const arm = (name, rows, measure, inside) => run(name, rows, measure, { inside })
 const working = row('working-directory', '@deepseek-ai/dsh-working-directory')
+function repo(id, scope) {
+  try { return scratchRepo(scope) }
+  catch (error) { add(id, false, message(error)) }
+}
 
 await arm('wd', working, async (ctx, loader) => {
   control(loader, ' — the reader cannot separate the root realm from the isolate, so no realm row in this file is a reading')
   add('realm:working-directory', typeof realmOf(loader, 'working-directory') === 'object', JSON.stringify(realmOf(loader, 'working-directory')))
   const wd = ctx.get('workingDirectory', false)
   if (wd === undefined) { add('wd-root', false, 'no workingDirectory service even with the row mounted'); return }
-  try {
+  await checkCall('wd-root', async () => {
     const ensured = await within(wd.ensure(agent, AbortSignal.timeout(20_000)), 30_000, 'workingDirectory.ensure')
-    add('wd-root', typeof ensured === 'string' && ensured.length > 0,
-      `ensure() for a WSL session returned ${JSON.stringify(ensured)} · UNC survived = ${String(ensured).includes('wsl.localhost')} · Linux path = ${String(ensured).includes(LINUX_CWD)}`)
-  } catch (error) {
-    add('wd-root', false, `ensure() threw: ${message(error).slice(0, 180)}`)
-  }
+    return [typeof ensured === 'string' && ensured.length > 0,
+      `ensure() for a WSL session returned ${JSON.stringify(ensured)} · UNC survived = ${String(ensured).includes('wsl.localhost')} · Linux path = ${String(ensured).includes(LINUX_CWD)}`]
+  }, 'ensure()', 180)
 })
 
 // ── arm 2: does a write through OUR fs still reach the host's change tracker? ──
@@ -89,15 +88,13 @@ await arm('changes', [
     }
   } else {
     const target = PROBE_FILE
-    try {
+    await checkCall('changes-write', async () => {
       const value = await within(write.execute({ file_path: target, content: 'W92_CHANGES_PROBE\n' },
         { signal: AbortSignal.timeout(30_000), agent }), 45_000, 'write.execute')
       emitterRan = true
-      add('changes-write', !/error/i.test(JSON.stringify(value).slice(0, 200)),
-        `wrote ${target} through the world's fs: ${JSON.stringify(value).slice(0, 120)}`)
-    } catch (error) {
-      add('changes-write', false, `write threw: ${message(error).slice(0, 180)}`)
-    }
+      return [!/error/i.test(JSON.stringify(value).slice(0, 200)),
+        `wrote ${target} through the world's fs: ${JSON.stringify(value).slice(0, 120)}`]
+    }, 'write', 180)
     add('changes-intent', arrived.length > 0, arrived.length === 0
       ? `NO fs/write-intent or fs/edit-intent reached the root realm for a write through the isolate's fs — the change tracker cannot see WSL edits`
       : `crossed to the root realm: ${JSON.stringify(arrived)}`)
@@ -126,15 +123,13 @@ await arm('changes', [
   }
   const bash = tools?.get?.('bash', agent) ?? tools?.get?.('bash')
   if (bash !== undefined) {
-    try {
+    await checkCall('bash-cwd', async () => {
       const value = await within(bash.execute({ command: `test -f ${PROBE_FILE} && echo WAS_IN_DISTRO; rm -f ${PROBE_FILE}; pwd`, description: 'w92: the host bash tool now asks workingDirectory for a cwd' },
         { signal: AbortSignal.timeout(30_000), agent }), 45_000, 'bash.execute')
       const body = JSON.stringify(value ?? null)
-      add('bash-cwd', body.includes(LINUX_CWD) || body.includes(UNC_CWD),
-        `cwd field=${JSON.stringify(value?.cwd)} · answer carries the Linux path = ${body.includes(LINUX_CWD)} · the write really landed in the distribution = ${emitterRan ? `${body.includes('WAS_IN_DISTRO')} (probe file then removed)` : 'not attempted (the emitter arm is skipped on this closure)'} · ${body.slice(0, 90)}`)
-    } catch (error) {
-      add('bash-cwd', false, `threw: ${message(error).slice(0, 200)}`)
-    }
+      return [body.includes(LINUX_CWD) || body.includes(UNC_CWD),
+        `cwd field=${JSON.stringify(value?.cwd)} · answer carries the Linux path = ${body.includes(LINUX_CWD)} · the write really landed in the distribution = ${emitterRan ? `${body.includes('WAS_IN_DISTRO')} (probe file then removed)` : 'not attempted (the emitter arm is skipped on this closure)'} · ${body.slice(0, 90)}`]
+    })
   }
 })
 
@@ -152,12 +147,10 @@ await arm('terminals', [
     add('terminal-list', false, `terminal_list not registered; names at this scope: ${names.slice(0, 14).join(',') || '(none read)'}`)
     return
   }
-  try {
+  await checkCall('terminal-list', async () => {
     const value = await within(list.execute({ description: 'w92: list terminals' }, { signal: AbortSignal.timeout(15_000), agent }), 25_000, 'terminal_list')
-    add('terminal-list', true, `called through the terminals service in this world: ${JSON.stringify(value).slice(0, 160)}`)
-  } catch (error) {
-    add('terminal-list', false, `threw: ${message(error).slice(0, 200)}`)
-  }
+    return [true, `called through the terminals service in this world: ${JSON.stringify(value).slice(0, 160)}`]
+  })
 })
 
 // ── arm 4: the worktree provider, called for real against a scratch git repo ──
@@ -170,18 +163,13 @@ await arm('worktree', [
   add('realm:worktree-sandbox', true, `mounted beside the isolate, ${JSON.stringify(realmOf(loader, 'worktree', 'sandbox'))}`)
   const worktrees = ctx.get('worktrees', false)
   if (worktrees === undefined) { add('worktree-call', false, 'no worktrees service with the row mounted at the root realm'); return }
-  let winCwd
-  try { winCwd = scratchRepo('root') } catch (error) {
-    add('worktree-call', false, message(error))
-    return
-  }
+  const winCwd = repo('worktree-call', 'root')
+  if (!winCwd) return
   const wtAgent = { ...agent, id: 'agent-w92-git', session: await makeSession('session-w92-git', winCwd) }
-  try {
+  await checkCall('worktree-call', async () => {
     const created = await within(worktrees.create(wtAgent, { name: 'w92-probe' }, AbortSignal.timeout(40_000)), 60_000, 'worktrees.create')
-    add('worktree-call', true, `create() returned ${JSON.stringify(created).slice(0, 220)} · the checkout exists on disk = ${existsSync(String(created?.path ?? ''))}`)
-  } catch (error) {
-    add('worktree-call', false, `create() threw: ${message(error).slice(0, 260)}`)
-  }
+    return [true, `create() returned ${JSON.stringify(created).slice(0, 220)} · the checkout exists on disk = ${existsSync(String(created?.path ?? ''))}`]
+  }, 'create()', 260)
 })
 
 // ── arm 5: the same package, mounted INSIDE the isolate our providers live in ──
@@ -205,11 +193,8 @@ await arm('worktree-in-world', working, async (ctx, loader) => {
       + `service slots in that scope: ${lookup.keys}`)
     return
   }
-  let winCwd
-  try { winCwd = scratchRepo('isolate') } catch (error) {
-    add('worktree-confine', false, message(error))
-    return
-  }
+  const winCwd = repo('worktree-confine', 'isolate')
+  if (!winCwd) return
   // A missing cwd also gives ENOENT. Launch the same git in both spellings
   // to separate launch failure from a refusal by the sandbox.
   const wtFs = wtEntry?.ctx?.get?.('fs', false)

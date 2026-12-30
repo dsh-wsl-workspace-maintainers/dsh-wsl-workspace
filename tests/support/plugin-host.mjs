@@ -22,13 +22,16 @@ export function loadPlugin(session = sessionTier) {
   return createRequire(import.meta.url)('../../lib/index.js')
 }
 
-export function tempHome(prefix) {
+// Profile boots set DSH_HOME per arm. They only need the directory and the exit cleanup.
+export function tempHome(prefix, { activate = true } = {}) {
   const previous = process.env.DSH_HOME
   const home = mkdtempSync(join(tmpdir(), prefix))
-  process.env.DSH_HOME = home
+  if (activate) process.env.DSH_HOME = home
   const cleanup = () => {
-    if (previous === undefined) delete process.env.DSH_HOME
-    else process.env.DSH_HOME = previous
+    if (activate) {
+      if (previous === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = previous
+    }
     rmSync(home, { recursive: true, force: true })
     process.off('exit', cleanup)
   }

@@ -1,11 +1,11 @@
 // #101 release probe. Windows + WSL, pinned host, built lib. Exercise the
 // generated session world through its real registry. A slow or unmeasured
 // cell fails unless the specific ownership refusal below is observed.
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
+import { tempHome } from './plugin-host.mjs'
 import { repoRoot, hostModule, inactiveDetail } from './host-closure.mjs'
 import { fileSuite, imageRoute, png, profileBootFile } from './image-profile.mjs'
 import {
@@ -15,7 +15,7 @@ import {
 import { finish } from './report.mjs'
 
 const DISTRO = process.env.WSL_COMPAT_DISTRO ?? 'Ubuntu'
-const SCRATCH = mkdtempSync(join(tmpdir(), 'dsh-g5-session-'))
+const { home: SCRATCH } = tempHome('dsh-g5-session-', { activate: false })
 const rows = []
 function add(id, ok, detail) {
   rows.push({ id, ok, detail })
@@ -180,8 +180,6 @@ async function main() {
   })
 }
 
-// finish exits synchronously. Include setup and boot failures in cleanup.
-process.once('exit', () => rmSync(SCRATCH, { recursive: true, force: true }))
 main().catch(error => {
   add('probe', false, `the probe itself died: ${outOf(error)}`)
   finish(rows, { label: 'G5-SESSION', summary: ' — the boot did not produce a reading' })

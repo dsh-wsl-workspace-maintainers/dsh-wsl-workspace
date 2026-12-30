@@ -3,6 +3,7 @@
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync } from 'node:fs'
 import { join } from 'node:path'
+import { tempHome } from './plugin-host.mjs'
 import { bootFile, canonicalUrl, hostFile, mountedRow } from './host-closure.mjs'
 import {
   composition, detachedSession, entryOf, message, overlay, pluginRow, profileDir,
@@ -11,12 +12,22 @@ import {
 
 export { entryOf }
 
-export async function consumerProbe({ tag, label, summary, skip, scratch, finish, workspaceRoot: root, sessionId, cleanup = () => {} }) {
+export async function consumerProbe({ tag, label, summary, skip, prefix, finish, workspaceRoot: root, sessionId }) {
+  const { home: scratch, cleanup } = tempHome(prefix, { activate: false })
   const rows = []
   const add = (id, ok, detail) => rows.push({ id, ok, detail })
   const filter = `${tag.toUpperCase()}_ONLY`
   let armsRun = 0
   let armsFiltered = 0
+
+  // A failed call still gets its own row. Continue the other measurements in this boot.
+  async function checkCall(id, run, operation = '', limit = 200) {
+    try { add(id, ...await run()) }
+    catch (error) {
+      const action = operation ? operation + ' ' : ''
+      add(id, false, action + 'threw: ' + message(error).slice(0, limit))
+    }
+  }
 
   function report() {
     cleanup()
@@ -126,5 +137,5 @@ export async function consumerProbe({ tag, label, summary, skip, scratch, finish
 
   const agent = { id: `agent-${tag}` }
   const makeSession = (id, cwd) => detachedSession(agent.ctx, id, cwd)
-  return { add, agent, arm, control, makeSession, realmOf, report, scratchRepo }
+  return { add, agent, arm, control, makeSession, checkCall, realmOf, report, scratch, scratchRepo }
 }

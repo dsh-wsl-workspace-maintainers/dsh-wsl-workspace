@@ -180,8 +180,16 @@ jobs:
         if: steps.prepare.outputs.imported != 'true'
         run: ./acceptance/provision-wsl.ps1 -Distro Ubuntu-24.04 -WslVersion 2
       - name: Windows-only route coverage for the Ubuntu seam exclusions
+        id: route
         run: node tests/route-envelope.mjs
+      # Both direct imports are final. P11 sees a stable distro list. The
+      # Ubuntu lifecycle owns a separate checkout and profile from L2/L3
+      # on Ubuntu-24.04. Keep fallback registration after those probes.
+      - name: Verify both WSL2 guests and start the Ubuntu lifecycle on direct imports
+        if: steps.prepare.outputs.imported == 'true' && steps.prepare.outputs.jammy == 'true'
+        run: ./acceptance/prepare-core.ps1 -Start Lifecycle
       - name: L2 real WSL boundary and L3 real host integration probes
+        if: "!cancelled() && steps.route.outcome == 'success'"
         run: |
           # L2 uses independent guest markers. L3 owns its web port, profile
           # and app data. Both run on the verified Ubuntu-24.04 default.
@@ -220,33 +228,13 @@ jobs:
           distribution: Ubuntu-22.04
           set-as-default: 'false'
           use-cache: 'false'
-      - name: Verify both WSL2 guests before running worktrees
-        run: |
-          # Both 22.04 paths register "Ubuntu". Check both the
-          # WSL generation and guest release instead of trusting the label.
-          $guests = [ordered]@{'Ubuntu-24.04' = '24.04'; 'Ubuntu' = '22.04'}
-          foreach ($distro in $guests.Keys) {
-            $version = (wsl.exe -l -v | Out-String).Replace([string][char]0, '')
-            $pattern = '(?m)^\s*\*?\s*' + [regex]::Escape($distro) + '\s+\S+\s+2\s*$'
-            if ($version -notmatch $pattern) {
-              wsl.exe --set-version $distro 2
-              if ($LASTEXITCODE -ne 0) { throw 'Cannot select WSL2' }
-            }
-            if ((wsl.exe -l -v | Out-String).Replace([string][char]0, '') -notmatch $pattern) { throw "Expected WSL2 for $distro" }
-            $release = wsl.exe -d $distro --cd /tmp --exec /bin/sh -ec '. /etc/os-release; echo "$VERSION_ID"'
-            if ($LASTEXITCODE -ne 0 -or $release -ne $guests[$distro]) { throw "Unexpected release for $distro" }
-            Write-Host "Verified WSL2 $distro ($release)"
-            wsl.exe -d $distro --cd /tmp --exec /bin/sh -ec 'command -v git || (apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git)'
-            if ($LASTEXITCODE -ne 0) { throw 'Missing guest Git' }
-          }
-          # Verify the actual guest has no Linux Node. Exercise native allocation,
-          # denied grants, reload and restoration in an independent profile.
-          wsl.exe -d Ubuntu --cd /tmp --exec /bin/sh -ec 'PATH=/usr/bin:/bin; test ! -e /usr/bin/node && ! command -v node'
-          if ($LASTEXITCODE -ne 0) { throw 'Expected Ubuntu 22.04 without Linux Node' }
+      - name: Verify both WSL2 guests and start the Ubuntu lifecycle after fallback
+        if: steps.prepare.outputs.imported != 'true' || steps.prepare.outputs.jammy != 'true'
+        run: ./acceptance/prepare-core.ps1 -Start Lifecycle
       - name: Concurrent worktrees in two WSL2 distributions and Windows
         id: trees
         run: |
-          ./acceptance/prepare-core.ps1 -Start Lifecycle
+          if (!$env:DSH_Lifecycle_PID) { throw "Missing Ubuntu lifecycle worker" }
           $timer = [Diagnostics.Stopwatch]::StartNew()
           $env:DSH_TEST_WORKTREE_MATRIX = '1'
           npm.cmd run test:worktree

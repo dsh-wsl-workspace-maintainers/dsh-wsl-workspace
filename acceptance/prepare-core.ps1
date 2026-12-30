@@ -29,6 +29,27 @@ if ($Start) {
     Start-Worker Provision
     Start-Worker Install
   } else {
+    # Both 22.04 paths register "Ubuntu". Check both the
+    # WSL generation and guest release instead of trusting the label.
+    $guests = [ordered]@{'Ubuntu-24.04' = '24.04'; 'Ubuntu' = '22.04'}
+    foreach ($distro in $guests.Keys) {
+      $version = (wsl.exe -l -v | Out-String).Replace([string][char]0, '')
+      $pattern = '(?m)^\s*\*?\s*' + [regex]::Escape($distro) + '\s+\S+\s+2\s*$'
+      if ($version -notmatch $pattern) {
+        wsl.exe --set-version $distro 2
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot select WSL2' }
+      }
+      if ((wsl.exe -l -v | Out-String).Replace([string][char]0, '') -notmatch $pattern) { throw "Expected WSL2 for $distro" }
+      $release = wsl.exe -d $distro --cd /tmp --exec /bin/sh -ec '. /etc/os-release; echo "$VERSION_ID"'
+      if ($LASTEXITCODE -ne 0 -or $release -ne $guests[$distro]) { throw "Unexpected release for $distro" }
+      Write-Host "Verified WSL2 $distro ($release)"
+      wsl.exe -d $distro --cd /tmp --exec /bin/sh -ec 'command -v git || (apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git)'
+      if ($LASTEXITCODE -ne 0) { throw 'Missing guest Git' }
+    }
+    # Verify the actual guest has no Linux Node. Exercise native allocation,
+    # denied grants, reload and restoration in an independent profile.
+    wsl.exe -d Ubuntu --cd /tmp --exec /bin/sh -ec 'PATH=/usr/bin:/bin; test ! -e /usr/bin/node && ! command -v node'
+    if ($LASTEXITCODE -ne 0) { throw 'Expected Ubuntu 22.04 without Linux Node' }
     Start-Worker Lifecycle
   }
   return

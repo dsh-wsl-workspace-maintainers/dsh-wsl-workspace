@@ -1,22 +1,19 @@
 // Exercise the stock optional bundles beside a generated WSL world. The separate
 // worktree-session probe runs the routed profile and verifies persisted sessions.
 // The Forge shell trigger is synthetic. No Relay is published by the liveshare arm.
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { mountedRow as row, mountedPath, inactiveDetail, hostFile } from './host-closure.mjs'
 import { consumerProbe, entryOf } from './consumer-probe.mjs'
 import { within, message } from './profile-fixture.mjs'
 import { finish } from './report.mjs'
 
-const SCRATCH = mkdtempSync(join(tmpdir(), 'dsh-w138-bundles-'))
-const { add, agent, arm: run, control, realmOf, report, scratchRepo } = await consumerProbe({
+const { add, agent, arm: run, control, checkCall, realmOf, report, scratch, scratchRepo } = await consumerProbe({
   sessionId: 'agent-w138',
-  tag: 'w138', scratch: SCRATCH, finish,
+  tag: 'w138', prefix: 'dsh-w138-bundles-', finish,
   label: 'W138-OPTIONAL-BUNDLES',
   summary: ' — opt-in-bundle consumers and their service providers',
   skip: 'SKIP: optional-bundle-consumers — the realm question is about the Windows fs/sandbox providers beside a WSL isolate; the ubuntu runner cannot answer it',
-  cleanup: () => rmSync(SCRATCH, { recursive: true, force: true }),
 })
 
 const FORGE_REPO = scratchRepo('forge', 'w138-probe-branch')
@@ -135,7 +132,7 @@ await arm('liveshare', () => [
   '    - id: liveshare-share-host',
   `      name: '${mountedPath('@deepseek-ai/dsh-experimental-liveshare')}'`,
   '      config:',
-  `        ownerStateFile: "${join(SCRATCH, 'liveshare-owner-state.json').replaceAll('\\', '/')}"`,
+  `        ownerStateFile: "${join(scratch, 'liveshare-owner-state.json').replaceAll('\\', '/')}"`,
 ], async (ctx, loader) => {
   const shareFs = realmOf(loader, 'liveshare-share-host', 'fs')
   add('realm:liveshare-fs', holdsHost(shareFs) && shareFs.provider === 'LocalFileSystem',
@@ -144,12 +141,10 @@ await arm('liveshare', () => [
   if (shares === undefined) {
     add('liveshare-list', false, `no liveshareShares service — entries not activated: ${await inactiveDetail(ctx, loader) || '(all report state 2)'}`)
   } else {
-    try {
+    await checkCall('liveshare-list', async () => {
       const listed = await within(shares.list(), 20_000, 'liveshareShares.list')
-      add('liveshare-list', true, `list() returned ${JSON.stringify(listed).slice(0, 160)} — a real service call, but not the fs consumer`)
-    } catch (error) {
-      add('liveshare-list', false, `list() threw: ${message(error).slice(0, 180)}`)
-    }
+      return [true, `list() returned ${JSON.stringify(listed).slice(0, 160)} — a real service call, but not the fs consumer`]
+    }, 'list()', 180)
   }
   add('liveshare-fs-site', true,
     'the fs consumer is applySourceAccess (lib/index.js:4096 get("fs"), :4110 fs.resolve), reached only after a share publishes to a live Relay (:1195) or on a mode change of a published share (:1306/:1344). '
@@ -181,14 +176,12 @@ await arm('terminal-panel', () => [
     add('terminal-panel-backend', false, `no terminals service in the bundle isolate — the optional bundle did not activate: ${await inactiveDetail(ctx, loader) || '(all entries report active)'}`)
     return
   }
-  try {
+  await checkCall('terminal-panel-backend', async () => {
     const backends = await within(Promise.resolve(terminals.listBackends()), 10_000, 'terminals.listBackends')
     const names = backends.map(backend => typeof backend === 'string' ? backend : backend?.name)
-    add('terminal-panel-backend', names.includes('shell'),
-      `the panel registered its backend at boot: ${JSON.stringify(backends)}`)
-  } catch (error) {
-    add('terminal-panel-backend', false, `listBackends threw: ${message(error).slice(0, 180)}`)
-  }
+    return [names.includes('shell'),
+      `the panel registered its backend at boot: ${JSON.stringify(backends)}`]
+  }, 'listBackends', 180)
 })
 
 // ── arm 4: Office kit and tool, with only the converter boundary substituted ──
@@ -198,7 +191,7 @@ await arm('office', () => [
   ...row('working-directory', '@deepseek-ai/dsh-working-directory'),
   ...row('office-kit', '@deepseek-ai/dsh-office-kit'),
   '      config:',
-  `        outputDirectory: "${join(SCRATCH, 'office-output').replaceAll('\\', '/')}"`,
+  `        outputDirectory: "${join(scratch, 'office-output').replaceAll('\\', '/')}"`,
   ...(hostFile('@deepseek-ai/dsh-tool-document')
     ? row('tool-document', '@deepseek-ai/dsh-tool-document')
     : row('tool-office', '@deepseek-ai/dsh-tool-office')),

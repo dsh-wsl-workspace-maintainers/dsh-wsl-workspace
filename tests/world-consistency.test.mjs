@@ -3,9 +3,9 @@
 // inventory source imports so a new decision point cannot go unnoticed.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { scratch } from './support/scratch.ts'
 import { workspaceStore } from './support/workspace-store.ts'
 import { DRIVE_CWD, DRIVE_DISTRO, PROVIDERS, WORKSPACE_SHAPES as SHAPES, workspaceStoreEntries } from './replay/shapes.mjs'
 
@@ -199,14 +199,10 @@ test('the client half agrees with the tool half about the same session', () => {
   const sessionOf = id => (id === 's1' ? session : undefined)
   const address = path => fileAddressFor('s1', DRIVE_CWD, path)
 
-  assert.equal(
-    rewriteReferenceAddress(address('/mnt/f/TechEnergy/Code/Scanner/pkg/a.json'), sessionOf),
-    'dsh-resource://file/session/s1/F:/TechEnergy/Code/Scanner/pkg/a.json',
-  )
-  assert.equal(
-    rewriteReferenceAddress(address('/etc/hosts'), sessionOf),
-    `dsh-resource://file/session/s1///wsl.localhost/${DRIVE_DISTRO}/etc/hosts`,
-  )
+  for (const [path, expected] of [
+    ['/mnt/f/TechEnergy/Code/Scanner/pkg/a.json', 'dsh-resource://file/session/s1/F:/TechEnergy/Code/Scanner/pkg/a.json'],
+    ['/etc/hosts', 'dsh-resource://file/session/s1///wsl.localhost/' + DRIVE_DISTRO + '/etc/hosts'],
+  ]) assert.equal(rewriteReferenceAddress(address(path), sessionOf), expected)
   assert.equal(
     rewriteReferenceAddress(address('/etc/hosts'), () => ({ cwd: DRIVE_CWD, distro: undefined })),
     address('/etc/hosts'),
@@ -267,8 +263,7 @@ test('every module that decides the world is registered here', () => {
 })
 
 test('the derivation reddens on a provider that was never registered', t => {
-  const tree = mkdtempSync(join(tmpdir(), 'dsh-world-tree-'))
-  t.after(() => rmSync(tree, { recursive: true, force: true }))
+  const tree = scratch(t, 'dsh-world-tree-')
   writeFileSync(join(tree, 'new-provider.ts'), `import { parseWslUnc } from '../shared/paths.ts'
 export const where = cwd => parseWslUnc(cwd)
 `)
