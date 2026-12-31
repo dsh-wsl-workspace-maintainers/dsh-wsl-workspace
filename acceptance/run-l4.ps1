@@ -30,6 +30,7 @@ $nodeBin = (Get-Command node).Source
 $stubProc = Start-Process -FilePath $nodeBin -ArgumentList @((Join-Path $Root 'acceptance\lib\model-stub.mjs'), "--port=$stubPort") -WorkingDirectory $armHome -PassThru -RedirectStandardOutput "$armHome\stub.out" -RedirectStandardError "$armHome\stub.err"
 [Environment]::SetEnvironmentVariable('DSH_L3_STUB_LOG', $null, 'Process')
 
+$guest = $null
 try {
   if ($PackagedRuntime) {
     Install-AcceptancePnpmWrapper $bin | Out-Null
@@ -93,14 +94,36 @@ try {
     'p16-s5-truncation.mjs', 'p16-s6-isolation.mjs', 'p16-s7-tools.mjs'
   )
   if ($Only.Count -gt 0) { $probes = @($probes | Where-Object { $Only -contains $_ }) }
+  # Keep /tmp fixtures alive across browser navigation and composer waits.
+  # A detached warmup from another step may have ended before this suite.
+  # This is a separate oracle process, never a launcher inside the web host.
+  $start = [System.Diagnostics.ProcessStartInfo]::new('wsl.exe')
+  $start.UseShellExecute = $false
+  $start.CreateNoWindow = $true
+  $start.RedirectStandardInput = $true
+  $start.RedirectStandardOutput = $true
+  foreach ($arg in @('-d', ($env:DSH_DRILL_DISTRO ?? 'Ubuntu'), '-e', 'bash', '-c', 'echo ready; read -r -t 1800')) {
+    $start.ArgumentList.Add($arg)
+  }
+  $guest = [System.Diagnostics.Process]::Start($start)
+  $ready = $guest.StandardOutput.ReadLineAsync()
+  if (!$ready.Wait(30000) -or $ready.Result -ne 'ready' -or $guest.HasExited) {
+    throw 'L4 guest did not become active'
+  }
   $results = @()
   foreach ($p in $probes) {
     $budget = if ($p -eq 'p16-s7-tools.mjs') { 320 } elseif ($p -eq 'p16-s6-isolation.mjs') { 280 } else { 150 }
     $reading = Invoke-AcceptanceProbe $nodeBin (Join-Path $Root "acceptance\probes\$p") $budget $Root
+    if ($guest.HasExited) { throw "L4 guest exited during $p" }
     $results += $reading
     "$($reading.id) | ok=$($reading.ok) | $(if($reading.ok){($reading.reading | ConvertTo-Json -Compress)}else{$reading.error})"
   }
 } finally {
+  if ($guest) {
+    $guest.StandardInput.Close()
+    if (!$guest.WaitForExit(3000)) { Stop-AcceptanceProcessTree $guest }
+    $guest.Dispose()
+  }
   Stop-AcceptanceProcessTree $edgeProc
   Stop-AcceptanceProcessTree $hostRun.Process
   Stop-AcceptanceProcessTree $stubProc
