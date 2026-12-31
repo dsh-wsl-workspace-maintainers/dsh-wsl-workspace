@@ -4,6 +4,10 @@ All notable changes to `dsh-wsl-workspace`, newest first. Back to the [README](R
 
 > **This is append-only history, not a set of links.** Older entries name repository-only files (`src/…`, `tests/…`, `docs/…`) and reading files on the maintainer's machine; those are records of what was measured, and neither they nor any path outside this package are shipped in it. The package ships `lib/`, `native/wsl-observe.cs`, `vendor/landlock/`, `cordis.patch.yml`, both READMEs, `TESTING.md`, both CHANGELOGs and `docs/driving.*`.
 
+## 0.7.16-drill.1231 — 2026-12-31
+
+Release rehearsal only. Exercise preflight reuse, full fallback, build reproducibility and installation. This version will not be published.
+
 ## 0.7.15 — 2026-12-31
 
 Forge can now create worktrees directly in WSL repositories. When you switch to a review checkout, commands, searches and file tools in that session follow it. **If Bash exits before confirming completion, the plugin no longer resends a command it already delivered.** Check files, commits or published records before deciding whether to retry.
