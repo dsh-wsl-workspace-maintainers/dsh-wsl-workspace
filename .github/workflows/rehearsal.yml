@@ -1,0 +1,185 @@
+name: rehearsal-only
+on:
+  push:
+    branches: ['rehearsal/fast-0716-1231', 'rehearsal/miss-0716-1231']
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  plan:
+    if: >-
+      github.repository == 'dsh-wsl-workspace-maintainers/dsh-wsl-workspace' && github.ref_type == 'branch' &&
+      (github.ref_name == 'rehearsal/fast-0716-1231' || github.ref_name == 'rehearsal/miss-0716-1231')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      sha: ${{ steps.target.outputs.sha }}
+      tag: ${{ steps.target.outputs.tag }}
+      receipt: ${{ steps.select.outputs.receipt }}
+    steps:
+      - name: Validate the simulated version before checkout
+        env:
+          TAG: v0.7.16-drill.1231
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]] || exit 1
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Pin the candidate SHA and check its version before scheduling Windows
+        id: target
+        env:
+          TAG: v0.7.16-drill.1231
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          [[ "v$VERSION" == "$TAG" ]] || exit 1
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Find a completed preflight on the matching release branch
+        id: select
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.target.outputs.tag }}
+        run: node ci/rehearsal.mjs select
+
+  release-acceptance:
+    name: blocking cross-system and browser preflight
+    needs: plan
+    if: needs.plan.outputs.receipt == ''
+    uses: ./.github/workflows/rehearsal-fallback.yml
+    with:
+      ref: ${{ needs.plan.outputs.sha }}
+    permissions:
+      contents: read
+
+  preview:
+    needs: [plan, release-acceptance]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      ((github.event_name == 'push' && needs.plan.outputs.receipt != '' && needs.release-acceptance.result == 'skipped') ||
+      (needs.plan.outputs.receipt == '' && needs.release-acceptance.result == 'success'))
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Refuse a SHA that moved after preflight selection
+        env:
+          EXPECTED_SHA: ${{ needs.plan.outputs.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - run: npm ci
+      - name: the simulated version agrees with the package version
+        run: |
+          WANT="${{ needs.plan.outputs.tag }}"
+          WANT="${WANT#v}"
+          HAVE="$(node -p "require('./package.json').version")"
+          if [ "$WANT" != "$HAVE" ]; then
+            echo "::error::tag says $WANT, package.json says $HAVE"; exit 1
+          fi
+      - name: the pinned commit went through the checks workflow
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SHA="$(git rev-parse HEAD)"
+          WORKFLOW="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml" --jq '.id')"
+          COUNT="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=${SHA}&event=push&per_page=100" |
+            jq --arg sha "$SHA" --arg id "$WORKFLOW" --arg repo "$GITHUB_REPOSITORY_ID" \
+              '[.workflow_runs[] | select(.name == "checks" and .conclusion == "success"
+                and .status == "completed" and .event == "push" and .head_sha == $sha
+                and .path == ".github/workflows/ci.yml" and (.workflow_id | tostring) == $id
+                and (.repository.id | tostring) == $repo and (.head_repository.id | tostring) == $repo)] | length')"
+          if [ "$COUNT" = "0" ]; then
+            echo "::error::no successful 'checks' push run for ${SHA:0:7} — tag a commit that went through push CI on main, ci/** or release/** (wait for a successful run)"
+            exit 1
+          fi
+          echo "ok — ${COUNT} successful 'checks' push run(s) for ${SHA:0:7}"
+      - name: committed lib/ is what HEAD says it is
+        run: node scripts/verify-lib-sync.mjs --check-only
+      - name: rebuild must reproduce the committed lib/ byte-for-byte
+        run: |
+          npm run build
+          if ! git diff --quiet -- lib; then
+            echo "::error::lib/ in the tag is not what a build of its src/ produces"
+            git diff --stat -- lib
+            exit 1
+          fi
+      - name: a plain npm install of this tree works
+        run: node scripts/verify-install.mjs
+      - name: cache the pinned host tree by its committed lock
+        uses: actions/cache@v4
+        with:
+          path: ci/deps/node_modules
+          key: pinned-deps-${{ runner.os }}-${{ hashFiles('ci/deps/package-lock.json') }}
+      - name: the host contract the artifact stands on is the recorded one
+        run: |
+          node ci/install-pinned.mjs
+          npm run test:contract
+          npm run test:readings
+      - name: Desktop/M trigger gate (relay/PTY paths changed since last tag)
+        run: node scripts/check-desktop-trigger.mjs
+      - name: attach the manual pass matrix to the rehearsal
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-manual-evidence
+          path: docs/release-behaviour-matrix.zh.md
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Prove the expected branch of the plan ran
+        env:
+          RECEIPT: ${{ needs.plan.outputs.receipt }}
+          FALLBACK: ${{ needs.release-acceptance.result }}
+        run: |
+          case "$GITHUB_REF_NAME" in
+            rehearsal/fast-0716-1231) [[ -n "$RECEIPT" && "$FALLBACK" == skipped ]] ;;
+            rehearsal/miss-0716-1231) [[ -z "$RECEIPT" && "$FALLBACK" == success ]] ;;
+            *) exit 1 ;;
+          esac
+      - name: Recheck the same preflight before packaging
+        if: needs.plan.outputs.receipt != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+          EXPECTED_RUN: ${{ needs.plan.outputs.receipt }}
+        run: node ci/rehearsal.mjs confirm
+      - name: Pack locally, inspect the package and render the Chinese notes
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./package.json').version")"
+          npm run prepublishOnly
+          npm pack --json --pack-destination "$RUNNER_TEMP" > "$RUNNER_TEMP/pack.json"
+          jq -e --arg v "$VERSION" 'length == 1 and .[0].version == $v and .[0].name == "dsh-wsl-workspace" and .[0].entryCount > 0' "$RUNNER_TEMP/pack.json"
+          git diff --exit-code --stat -- lib
+          node scripts/unwrap-prose.mjs --stdout CHANGELOG.zh.md --section "$VERSION" > "$RUNNER_TEMP/preview.md"
+          test -s "$RUNNER_TEMP/preview.md"
+          grep -Fq '此版本不发布' "$RUNNER_TEMP/preview.md"
+          jq '.[0] | {name,version,entryCount,integrity,size,unpackedSize}' "$RUNNER_TEMP/pack.json" > "$RUNNER_TEMP/summary.json"
+          cat "$RUNNER_TEMP/preview.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rehearsal-preview
+          path: |
+            ${{ runner.temp }}/summary.json
+            ${{ runner.temp }}/preview.md
+          if-no-files-found: error
+          retention-days: 7
