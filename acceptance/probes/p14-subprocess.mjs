@@ -14,7 +14,7 @@ await runProbe('P14-SUBPROCESS', async () => {
 
   const argv = buildWslArgv('wsl.exe', { distro: DISTRO, linuxCwd: '/tmp' }, ['bash', '-c', 'echo hi'])
   expect(argv.join('|') === `wsl.exe|-d|${DISTRO}|--cd|/tmp|--|bash|-c|echo hi`,
-    { argv }, 'subprocess argv does not target the Linux realm')
+    { argv }, 'subprocess argv does not target the Linux realm', 'realm-argv')
 
   const token = nonce()
   const marker = `/tmp/dsh-drill-p14-${token}`

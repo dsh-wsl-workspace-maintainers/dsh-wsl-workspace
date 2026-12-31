@@ -32,7 +32,7 @@ await runProbe('P6-TERMINATION', async () => {
   expect(
     result.timedOut === false && result.aborted === true,
     classified,
-    `cancellation misclassified: ${JSON.stringify(classified)}`,
+    `cancellation misclassified: ${JSON.stringify(classified)}`, 'cancel-kind',
   )
   await sleep(1200)
   const sideMarker = (await readBytes(marker)).toString('utf8')

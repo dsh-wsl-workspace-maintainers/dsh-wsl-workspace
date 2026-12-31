@@ -21,7 +21,7 @@
  *   node scripts/check-desktop-trigger.mjs
  */
 import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { TRIGGER_PATHS, acceptsDesktop, desktopSnapshot } from '../acceptance/lib/desktop-evidence.mjs'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -33,30 +33,6 @@ const git = args => {
   catch { return '' }
 }
 const version = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')).version
-
-/** Exact paths whose change can alter the Desktop PTY/relay path. */
-const TRIGGER_PATHS = [
-  'src/host/wsl-relay.ts',
-  'src/shared/relay-node.ts',
-  'src/shared/wsl-env.ts',
-  'src/host/pty-readiness.ts',
-  'src/host/variants.ts',
-  'lib/wsl-relay.js',
-  'acceptance/run-m.ps1',
-  'acceptance/probes/m-desktop-e2e.mjs',
-  'ci/pinned-deps.json',
-]
-
-/** Hash of the relay-relevant files in this tree, as committed evidence must match. */
-function relayHashes() {
-  const hashes = {}
-  for (const rel of TRIGGER_PATHS) {
-    const path = join(repoRoot, rel)
-    if (!existsSync(path)) continue
-    hashes[rel] = createHash('sha256').update(readFileSync(path)).digest('hex')
-  }
-  return hashes
-}
 
 /**
  * Decide the comparison range. On a release tag checkout, the tag being published
@@ -107,7 +83,6 @@ if (decided.unverified) {
 }
 const { previousTag, range, changed } = decided
 const hits = changed.filter(path => TRIGGER_PATHS.includes(path))
-const currentHashes = relayHashes()
 
 if (hits.length === 0) {
   console.log(`desktop-trigger: no relay/PTY path changed since ${previousTag || 'parent'} — M not required`)
@@ -115,6 +90,7 @@ if (hits.length === 0) {
   process.exit(0)
 }
 
+const snapshot = desktopSnapshot(repoRoot)
 const evidenceDir = join(repoRoot, 'ci', 'desktop-evidence')
 const files = existsSync(evidenceDir)
   ? readdirSync(evidenceDir).filter(name => /^m-.*\.json$/.test(name)).sort()
@@ -123,11 +99,9 @@ const valid = []
 for (const file of files) {
   try {
     const row = JSON.parse(readFileSync(join(evidenceDir, file), 'utf8'))
-    const ok = (row.results ?? []).some(entry => entry.id === 'M-DESKTOP' && entry.ok === true)
-    const ageDays = Math.floor((Date.now() - Date.parse(row.at)) / 86_400_000)
-    const same = row.relayHashes !== undefined
-      && JSON.stringify(row.relayHashes) === JSON.stringify(currentHashes)
-    if (ok && same && ageDays <= 30) valid.push({ file, ageDays })
+    if (acceptsDesktop(row, snapshot, repoRoot)) {
+      valid.push({ file, ageDays: Math.floor((Date.now() - Date.parse(row.at)) / 86_400_000) })
+    }
   } catch { /* unreadable evidence is not evidence */ }
 }
 
@@ -147,7 +121,7 @@ if (valid.length > 0 || excused !== undefined) {
 }
 
 console.error(`desktop-trigger: TRIGGERED by ${hits.join(', ')} since ${previousTag || 'parent'}`)
-console.error('  Desktop/Electron PTY and relay paths changed; no committed m-desktop-*.json with matching relayHashes (<=30 days) and no waiver for version ' + version + '.')
-console.error('  Either run `pwsh -File acceptance/run-m.ps1`, commit its evidence under ci/desktop-evidence/ with relayHashes,')
+console.error('  Desktop/Electron PTY and relay paths changed; no committed m-*.json with matching version, commit and relayHashes (<=30 days) and no waiver for version ' + version + '.')
+console.error('  Either run `pwsh -File acceptance/run-m.ps1`, commit its report unchanged under ci/desktop-evidence/,')
 console.error('  or add an entry for version ' + version + ' to ci/desktop-waiver.json with reason and approvedBy.')
 process.exit(1)

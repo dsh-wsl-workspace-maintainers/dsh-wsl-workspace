@@ -157,3 +157,25 @@ test('the workflow that publishes the package still gates on the two readings', 
     assert.ok(body.includes(needed), `the publish job no longer runs ${needed}`)
   }
 })
+
+test('compat samples the declared API generations as well as the rolling window', () => {
+  const read = path => JSON.parse(readFileSync(join(repoRoot, path), 'utf8'))
+  const { window, representatives } = read('ci/compat-window.json')
+  const claims = read('package.json').dsh.compatibility.dshReleases
+  assert.equal(window[0], read('ci/pinned-deps.json').deps['@deepseek-ai/dsh'])
+  for (const pattern of [/^0\.1\.1-/, /^0\.1\.[2-9]-/, /^0\.2\.1-/]) {
+    assert.ok(representatives.some(v => pattern.test(v) && claims[v] === 'compatible'), String(pattern))
+  }
+  const job = workflows().find(entry => entry.name === 'compat.yml').doc.jobs
+  assert.match(job['read-window'].steps.find(s => s.id === 'win').run, /j\.representatives/)
+  assert.ok(job.compat.steps.some(s => s.run?.includes('GITHUB_STEP_SUMMARY') && s.run.includes('toISOString')))
+})
+
+test('tag check uses successful push checks on this SHA and skips manual retries', () => {
+  const release = workflows().find(entry => entry.name === 'release.yml').doc
+  const step = Object.values(release.jobs).flatMap(job => job.steps ?? []).find(s => s.run?.includes('actions/runs?'))
+  assert.equal(step.if, "github.event_name == 'push'")
+  assert.match(step.run, /head_sha=\$\{SHA\}&event=push/)
+  assert.match(step.run, /\.name == "checks" and \.conclusion == "success"/)
+  assert.doesNotMatch(step.run, /head_branch|&branch=/)
+})

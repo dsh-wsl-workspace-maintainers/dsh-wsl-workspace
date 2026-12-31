@@ -13,7 +13,13 @@ await runProbe('P9-DRIVE-CWD', async () => {
   expect(expectedLinuxCwd.startsWith('/mnt/'), { expectedLinuxCwd }, 'tmpdir is not a /mnt path')
 
   const { shell } = await mountShell(ROOT)
-  const plan = shell.plan({ command: 'echo hi', workdir: winDir })
+  let plan
+  try {
+    plan = shell.plan({ command: 'echo hi', workdir: winDir })
+  } catch (error) {
+    if (error.message !== 'wsl-shell: workdir "' + winDir + '" is not in the WSL execution world') throw error
+    expect(false, { expectedLinuxCwd, refused: true }, 'executor refused a verified drive cwd', 'drive-refused')
+  }
   expect(plan.linuxCwd === expectedLinuxCwd, { planLinuxCwd: plan.linuxCwd, expectedLinuxCwd }, 'drive cwd translated to the wrong Linux path')
 
   const token = nonce()

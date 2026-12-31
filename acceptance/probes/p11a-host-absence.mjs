@@ -21,7 +21,7 @@ await runProbe('P11A-HOST-ABSENCE', async () => {
   } finally {
     console.warn = originalWarn
   }
-  expect(error === null, { error }, `apply crashed when webServer is absent: ${error}`)
+  expect(error === null, { error }, `apply crashed when webServer is absent: ${error}`, 'missing-web-server')
   expect(warnings.some(line => line.includes('webServer') && line.includes('dialog data route')),
     { warnings }, 'missing webServer was silently skipped without a named warning')
   return { applyThrew: false, namedWarning: true }

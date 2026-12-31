@@ -4,6 +4,16 @@ param([string]$Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path)
 # Isolated DSH_HOME + APPDATA + user-data-dir; CDP attached to the Electron window.
 $ErrorActionPreference = 'Continue'
 . (Join-Path $PSScriptRoot 'lib\host-env.ps1')
+# Use the same manifest and JSON writer as the release check.
+function Get-DesktopSnapshot {
+  Push-Location $Root
+  try {
+    $value = & node acceptance/lib/desktop-evidence.mjs snapshot
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot bind Desktop report to a clean checkout' }
+    return $value
+  } finally { Pop-Location }
+}
+$before = Get-DesktopSnapshot
 $dshCli = "$Root\ci\deps\node_modules\.bin\dsh.cmd"
 $ports = Get-FreeTcpPorts 2
 $stubPort = $ports[0]; $cdpPort = $ports[1]
@@ -92,7 +102,9 @@ try {
   $env:DSH_DRILL_USER_DATA = $ud
   $env:DSH_DRILL_ROOT = $Root
   $line = & node "$Root\acceptance\probes\m-desktop-e2e.mjs" 2>&1 | Select-Object -Last 1
-  $reading = $line | ConvertFrom-Json
+  $probeCode = $LASTEXITCODE
+  $reading = $line | ConvertFrom-Json -ErrorAction Stop
+  if ($probeCode -ne 0) { $reading.ok = $false }
   $results += $reading
   "$($reading.id) | ok=$($reading.ok) | $(if($reading.ok){($reading.reading | ConvertTo-Json -Compress)}else{$reading.error; ($reading.reading | ConvertTo-Json -Compress -Depth 5)})"
   if ($reading.ok -ne $true -and (Test-Path "$armHome\logs")) {
@@ -112,7 +124,12 @@ try {
 $resultsDir = "$Root\acceptance\results"
 New-Item -ItemType Directory -Force $resultsDir | Out-Null
 $report = "$resultsDir\m-$( (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH-mm-ss-fffZ') ).json"
-@{ at = (Get-Date).ToUniversalTime().ToString('o'); layer = 'M'; results = $results } | ConvertTo-Json -Depth 8 | Out-File -FilePath $report -Encoding utf8
+Push-Location $Root
+try {
+  $payload = @{ before = ($before | ConvertFrom-Json); results = $results } | ConvertTo-Json -Depth 12 -Compress -EscapeHandling EscapeNonAscii
+  $payload | & node acceptance/lib/desktop-evidence.mjs report $report
+  if ($LASTEXITCODE -ne 0) { throw 'Cannot write Desktop evidence' }
+} finally { Pop-Location }
 $green = ($results | Where-Object { $_.ok -eq $true }).Count
 "M: $green/$($results.Count) green; report: $report"
 exit $(if ($results.Count -gt 0 -and $green -eq $results.Count) { 0 } else { 1 })

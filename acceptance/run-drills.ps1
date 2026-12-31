@@ -9,7 +9,10 @@ $d8File = Join-Path $resultsDir "d8-$stamp.json"
 
 try {
   & (Join-Path $Root 'acceptance/d8-arm.ps1') -Root $Root | Out-File -FilePath $d8File -Encoding utf8
+  $d8Code = $LASTEXITCODE
   $d8 = Get-Content -LiteralPath $d8File -Raw | ConvertFrom-Json -ErrorAction Stop
+  $d8 | Add-Member -NotePropertyName code -NotePropertyValue $d8Code
+  $d8 | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $d8File -Encoding utf8
 } catch { $d8 = $null }
 if (-not $d8 -or $d8.verdict -notin @('CAUGHT', 'MISSED', 'HARNESS_ERROR')) {
   $d8 = [pscustomobject]@{id='D8'; verdict='HARNESS_ERROR'}

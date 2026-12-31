@@ -5,7 +5,7 @@ import { mountShell } from '../lib/subject.mjs'
 
 await runProbe('P11B-SEAM', async () => {
   const { shell } = await mountShell(ROOT)
-  expect(typeof shell.execute === 'function', { execute: typeof shell.execute }, 'host shell seam execute() is missing')
+  expect(typeof shell.execute === 'function', { execute: typeof shell.execute }, 'host shell seam execute() is missing', 'execute-present')
   expect(typeof shell.resolve === 'function', { resolve: typeof shell.resolve }, 'host shell seam resolve() is missing')
 
   const token = nonce()

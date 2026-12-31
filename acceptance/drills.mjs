@@ -12,6 +12,7 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { disposableCopy, libHashes, patch } from './lib/mutate.mjs'
+import { classify, hostVerdict, parseReading, verdict } from './lib/drill-verdict.mjs'
 import { CATALOG } from '../tests/replay/defects.mjs'
 
 const REPO_ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -64,24 +65,23 @@ function runProbe(probe, targetRoot, extraEnv = {}) {
     const child = spawn(process.execPath, [join(PROBES, probe)], {
       env: { ...process.env, DSH_DRILL_ROOT: targetRoot, ...extraEnv },
       windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', 'pipe', 'ignore'],
     })
     const out = []
-    const err = []
+    let timedOut = false
     const timer = setTimeout(() => {
+      timedOut = true
       if (process.platform === 'win32') spawn('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true })
       else child.kill('SIGKILL')
     }, 120_000)
     child.stdout.on('data', chunk => out.push(chunk))
-    child.stderr.on('data', chunk => err.push(chunk))
-    child.on('close', code => {
+    child.on('error', error => {
       clearTimeout(timer)
-      const lines = Buffer.concat(out).toString('utf8').trim().split('\n').filter(Boolean)
-      let reading = null
-      for (let i = lines.length - 1; i >= 0; i -= 1) {
-        try { reading = JSON.parse(lines[i]); break } catch { /* keep looking */ }
-      }
-      resolve({ code, reading, stderr: Buffer.concat(err).toString('utf8').slice(0, 500) })
+      resolve({ error: error.code, reading: null })
+    })
+    child.on('close', (code, signal) => {
+      clearTimeout(timer)
+      resolve({ code, signal, timedOut, reading: parseReading(Buffer.concat(out).toString('utf8')) })
     })
   })
 }
@@ -109,7 +109,7 @@ for (const drill of DRILLS) {
       row.readings.baseline = arm.baseline ?? null
       row.readings.mutated = arm.mutated ?? null
       row.readings.restored = arm.restored ?? null
-      row.verdict = arm.verdict ?? 'HARNESS_ERROR'
+      row.verdict = hostVerdict(arm, arm.code)
       row.copyRestored = true
       results.push(row)
       console.log(`${row.verdict} | ${row.id} ${row.name}`)
@@ -117,92 +117,73 @@ for (const drill of DRILLS) {
     }
     const script = join(REPO_ROOT, 'acceptance', 'd8-arm.ps1')
     const arm = await new Promise(resolve => {
-      const child = spawn('pwsh.exe', ['-NoProfile', '-File', script, '-Root', REPO_ROOT], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+      const child = spawn('pwsh.exe', ['-NoProfile', '-File', script, '-Root', REPO_ROOT], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
       const out = []
-      const err = []
+      let timedOut = false
       const timer = setTimeout(() => {
+        timedOut = true
         if (process.platform === 'win32') spawn('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true })
         else child.kill('SIGKILL')
       }, 630_000)
       child.stdout.on('data', chunk => out.push(chunk))
-      child.stderr.on('data', chunk => err.push(chunk))
+      child.on('error', () => {
+        clearTimeout(timer)
+        resolve({ code: null })
+      })
       child.on('close', code => {
         clearTimeout(timer)
         const text = Buffer.concat(out).toString('utf8')
         const start = text.indexOf('{')
         let json = null
         try { json = JSON.parse(text.slice(start)) } catch { /* keep raw */ }
-        resolve({ code, json, raw: text.slice(-600), err: Buffer.concat(err).toString('utf8').slice(-400) })
+        resolve({ code: timedOut ? null : code, json })
       })
     })
     row.readings.baseline = arm.json?.baseline ?? null
     row.readings.mutated = arm.json?.mutated ?? null
     row.readings.restored = arm.json?.restored ?? null
-    row.verdict = arm.json?.verdict ?? 'HARNESS_ERROR'
+    row.verdict = hostVerdict(arm.json, arm.code)
     row.copyRestored = true
-    if (!arm.json) row.reason = `arm did not return JSON (code=${arm.code}): ${arm.raw} ${arm.err}`
+    if (!arm.json) row.reason = `arm did not return JSON (code=${arm.code})`
     results.push(row)
     console.log(`${row.verdict} | ${row.id} ${row.name}`)
     continue
   }
 
-  const baselineA = await runProbe(drill.probe, ROOT)
-  const baselineB = await runProbe(drill.probe, ROOT)
-  row.readings.baseline = [baselineA.reading, baselineB.reading]
-  const cleanOk = baselineA.reading?.ok === true && baselineB.reading?.ok === true
-  const cleanRed = baselineA.reading?.ok === false && baselineB.reading?.ok === false
-
+  const sample = async root => {
+    const run = await runProbe(drill.probe, root)
+    return { ...run.reading, code: run.code, signal: run.signal, timedOut: run.timedOut,
+      ...(run.error ? { error: run.error } : {}), status: classify(drill.id, run) }
+  }
+  const baseline = [await sample(ROOT), await sample(ROOT)]
+  row.readings.baseline = baseline
+  const clean = baseline.every(r => r.status === 'GREEN')
+  const live = baseline.every(r => r.status === 'TARGET')
+  const dual = drill.mode === 'control-first'
+  if (!clean && !(dual && live)) {
+    row.verdict = live ? 'LIVE_DEFECT' : 'UNSTABLE_BASELINE'
+    results.push(row)
+    console.log(row.verdict + ' | ' + drill.id + ' ' + drill.name)
+    continue
+  }
   const copy = disposableCopy(ROOT)
   try {
-    if (drill.mode === 'control-first') {
-      if (!cleanOk && !cleanRed) {
-        row.verdict = 'UNSTABLE_BASELINE'
-        results.push(row)
-        continue
-      }
-      if (cleanRed) {
-        // Main carries the live defect: add the guard (control), then remove it (regression).
-        const undoControl = await applyAll(copy, drill.patches)
-        const control = await runProbe(drill.probe, copy.root)
-        row.readings.control = control.reading
-        undoControl()
-        const regressed = await runProbe(drill.probe, copy.root)
-        row.readings.regression = regressed.reading
-        row.verdict = control.reading?.ok === true && regressed.reading?.ok === false
-          ? 'CAUGHT (live defect on main; control fixes it, regression turns it red)'
-          : 'MISSED'
-      } else {
-        // Main is already fixed: inject the historical defect, then restore the guard.
-        const undoDefect = await applyAll(copy, drill.defectPatches)
-        const regressed = await runProbe(drill.probe, copy.root)
-        row.readings.regression = regressed.reading
-        undoDefect()
-        const control = await runProbe(drill.probe, copy.root)
-        row.readings.control = control.reading
-        row.verdict = regressed.reading?.ok === false && control.reading?.ok === true
-          ? 'CAUGHT (fixed main; injected regression turns it red, control restores green)'
-          : 'MISSED'
-      }
-    } else {
-      if (!cleanOk) {
-        row.verdict = cleanRed ? 'LIVE_DEFECT' : 'UNSTABLE_BASELINE'
-        results.push(row)
-        continue
-      }
-      const undo = await applyAll(copy, drill.patches)
-      const mutated = await runProbe(drill.probe, copy.root)
-      row.readings.mutated = mutated.reading
-      undo()
-      const restored = await runProbe(drill.probe, copy.root)
-      row.readings.restored = restored.reading
-      row.verdict = mutated.reading?.ok === false && restored.reading?.ok === true ? 'CAUGHT' : 'MISSED'
-    }
+    // For a live defect, first install the control and then undo it.
+    const undo = await applyAll(copy, dual && clean ? drill.defectPatches : drill.patches)
+    let first
+    try { first = await sample(copy.root) } finally { undo() }
+    const second = await sample(copy.root)
+    const [mutation, control] = live ? [second, first] : [first, second]
+    row.readings[dual ? 'regression' : 'mutated'] = mutation
+    row.readings[dual ? 'control' : 'restored'] = control
+    row.verdict = verdict(mutation.status, control.status)
   } catch (error) {
     row.verdict = 'HARNESS_ERROR'
     row.reason = String(error)
   } finally {
     const after = libHashes(copy.root)
     row.copyRestored = JSON.stringify(after) === JSON.stringify(ORIGINAL_HASHES)
+    if (!row.copyRestored) row.verdict = 'RESTORE_ERROR'
     copy.remove()
   }
   results.push(row)

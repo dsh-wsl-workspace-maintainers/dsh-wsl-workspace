@@ -36,7 +36,7 @@ await runProbe('P7-CLEANUP', async () => {
     const pids = survivors.lines.map(line => line.split(':')[0]).filter(Boolean)
     if (pids.length > 0) await wsl(`kill -9 ${pids.join(' ')} 2>/dev/null || true`)
   }
-  expect(survivors.count === 0, survivors, `foreground child survived cancellation: ${JSON.stringify(survivors)}`)
+  expect(survivors.count === 0, survivors, `foreground child survived cancellation: ${JSON.stringify(survivors)}`, 'foreground-exit')
   await wsl(`rm -f '${marker}'`)
   return { survivors: 0, token }
 })

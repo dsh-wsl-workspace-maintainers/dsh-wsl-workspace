@@ -9,7 +9,7 @@
 //
 // Why this exists and the matrix does not. `package.json`'s `dsh.compatibility.dshReleases` is read by
 // the README parity checks and shown in the help panel; nothing anywhere verifies that a `compatible`
-// row is true, and the compat job that boots real hosts runs a three-version window over 8 mostly
+// row is true, and the compat job that boots real hosts runs a rolling window and API samples over 8 mostly
 // environmental verdicts in ~10-19 minutes. Meanwhile four of the 20 experience defects (#87/#95, #89,
 // #105, and #20 on the old shape) are one sentence: the host's *names* moved and our code still asks
 // for the old ones. TypeScript covers the type-level half of that — `npm run typecheck` sees a renamed
@@ -24,6 +24,7 @@
 // every world must yield at least one row, and `--self-test` plants a collision we know is one.
 //
 // @module scripts/check-host-contract
+import ts from 'typescript'
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -360,15 +361,20 @@ const collisions = findCollisions(variants)
 // The services this plugin asks the host for, by string. TypeScript cannot see any of these.
 const services = new Set()
 const scanServices = file => {
-  const source = readFileSync(file, 'utf8')
-  for (const match of source.matchAll(/ctx\.get\(\s*'([a-zA-Z0-9._-]+)'/g)) services.add(match[1])
-  for (const match of source.matchAll(/ctx\.inject\(\[([^\]]*)\]/g)) {
-    for (const item of match[1].split(',')) {
-      const name = /^\s*'([a-zA-Z0-9._-]+)'/.exec(item)
-      if (name !== null) services.add(name[1])
+  // Comments documenting an obsolete lookup must not keep it alive.
+  const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest)
+  const add = arg => { if (arg && ts.isStringLiteralLike(arg)) services.add(arg.text) }
+  const visit = node => {
+    if (ts.isCallExpression(node)) {
+      const call = node.expression.getText(source)
+      const [first, second] = node.arguments
+      if (call === 'ctx.get') add(first)
+      if (call === 'ctx.inject' && first && ts.isArrayLiteralExpression(first)) first.elements.forEach(add)
+      if (call === 'super' && first?.getText(source) === 'ctx') add(second)
     }
+    ts.forEachChild(node, visit)
   }
-  for (const match of source.matchAll(/super\(\s*ctx\s*,\s*'([a-zA-Z0-9._-]+)'/g)) services.add(match[1])
+  visit(source)
 }
 for (const dir of ['host', 'client', 'shared']) {
   for (const name of readdirSync(join(repoRoot, 'src', dir))) {
@@ -376,7 +382,38 @@ for (const dir of ['host', 'client', 'shared']) {
   }
 }
 for (const name of ['index.ts', 'fs.ts', 'shell.ts']) scanServices(join(repoRoot, 'src', name))
-if (services.size < 8) throw new Error(`host-contract: ${services.size} service names derived — the string reader is blind`)
+if (services.size < 8) throw new Error(`host-contract: ${services.size} service names derived — the service reader is blind`)
+
+// Required on the pinned web host. Legacy connection.api, and optional
+// capabilities such as the terminal door, still participate in drift reporting.
+const providers = {
+  agentPresets: ['dsh-agent-preset-registry/index', /super\(ctx, "agentPresets"\)/],
+  'remote.agentPresets': ['dsh-api-remotes/client', /"agentPresets\/list":\{service:`agentPresets`/],
+  sessions: ['dsh-api-session-controller/client', /\.provide\(`sessions`,/],
+  workspaces: ['dsh-api-workspace-controller/client', /super\(ctx,`workspaces`\)/],
+  uiWorkspace: ['dsh-client-ui-workspace/client', /super\(ctx,`uiWorkspace`\)/],
+  webServer: ['dsh-host-webserver/index', /super\(ctx, "webServer"\)/],
+  subprocess: ['dsh-subprocess/index', /super\(ctx, "subprocess"\)/],
+  tools: ['dsh-tools/index', /super\(ctx, "tools"\)/],
+}
+const pin = JSON.parse(readFileSync(join(repoRoot, 'ci/pinned-deps.json'), 'utf8')).deps['@deepseek-ai/dsh']
+const pinned = hostVersion() === 'dsh@' + pin
+if (!pinned && !flag('--closure')) throw new Error('host-contract: installed closure differs from the pin')
+const required = Object.keys(providers).sort()
+if (pinned) {
+  const recorded = flag('--check') ? JSON.parse(readFileSync(contractPath, 'utf8')).contract.services : null
+  for (const [name, [module, declaration]] of Object.entries(providers)) {
+    const [pkg, entry] = module.split('/')
+    const path = join(closureRoot, '@deepseek-ai', pkg, 'lib', entry + '.js')
+    if (!services.has(name) || (recorded && !recorded.includes(name))
+        || !existsSync(path) || !declaration.test(readFileSync(path, 'utf8'))) {
+      throw new Error('host-contract: required service missing from plugin, contract or pinned host: ' + name)
+    }
+  }
+  console.log('required-services=' + JSON.stringify(required))
+} else {
+  console.log('host-contract: alternate closure, pinned service declarations unverified')
+}
 
 const toolNamesByOwnFile = Object.fromEntries([...own.entries()].sort())
 const observed = {
@@ -417,8 +454,8 @@ if (flag('--check') && existsSync(contractPath)) {
   const diff = (before, after, label) => {
     const missing = before.filter(item => !after.includes(item))
     const added = after.filter(item => !before.includes(item))
-    for (const item of missing) drift.push(`- ${label}: ${item} [gone from the host]`)
-    for (const item of added) drift.push(`+ ${label}: ${item} [new in the host]`)
+    for (const item of missing) drift.push(`- ${label}: ${item} [removed]`)
+    for (const item of added) drift.push(`+ ${label}: ${item} [added]`)
   }
   diff(recorded.services ?? [], observed.services, 'service')
   diff(recorded.collisions ?? [], observed.collisions, 'collision')

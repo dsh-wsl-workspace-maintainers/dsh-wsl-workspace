@@ -16,9 +16,10 @@ await runProbe('P3-TRUNCATION', async () => {
   const created = [...after.keys()].filter(path => !before.has(path))
   const spillBytes = created.map(path => readFileSync(path))
 
-  expect(result.stdout.truncated === true, { truncated: result.stdout.truncated, reportedSpill: result.stdout.spillPath ?? null }, 'truncation not labelled')
+  const spillMatches = spillBytes.some(buf => buf.equals(ref.stdout))
+  expect(result.stdout.truncated === true, { spillMatches, truncated: result.stdout.truncated, reportedSpill: result.stdout.spillPath ?? null }, 'truncation not labelled', 'spill-label')
   expect(
-    spillBytes.some(buf => buf.equals(ref.stdout)),
+    spillMatches,
     { created: created.length, sizes: spillBytes.map(b => b.length), expected: ref.stdout.length, reportedSpill: result.stdout.spillPath ?? null, tmpdir: (await import('node:os')).tmpdir() },
     'no spill file holds the full output bytes',
   )
