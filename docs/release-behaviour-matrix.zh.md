@@ -33,7 +33,7 @@
 | 1.3 | `set -o pipefail; (exit 3) \| cat; echo CODE=$?` | `CODE=3` | `CODE=3`（不许被管道的 0 吞掉） | 已入 census |
 | 1.4 | `false; echo STILL=$?` | `STILL=1`，shell 不死 | 同 | 已入 live gate |
 | 1.5 | `echo hi \| head -n1; echo PIPE=$?` | 无 SIGPIPE 噪声 | 不许出现 `Broken pipe` 之类我们加的字 | 已入 census |
-| 1.6 | `exit 0` | 单独敲这一行，终端会退出 | "这行结束了 shell"那句 + 下一发可用 | 三形之一，已入 |
+| 1.6 | `exit 0` | 单独敲这一行，终端会退出 | 保留退出状态，明示未确认完成且未重试。下一发可用 | 三形之一，已入 |
 | 1.7 | `sh -c 'echo A; kill -9 $$'; echo K=$?` | 原生（脚本文件路线）`A` 后 `K=137`，stderr 里有 bash 的 `Killed` 作业消息，退出 0 | `K=137`，会话 shell 不受影响（若被重建，答案要自己说明） | 实测（本机隔离实例，两侧同日） |
 | 1.8 | `bash -c 'trap "echo TR" EXIT; exit 7'` | `TR` 在退出码之前出现 | 顺序与原生一致 | 已入 census |
 
@@ -108,7 +108,7 @@
 | 7.2 | `kill -INT -$$`（在子 shell 里） | 该进程组收 SIGINT | 会话存活 | 已入 live gate（SIGINT 格） |
 | 7.3 | `(setsid sleep 37 & disown); echo DETACHED=$!` | 脱离 | 作业表不许谎报数量 | 已入 live gate |
 | 7.4 | `jobs -l \| wc -l`（上一条之后） | 原生数字 | 与原生同数或解释差异 | 已入 live gate |
-| 7.5 | `exec bash --norc` | shell 被替换、随后退到 EOF 退出 | "结束了 shell + 被重跑一次"那句；下一发正常 | 实测 1162 ms |
+| 7.5 | `exec bash --norc` | shell 被替换、随后退到 EOF 退出 | 保留首次输出，明示未确认完成且未重试。用独立计数文件核实仅执行一次，下一发正常 | 必跑（0.7.15 起核对单次执行） |
 | 7.6 | `nohup sleep 5 > /tmp/n76.log 2>&1 & sleep 6; cat /tmp/n76.log` | 无输出但文件在 | 副作用可核实 | 实测（本机隔离实例，两侧同日） |
 
 ### G8 持久 shell 的状态（这是"我们这层"最容易变的地方）
@@ -119,7 +119,7 @@
 | 8.2 | `alias zzz='echo ALIAS_OK'; zzz` | **原生同一行也 not found(127)** | 与原生同结果 ⇒ PARITY-NOT-DEFECT（凭据：`printf … \| bash -i`） | 实测两侧一致 |
 | 8.3 | `alias yyy='echo YYY_OK'`（一行）→ 下一发 `yyy` | 生效 | 生效 | 已入 census |
 | 8.4 | `f84(){ echo FN_OK; }; export -f f84; bash -c f84` | 子 shell 能用 | 同 | 已入 census |
-| 8.5 | `set -e; false; echo NEVER` | 终端被结束 | 同 7.5 那句 + 退出码 | 已定案（见 §3） |
+| 8.5 | `set -e; false; echo NEVER` | 终端被结束 | 同 7.5，且退出码为 1、没有输出 `NEVER` | 必跑（0.7.15 起核对单次执行） |
 | 8.6 | `IFS=: read a b <<< 'x:y'; echo "[$a][$b]"` | `[x][:y]` | IFS 不许泄漏到下一发 | 实测（本机隔离实例，两侧同日） |
 | 8.7 | `echo '!历史' ; echo 1!2` | history expansion 关着才安全（我们已显式关） | 不许出现 `event not found`（原生交互默认也关？以原生为准，写清） | 已入（10-05 那格） |
 | 8.8 | 两个会话并发各自 `cd` | 互不污染 | 一 agent 一 shell 的边界 | 已入 live gate（双 owner） |

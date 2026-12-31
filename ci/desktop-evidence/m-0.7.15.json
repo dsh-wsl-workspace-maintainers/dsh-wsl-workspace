@@ -1,17 +1,19 @@
 {
-  "at": "2026-12-23T15:15:14.7415860Z",
+  "at": "2026-12-31T08:01:38.450Z",
   "layer": "M",
+  "head": "a269b490c0acebdf4ac02f2fe956889d3f7143d1",
   "version": "0.7.15",
   "relayHashes": {
-    "src/host/wsl-relay.ts": "dce41a0e6235ec2efd73ccbf2c899200567d4d227c83f4861322aa84719483ff",
+    "src/host/wsl-relay.ts": "445d17770b6d6d4a2014fef31083c81e06ec4d1808b5dc6ec87da9af8022f62f",
     "src/shared/relay-node.ts": "d4078636c51bd35cb0ef110674eadbcdeba78ebf43309d9896f122c3c7f39320",
-    "src/shared/wsl-env.ts": "8e9be7972d04d3af3d9b5c0de89e3f9bd1780d1f56ffb8b2c38d0048b84b1b9b",
+    "src/shared/wsl-env.ts": "74f67e477f0add95221aff7008075e85ab53a043f2618d746997e40d9c503b76",
     "src/host/pty-readiness.ts": "8b80d9a3230bcb988070f756d711cec459417e36348cfdeea95123b764f6cc71",
-    "src/host/variants.ts": "dedb164959c67cb2e47293ad296e89008be0655b3c14f9c0e7798f53d7d56213",
-    "lib/wsl-relay.js": "a7a29a9ed4ca1507ab9c8dc69605dcb466c4ea4024fae25b961e199ff32d0f30",
-    "acceptance/run-m.ps1": "c243341a6c7a7e746d4e2f58858e6536273ddeefaa285df2f2a5570fe0d1c066",
+    "src/host/variants.ts": "ab780fe45fe85bc7efc2f7db847040c3969069cec4e95ff36d83fa9f5fe7b759",
+    "lib/wsl-relay.js": "7c38c1b9bffeb24f93e919dbf7a9f9f3bc9b6daeed6b4cc2db704e47dd57fbc9",
+    "acceptance/run-m.ps1": "438a6a3a61d9a0bd27599dc8839576694dcf9da7d1ae0502c0083fa0f4d3f4d5",
+    "acceptance/lib/desktop-evidence.mjs": "3ed7bf8a960e06f1e3b2c7e61e89f03d8453b093cb8c06ef412d4d748d793b75",
     "acceptance/probes/m-desktop-e2e.mjs": "6ae4193e45c332570ce3243b35e76e407f6927f73eb8e59e96fde7dcc865563f",
-    "ci/pinned-deps.json": "61d16a4c3f2725660590bd359761110b56185746d6348bf47fa3f3a79fb0ef5f"
+    "ci/pinned-deps.json": "d74eec8a147eb64ee80758414ac3181c00a413fc735ead49e5107cc0ed260417"
   },
   "results": [
     {
@@ -19,7 +21,7 @@
       "ok": true,
       "reading": {
         "electronWindow": true,
-        "osWindow": "WIN=28756:17107244:DeepSeek Harness",
+        "osWindow": "WIN=30936:6556874:DeepSeek Harness",
         "protocol": "dsh-app:",
         "healthyErrors": 0,
         "m2TimeoutClean": true,

@@ -2,13 +2,44 @@
 
 All notable changes to `dsh-wsl-workspace`, newest first. Back to the [README](README.md); the Chinese record is [CHANGELOG.zh.md](CHANGELOG.zh.md).
 
-> **This is append-only history, not a set of links.** Older entries name repository-only files (`src/…`, `tests/…`, `docs/…`) and reading files on the maintainer's machine; those are records of what was measured, and neither they nor any path outside this package are shipped in it. The package ships `lib/`, both READMEs, `TESTING.md`, both CHANGELOGs and `docs/driving.*`.
+> **This is append-only history, not a set of links.** Older entries name repository-only files (`src/…`, `tests/…`, `docs/…`) and reading files on the maintainer's machine; those are records of what was measured, and neither they nor any path outside this package are shipped in it. The package ships `lib/`, `native/wsl-observe.cs`, `vendor/landlock/`, `cordis.patch.yml`, both READMEs, `TESTING.md`, both CHANGELOGs and `docs/driving.*`.
 
-## 0.7.15 — 2026-12-23
+## 0.7.15 — 2026-12-31
 
-- **Fixed: odd-length UTF-8 captures containing a NUL byte are no longer mistaken for UTF-16LE.** `decodeWslOutput` now rejects the UTF-16LE heuristic for an odd byte count before parity/density scoring. A 3-byte capture such as `61 00 62` (`a\0b`) used to decode as `"a"`, silently dropping its trailing byte; it now preserves every byte.
-- **Fixed: hosts without `webServer` no longer crash plugin load.** `apply` checks for the optional `webServer` service before registering the dialog route. A non-web host now receives a named `webServer` / dialog-route warning and skips only that route; earlier registrations (such as `shellEnv`) remain intact.
-- **Cross-system acceptance and release gates.** Added `acceptance/` with independent side-channel oracles (separate `wsl.exe` reference runs, `sha256sum`, `/proc` token scans, disk store reads, and fresh browser pages), an isolated L0 artifact-identity gate, L2 WSL probes (including real ConPTY relay with `read -s` no-echo proof), L3 host integration, L4 browser E2E S1–S7 (including search and `wsl_terminal`), and 8 fault-injection drills. Wired into `checks`, a new `acceptance-nightly` WSL1/WSL2 matrix, and a blocking pre-publish `acceptance-release-preflight` in `release.yml`. Existing `lib/` and package metadata: version 0.7.15.
+Forge can now manage Git worktrees directly on WSL shares. Commands, file tools and search follow the checkout selected in the session. If Bash exits unexpectedly, the plugin keeps the result of the first attempt so a command with side effects does not run again automatically.
+
+### Upgrading
+
+- Update the plugin and restart the DSH Web or Desktop profile that loads it. Profiles with native Forge enabled pick up worktree support automatically, without YAML edits. Profiles without Forge gain no worktree commands.
+- The distribution needs `/usr/bin/git`, a POSIX shell and GNU coreutils. Some hosts also use Linux Node for directory allocation. Set `DSH_WSL_WORKTREE_NODE` to its absolute path if needed. Restricted modes require full Landlock enforcement. The package includes x64 and arm64 launchers. Operations stop if enforcement or writable directory checks fail.
+- The `DSH_WSL_SUBPROCESS=1` switch introduced in `0.7.14` remains optional. Native worktrees work without it. The switch affects components that call the subprocess service and cannot by itself enable PTC `run_code` on a WSL share.
+
+### Worktrees and session directories
+
+- The Forge panel and native tools select the distribution and registered account for each workspace. Git writes Linux paths into worktree metadata. The host saves and reopens sessions with UNC paths. Multiple distributions can run side by side, and Windows repositories still use the host services. If routing is unavailable, the tools refuse to create a worktree on a WSL share. You can use `git worktree add` inside the distribution.
+- Opening a PR attaches review information. To check out its code, select the remote-tracking branch in Forge and verify the commit. Without a selection, the starting point is local `HEAD`. Supported clients preserve the selected WSL preset when reusing an empty session for review. You can still change it manually.
+- After entering or leaving a worktree, Bash, grep, glob, relative file operations, image reads and new tasks use the selected directory. The next Bash call starts a fresh shell, so set up any variables and aliases again. Running jobs and open terminals keep their directories.
+- Bash, search and new terminals reject explicit UNC paths into another distribution. A terminal keeps the session account even when opened in a different directory. A checkout change that would switch distributions or accounts raises an error.
+
+### Command output, cancellation and recovery
+
+- If the shell exits after submission but before confirming completion, the result includes captured output, the available exit status and an explicit warning. The plugin tries to restore the recorded directory, exported variables, options and aliases. **Check for side effects such as file changes or commits before retrying.**
+- Detecting a wait for keyboard input can still cause one automatic retry on a pseudo-terminal. Both attempts share the original timeout and may repeat earlier side effects. Pass `tty: false` to disable that retry or `tty: true` to start on a terminal.
+- Fixed races between concurrent startup, queued cancellation, process exit and cleanup. The WSL subprocess service runs programs under the registered account. The host still allocates interactive terminals. Odd-length UTF-8 output containing a NUL byte now retains its last byte, including the final `62` in `61 00 62`.
+
+### Workspaces, files and skills
+
+- Leaving a WSL workspace disables automatic preset selection for new sessions even when no username was specified. Add the same path again through the WSL dialog to restore it. If the default preset is unavailable, the dialog keeps your input and offers a retry. Older preset directories are replaced or removed automatically only when their generated manifest and contents agree.
+- Both WSL share spellings and drive aliases resolve consistently. Distribution names are case insensitive and Linux paths retain case. Resolve conflicting account registrations before continuing. Updates stop if `wsl-workspaces.json` cannot be read. Back up and repair or restore it, and close all hosts before inspecting a stale lock directory.
+- Fixed file preview addresses across worktree changes, search filters containing directories and empty grep results. Linux names that Windows shares cannot represent now produce an explicit error. Use Bash to read them.
+- On WSL2, background preview and skill checks only query running instances. Supported Desktop clients defer automatic Forge and directory checks on focus until the next interaction. The panel may show older values in the meantime. Opening a panel, reading a file or searching skills can still start WSL.
+- File previews check every five seconds by default. Skills check for changes every three seconds and rediscover directories every 30 seconds. Invalidating a workspace releases its timers. On supported Desktop clients, reopen or search the `/` menu to refresh skills. Automatic observation requires a supported WSL build, the Windows .NET Framework 4 compiler, Bash and GNU coreutils. If unavailable, reopen the preview or request the skill list manually.
+
+### Host support and verification
+
+- Fixed local dialog requests returning 503 on DSH 0.3 hosts. A host without `webServer` now gets a warning and skips the dialog data route, leaving other registrations intact.
+- Integration tests pin DSH `0.3.0-rc.5`. Compatibility sampling covers three rolling releases and three older representatives. The 12 versions declared in the package remain unchanged. Five passed the [compatibility run during this release cycle](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/actions/runs/52923404505). The Web service on `0.1.1-rc.2` did not become ready in time, leaving that sample unverified.
+- Added artifact and rebuild comparisons, real WSL and host probes, browser end-to-end checks and eight fault-injection drills. Replay results are tied to their inputs. Desktop reports are checked separately against the version, commit and file hashes. Windows CI prepares dependencies and images in parallel and runs WSL boundary and host checks concurrently. Two main-branch Windows jobs took [436 seconds](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/actions/runs/52923404469) and [177 seconds](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/actions/runs/52925697592), both with dual-distribution worktree coverage.
 
 ## 0.7.14 — 2026-12-10
 

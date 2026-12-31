@@ -2,7 +2,7 @@
 
 [![dsh.so security](https://www.dsh.so/badge/dsh-wsl-workspace.svg)](https://www.dsh.so/artifact/dsh-wsl-workspace) [![dsh.so install](https://www.dsh.so/badge/install/dsh-wsl-workspace.svg)](https://www.dsh.so/artifact/dsh-wsl-workspace)
 
-> **仓库内路径说明。** 本包发布的是 `lib/`、`cordis.patch.yml`、两份 README、`TESTING.md`、两份 CHANGELOG、`LICENSE`、`NOTICE` 与 `docs/driving.*`（另有 `docs/README.md`，npm 会打包任何名为 `README` 的文件，一并带上）；`src/`、`tests/`、`scripts/`、`ci/` 以及 `docs/` 的其余部分只存在于仓库里、**不随包发布**——本文里点它们的名字是在给坐标，不是在给一个能从 tarball 里打开的文件。
+> **仓库内路径说明。** 本包发布的是 `lib/`、`native/wsl-observe.cs`、`vendor/landlock/`、`cordis.patch.yml`、两份 README、`TESTING.md`、两份 CHANGELOG、`LICENSE`、`NOTICE` 与 `docs/driving.*`（另有 `docs/README.md`，npm 会打包任何名为 `README` 的文件，一并带上）；`src/`、`tests/`、`scripts/`、`ci/` 以及 `docs/` 的其余部分只存在于仓库里、**不随包发布**——本文里点它们的名字是在给坐标，不是在给一个能从 tarball 里打开的文件。
 
 [English](README.md) · [中文](README.zh.md) · [日本語](docs/translations/README.ja.md) · [한국어](docs/translations/README.ko.md) · [Français](docs/translations/README.fr.md) · [Deutsch](docs/translations/README.de.md) · [Español](docs/translations/README.es.md) · [Português](docs/translations/README.pt.md) · [Русский](docs/translations/README.ru.md)
 ![alt text](https://raw.githubusercontent.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/HEAD/image-3.png)
