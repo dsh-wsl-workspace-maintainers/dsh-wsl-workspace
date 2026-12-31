@@ -24,7 +24,7 @@ import { join, resolve as resolvePath } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { load, plane } from './plane.mjs'
-import { provideWorkingDirectory } from './host-services.mjs'
+import { mountToolServices, provideWorkingDirectory } from './host-services.mjs'
 
 const repoRoot = resolvePath(import.meta.dirname, '..', '..')
 const at = p => pathToFileURL(p).href
@@ -42,16 +42,11 @@ function check(name, pass, detail) {
   console.log(`  ${pass === true ? 'PASS' : 'FAIL'} ${name}${detail === undefined ? '' : ` — ${detail}`}`)
 }
 
-const toolsPlugin = await import(at(`${DEPS}/dsh-tools/lib/index.js`))
-const shellEnvPlugin = await import(at(`${DEPS}/dsh-shell-env/lib/index.js`))
-const systemPromptPlugin = await import(at(`${DEPS}/dsh-system-prompt/lib/index.js`))
 const sessionTool = await load('wsl-bash-tool')
 
 const ctx = new Context()
 await ctx.plugin(LocalSubprocessRuntime)
-for (const module of [shellEnvPlugin, toolsPlugin, systemPromptPlugin]) {
-  await ctx.plugin(hostModule(module))
-}
+await mountToolServices(ctx)
 // The one-shot executor is mounted as well, because `run_in_background` hands the command to the
 // jobs producer in `wsl-jobs.ts`, which runs it through `ctx.shell`. The registry itself is a double:
 // `@deepseek-ai/dsh-jobs` is not vendored here, and what this driver can honestly assert is that the
@@ -900,9 +895,8 @@ try {
   const doorModule = await load('wsl-terminal-tool')
   const doorCtx = new Context()
   await doorCtx.plugin(LocalSubprocessRuntime)
-  for (const module of [shellEnvPlugin, toolsPlugin, systemPromptPlugin, terminalService]) {
-    await doorCtx.plugin(hostModule(module))
-  }
+  await mountToolServices(doorCtx)
+  await doorCtx.plugin(hostModule(terminalService))
   const doorCwd = `\\\\wsl.localhost\\${distro}\\tmp`
   const doorOwner = {
     ...owner,
@@ -913,6 +907,7 @@ try {
   doorCtx.provide?.('sandboxPolicy', { resolve: () => ({ mode: 'danger-full-access', workspaceRoot: doorCwd }) })
   const { resolveRelayNode } = await import(pathToFileURL(`${repoRoot}/src/shared/relay-node.ts`).href)
   const relay = await resolveRelayNode()
+  provideWorkingDirectory(doorCtx, doorCwd)
   await terminalBash.apply(doorCtx, new terminalBash.Config({
     backendType: 'wsl', shellDialect: 'bash', shellPath: relay?.path ?? process.execPath,
     shellArgs: [`${repoRoot}/lib/wsl-relay.js`], idleSilenceMs: 1_200,
@@ -1030,9 +1025,8 @@ try {
   const persistent = await import(at(`${DEPS}/dsh-tool-bash-persistent/lib/index.js`))
   const ptyCtx = new Context()
   await ptyCtx.plugin(LocalSubprocessRuntime)
-  for (const module of [shellEnvPlugin, toolsPlugin, systemPromptPlugin, terminalService]) {
-    await ptyCtx.plugin(hostModule(module))
-  }
+  await mountToolServices(ptyCtx)
+  await ptyCtx.plugin(hostModule(terminalService))
   // The control starts in `/tmp`, not in the driver's own session directory. The PTY backend builds
   // the child environment itself (`dsh-terminal-bash` `childEnvironment`, a fixed set: TERM, PS1,
   // PROMPT_COMMAND …), so `DSH_WSL_USER` never reaches the relay and the shell comes up as the

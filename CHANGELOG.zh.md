@@ -37,6 +37,7 @@
 
 ### 宿主与验证范围
 
+- 浏览器验收把命令绑定到指定会话，避免其他请求抢先消耗测试指令。启动计数探针只加载到网页宿主中，防止干扰 WSL 终端启动。故障注入会分别记录正常、故障和恢复阶段，并在浏览器通信超时时清理进程。
 - 修复 DSH 0.3 宿主本机对话框请求可能返回 503 的问题。宿主缺少 `webServer` 时会给出告警并跳过对话框数据路由，保留已注册的其他服务。
 - 集成测试固定使用 DSH `0.3.0-rc.5`，兼容性抽样另测三个滚动版本和三个历史代表。包内声明的 12 个版本未变。在[本次发布区间的抽样](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/actions/runs/52923404505)中，五项通过，`0.1.1-rc.2` 未等到 Web 服务就绪，此版本的本轮兼容性尚未确认。
 - 新增打包与重建一致性检查、真实 WSL 和宿主探测、浏览器端到端验收及八组故障注入。缺陷回放绑定输入内容，Desktop 报告单独核对版本、提交和文件摘要。Windows 检查并行准备依赖与镜像，并行运行 WSL 边界和宿主测试。两次主线 Windows 作业分别用时 [436 秒](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/actions/runs/52923404469)和 [177 秒](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/actions/runs/52925697592)，均保留双发行版工作树检查。

@@ -12,16 +12,19 @@ function Invoke-Arm($srcRoot, $port, $cdp, $tag) {
   $armHome = Join-Path $ScratchRoot ("dsh-d8-$tag-$([guid]::NewGuid().ToString('N').Substring(0,6))")
   $bin = Join-Path $armHome 'bin'; $appdata = Join-Path $armHome 'appdata'
   New-Item -ItemType Directory -Force $bin, $appdata | Out-Null
+  [Console]::Error.WriteLine("D8 ${tag}: package and install")
   Push-Location $srcRoot
   try { npm pack --ignore-scripts --pack-destination $armHome 2>$null | Out-Null } finally { Pop-Location }
   $tgz = (Get-ChildItem $armHome -Filter 'dsh-wsl-workspace-*.tgz' | Select-Object -First 1).FullName
   if (-not $tgz) { throw "npm pack produced no tarball in $srcRoot" }
   Install-AcceptancePlugin $armHome $bin $hostInfo.Node $hostInfo.Cli $tgz | Out-Null
+  [Console]::Error.WriteLine("D8 ${tag}: start web host")
   $hostRun = Start-AcceptanceWebHost $hostInfo.Node $hostInfo.Cli $armHome $appdata $port $false $false
   $edgeProc = $null
+  $probeProc = $null
   try {
     $url = Wait-AcceptanceWebUrl $hostRun $port
-    $edgeProc = Start-Process -FilePath $EdgeExe -ArgumentList @('--headless=new', '--disable-gpu', '--disable-sync', '--no-first-run', "--remote-debugging-port=$cdp", "--user-data-dir=$armHome\edge", 'about:blank') -WorkingDirectory $armHome -PassThru -RedirectStandardOutput "$armHome\edge.out" -RedirectStandardError "$armHome\edge.err"
+    $edgeProc = Start-Process -WindowStyle Hidden -FilePath $EdgeExe -ArgumentList @('--headless=new', '--disable-gpu', '--disable-sync', '--no-first-run', "--remote-debugging-port=$cdp", "--user-data-dir=$armHome\edge", 'about:blank') -WorkingDirectory $armHome -PassThru -RedirectStandardOutput "$armHome\edge.out" -RedirectStandardError "$armHome\edge.err"
     for ($i = 0; $i -lt 40; $i++) {
       try { $v = Invoke-RestMethod -Uri "http://127.0.0.1:$cdp/json/version" -TimeoutSec 2; if ($v) { break } } catch {}
       Start-Sleep -Milliseconds 500
@@ -29,13 +32,22 @@ function Invoke-Arm($srcRoot, $port, $cdp, $tag) {
     $env:DSH_DRILL_HOST_URL = $url
     $env:DSH_DRILL_CDP = "http://127.0.0.1:$cdp"
     $env:DSH_DRILL_ROOT = $srcRoot
-    $lines = @(& $nodeBin $probe)
-    $rc = $LASTEXITCODE
+    [Console]::Error.WriteLine("D8 ${tag}: browser probe")
+    $out = Join-Path $armHome 'probe.out'
+    $err = Join-Path $armHome 'probe.err'
+    $probeProc = Start-Process -WindowStyle Hidden -FilePath $nodeBin -ArgumentList @('"' + $probe + '"') -WorkingDirectory $srcRoot -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+    if (-not $probeProc.WaitForExit(180000)) {
+      return [pscustomobject]@{ id = 'P16-CLIENT-E2E'; ok = $false; code = $null; timedOut = $true; error = 'probe exceeded 180s' }
+    }
+    $probeProc.WaitForExit() # drain redirected output
+    $lines = @(Get-Content -LiteralPath $out -Encoding utf8)
     if ($lines.Count -ne 1) { throw "D8 $tag expected one probe reading" }
     $reading = $lines[0] | ConvertFrom-Json -ErrorAction Stop
-    $reading | Add-Member -NotePropertyName code -NotePropertyValue $rc
+    $reading | Add-Member -NotePropertyName code -NotePropertyValue $probeProc.ExitCode
     return $reading
   } finally {
+    Stop-AcceptanceProcessTree $probeProc
+    [Console]::Error.WriteLine("D8 ${tag}: cleanup")
     Stop-AcceptanceProcessTree $edgeProc
     Stop-AcceptanceProcessTree $hostRun.Process
     Stop-AcceptanceProcesses @($port, $cdp)

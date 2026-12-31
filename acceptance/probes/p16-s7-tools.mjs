@@ -115,11 +115,18 @@ async function terminalCell(gui) {
     await setRootUser(wsUnc)
     await sendPrompt(conn, 'Run the scripted S7 interactive terminal check')
     const turn = await waitTurn(conn, 'S7_TERMINAL_DONE', 3)
-    const body = await readBytes(outFile).then(b => b.toString('utf8'))
-    const tty = (await readBytes(ttyFile)).toString('utf8').trim()
-    expect(body === proc, { body, proc }, 'terminal PTY command did not write the expected nonce')
-    expect(/^\/dev\/pts\/\d+$/.test(tty), { tty }, 'wsl_terminal ran without a Linux PTY')
-    expect(turn.texts.join('\n').includes('closed'), { toolTexts: turn.texts.map(t => t.slice(0, 400)) }, 'close action did not report a closed terminal')
+    // Include the failed phase even when the side-channel file was never created.
+    // Keep terminal contents, environment and user paths out of the report.
+    const results = turn.texts.map(text =>
+      text.includes('PTY shell exited during startup') ? 'startup-exit'
+        : text.includes('startup timeout') ? 'startup-timeout'
+          : text.includes('no terminal is open') ? 'not-open'
+            : text.includes('closed') ? 'closed' : text.includes('Error:') ? 'error' : 'response')
+    const body = await readBytes(outFile).then(b => b.toString('utf8'), () => null)
+    expect(body === proc, { results, readable: body !== null }, 'terminal PTY command did not write the expected nonce')
+    const tty = await readBytes(ttyFile).then(b => b.toString('utf8').trim(), () => '')
+    expect(/^\/dev\/pts\/\d+$/.test(tty), { results }, 'wsl_terminal ran without a Linux PTY')
+    expect(turn.texts.join('\n').includes('closed'), { results }, 'close action did not report a closed terminal')
 
     let survivors = -1
     for (let i = 0; i < 30; i += 1) {

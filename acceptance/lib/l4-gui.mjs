@@ -2,28 +2,43 @@
 export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 export async function connectCdp(cdp, url) {
-  const targets = await fetch(`${cdp}/json/list`).then(r => r.json())
+  const targets = await fetch(`${cdp}/json/list`, { signal: AbortSignal.timeout(10_000) }).then(r => r.json())
   const origin = new URL(url).origin
   const page = targets.find(t => t.type === 'page' && t.url.startsWith(origin))
     ?? targets.find(t => t.type === 'page' && !t.url.startsWith('edge://'))
   if (!page) throw new Error(`no CDP page at ${cdp}`)
   const socket = new WebSocket(page.webSocketDebuggerUrl)
   await new Promise((resolve, reject) => {
-    socket.addEventListener('open', resolve, { once: true })
-    socket.addEventListener('error', reject, { once: true })
+    const timer = setTimeout(() => { socket.close(); reject(new Error('CDP connect timeout')) }, 10_000)
+    socket.addEventListener('open', () => { clearTimeout(timer); resolve() }, { once: true })
+    socket.addEventListener('error', () => { clearTimeout(timer); reject(new Error('CDP connection failed')) }, { once: true })
   })
   let seq = 0
   const pending = new Map()
+  socket.addEventListener('close', () => {
+    for (const waiter of pending.values()) {
+      clearTimeout(waiter.timer)
+      waiter.reject(new Error('CDP disconnected'))
+    }
+    pending.clear()
+  })
   socket.addEventListener('message', event => {
     const msg = JSON.parse(event.data)
     const waiter = pending.get(msg.id)
     if (!waiter) return
     pending.delete(msg.id)
+    clearTimeout(waiter.timer)
     msg.error ? waiter.reject(new Error(JSON.stringify(msg.error))) : waiter.resolve(msg.result)
   })
   const send = (method, params = {}) => new Promise((resolve, reject) => {
     const id = ++seq
-    pending.set(id, { resolve, reject })
+    if (socket.readyState !== WebSocket.OPEN) return reject(new Error('CDP disconnected'))
+    const timer = setTimeout(() => {
+      pending.delete(id)
+      socket.close()
+      reject(new Error(`CDP timeout: ${method}`))
+    }, 30_000)
+    pending.set(id, { resolve, reject, timer })
     socket.send(JSON.stringify({ id, method, params }))
   })
   const evaluate = async expression => {
@@ -31,9 +46,14 @@ export async function connectCdp(cdp, url) {
     if (r.exceptionDetails) throw new Error(r.exceptionDetails.text ?? 'evaluate failed')
     return r.result?.value
   }
-  await send('Page.enable')
-  await send('Runtime.enable')
-  await send('Page.navigate', { url })
+  try {
+    await send('Page.enable')
+    await send('Runtime.enable')
+    await send('Page.navigate', { url })
+  } catch (error) {
+    socket.close()
+    throw error
+  }
   return {
     evaluate,
     async insertText(text) {

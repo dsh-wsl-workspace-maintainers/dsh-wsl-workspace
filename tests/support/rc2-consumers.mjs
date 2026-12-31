@@ -34,15 +34,14 @@ const unwrap = namespace => namespace.default ?? namespace
 const libPath = file => join(repoRoot, 'lib', file).replaceAll('\\', '/')
 
 const SCRATCH = mkdtempSync(join(tmpdir(), 'dsh-w92-consumers-'))
-const DISTRO = process.env.WSL_COMPAT_DISTRO ?? 'Ubuntu'
+const DISTRO = process.env.WSL_COMPAT_DISTRO ?? process.env.DSH_DRILL_DISTRO ?? 'Ubuntu'
 // A directory that exists on this machine's distribution: `workingDirectory.ensure` resolves and stats
 // it through the host's local fs, and a fixture that is not there would read as a product failure.
-const LINUX_HOME = `\\home\\${process.env.WSL_COMPAT_USER ?? 'ruler'}`
-const UNC_CWD = `\\\\wsl.localhost\\${DISTRO}${LINUX_HOME}`
-const LINUX_CWD = LINUX_HOME.replaceAll('\\', '/')
+const LINUX_CWD = '/tmp'
+const UNC_CWD = `\\\\wsl.localhost\\${DISTRO}\\tmp`
 // Written through the isolate fs, read back by the host fs, removed by the arm that wrote it. Module-level
 // because two rows in arm 2 need the same path and only one of them is skipped when the emitter is absent.
-const PROBE_FILE = '/tmp/w92-changes-probe.txt'
+const PROBE_FILE = `/tmp/w92-changes-${crypto.randomUUID()}.txt`
 
 const rows = []
 const add = (id, ok, detail) => rows.push({ id, ok, detail })
@@ -92,7 +91,9 @@ const { createLaunchEnvironmentSnapshot } = await import(canonicalUrl(hostFile('
 // `Session` is a NAMED export here and the package's default export is `SessionStore`, so this import reads
 // the namespace directly: the local `unwrap` helper would hand back the store class and `Session.create`
 // would be undefined.
-const { Session, SESSION_FORMAT_VERSION } = await import(canonicalUrl(hostFile('@deepseek-ai/dsh-session')))
+const { Session } = await import(canonicalUrl(hostFile('@deepseek-ai/dsh-session-store')))
+const { ArraySessionData } = await import(canonicalUrl(hostFile('@deepseek-ai/dsh-session-data')))
+const { SESSION_FORMAT_VERSION } = await import(canonicalUrl(hostFile('@deepseek-ai/dsh-session')))
 const { Context } = unwrap(await import(canonicalUrl(hostFile('@deepseek-ai/cordis'))))
 const ISOLATE = Context.isolate ?? Symbol.for('cordis.isolate')
 
@@ -120,8 +121,11 @@ const worldText = generatedLines.slice(worldAt).join('\n')
 const PROFILE_ROWS = [
   ...row('system-prompt', '@deepseek-ai/dsh-system-prompt'),
   ...row('tools', '@deepseek-ai/dsh-tools'),
+  ...row('tool-registry-native', '@deepseek-ai/dsh-tool-registry-native'),
   ...row('subprocess-local', '@deepseek-ai/dsh-subprocess-local'),
   ...row('fs-local', '@deepseek-ai/dsh-fs-local'),
+  ...row('session-store', '@deepseek-ai/dsh-session-store'),
+  ...row('session-data', '@deepseek-ai/dsh-session-data-persisted'),
   ...row('session-projection', '@deepseek-ai/dsh-session-projection'),
   `    - id: sandbox-policy`,
   `      name: '${mountedPath('@deepseek-ai/dsh-sandbox-policy')}'`,
@@ -184,11 +188,12 @@ async function arm (label, extraRows, measure, insideWorld = []) {
     const loader = handle.ctx.get('loader')
     if (loader === undefined) throw new Error('no loader service on the booted context')
     await within(loader.await(), 90_000, `${label} loader settle`)
+    agent.session = makeSession(handle.ctx, 'session-w92', UNC_CWD)
     await measure(handle.ctx, loader)
   } catch (error) {
     add(`arm:${label}`, false, `did not settle: ${String(error?.message ?? error).slice(0, 220)}`)
   } finally {
-    try { if (handle?.shutdown !== undefined) await within(handle.shutdown(), 20_000, `${label} shutdown`) } catch { /* reported by the arm that hit it */ }
+    try { if (handle?.shutdown !== undefined) await within(handle.shutdown.shutdown(0), 20_000, `${label} shutdown`) } catch { /* reported by the arm that hit it */ }
   }
 }
 
@@ -213,12 +218,12 @@ const fsRealmOf = (loader, id) => realmOf(loader, id, 'fs')
  * literal and it was wrong in a way that matters: `workingDirectory.ensure`, `write.execute` and
  * `worktrees.create` all read the real session API, so they died on `session.snapshotEvents is not a
  * function` — and one of those deaths (`changes-intent`) would have been read as "the change tracker never
- * learns about WSL edits", a product verdict produced by my own fixture. `Session.create` is the host's own
- * detached constructor: it validates and freezes the same header a store-owned session carries, and nothing
- * else. No store, no disk, no llm.
+ * learns about WSL edits", a product verdict produced by my own fixture. Use detached data bound to this arm's projection service.
  */
-function makeSession (id, cwd) {
-  return Session.create(id, undefined, { version: SESSION_FORMAT_VERSION, id, createdAt: Date.now(), isSeeded: false, cwd })
+function makeSession (ctx, id, cwd) {
+  const header = { version: SESSION_FORMAT_VERSION, id, createdAt: Date.now(), isSeeded: false, cwd }
+  const data = new ArraySessionData({ header, events: [], inheritedEventCount: 0 }, ctx.sessionData)
+  return Session.fromData(data, { mode: 'create' })
 }
 
 const agent = {
@@ -231,7 +236,6 @@ const agent = {
     effect: fn => { try { fn?.() } catch { /* no lifecycle here */ } return () => {} },
   },
 }
-agent.session = makeSession('session-w92', UNC_CWD)
 
 // ── arm 1: the working-directory service, at the realm the product puts it in ──
 await arm('wd', row('working-directory', '@deepseek-ai/dsh-working-directory'), async (ctx, loader) => {
@@ -418,7 +422,7 @@ await arm('worktree', [
   let repo
   try { repo = scratchRepo('root') } catch (error) { add('worktree-call', false, String(error?.message ?? error)); return }
   const winCwd = repo.replaceAll('\\', '/')
-  const wtAgent = { ...agent, id: 'agent-w92-git', session: makeSession('session-w92-git', winCwd) }
+  const wtAgent = { ...agent, id: 'agent-w92-git', session: makeSession(ctx, 'session-w92-git', winCwd) }
   try {
     const created = await within(worktrees.create(wtAgent, { name: 'w92-probe' }, AbortSignal.timeout(40_000)), 60_000, 'worktrees.create')
     add('worktree-call', true, `create() returned ${JSON.stringify(created).slice(0, 220)} · the checkout exists on disk = ${existsSync(String(created?.path ?? ''))}`)
@@ -482,7 +486,7 @@ await arm('worktree-in-world', [
   }
   add('worktree-path-shape', true, `our isolated fs answers ${JSON.stringify(shaped)} for the repo directory · ${control}`
     + ' · this is the string a host package launches git with when it lives inside wsl-world')
-  const wtAgent = { ...agent, id: 'agent-w92-git-wt', session: makeSession('session-w92-git-wt', winCwd) }
+  const wtAgent = { ...agent, id: 'agent-w92-git-wt', session: makeSession(ctx, 'session-w92-git-wt', winCwd) }
   // The expectation is stated, not fitted to whatever happened: mounted inside `wsl-world`, this package is
   // launched on a path our provider answers in Linux spelling, and a Windows `spawn` cannot use it — so the
   // call fails. If it ever starts succeeding, this row reddens as a moved premise, because that would mean

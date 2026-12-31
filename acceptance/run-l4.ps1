@@ -109,11 +109,7 @@ try {
   foreach ($name in @('DSH_DRILL_LAUNCHES', 'DSH_DRILL_EXPECT_REALM', 'DSH_DRILL_HOME', 'DSH_DRILL_HOST_URL', 'DSH_DRILL_CDP', 'DSH_DRILL_STUB_URL', 'DSH_DRILL_ROOT')) {
     [Environment]::SetEnvironmentVariable($name, $null, 'Process')
   }
-  if (Test-Path $stubLog) { Copy-Item $stubLog "$Root\acceptance\results\l4-stub-last.log" -Force }
-  if ($hostRun) {
-    if (Test-Path $hostRun.StdOut) { Copy-Item $hostRun.StdOut "$Root\acceptance\results\last-l4-web.out" -Force -ErrorAction SilentlyContinue }
-    if (Test-Path $hostRun.StdErr) { Copy-Item $hostRun.StdErr "$Root\acceptance\results\last-l4-web.err" -Force -ErrorAction SilentlyContinue }
-  }
+  # Upload only the structured report. Host logs can contain the disposable login URL.
   Remove-Item -LiteralPath $armHome -Recurse -Force -ErrorAction SilentlyContinue
 }
 

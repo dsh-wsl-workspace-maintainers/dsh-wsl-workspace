@@ -1,5 +1,5 @@
 /** L4 S1: GUI prompt -> deterministic model tool call -> real WSL execution -> side-channel proof. */
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { expect, emit, nonce, readBytes, wsl } from '../lib/oracle.mjs'
 import { connectCdp, createAndSelectWorkspace, dismissDialogs, sendPrompt, sleep } from '../lib/l4-gui.mjs'
 
@@ -25,21 +25,23 @@ async function main() {
   const ref = await wsl(`mkdir -p '${wsLinux}' && id -u`)
   expect(ref.code === 0 && /^\d+$/.test(ref.text.trim()), { code: ref.code }, 'workspace setup failed')
 
-  const q = await fetch(`${STUB}/__queue`, {
+  // Only this composer turn may consume the script, even on the first cold web boot.
+  const key = `S1KEY_${token}`
+  const q = await fetch(`${STUB}/__session`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ messages: [
+    body: JSON.stringify({ reset: true, key, steps: [
       toolMessage(`printf '%s\\n' '${token}' "$WSL_DISTRO_NAME" "$(id -u)" "$(pwd -P)" > '${marker}'; printf 'S1_DONE'`, 'call_s1_1'),
       { role: 'assistant', content: 'S1_UI_DONE' },
     ] }),
   }).then(r => r.json())
-  expect(q.queued === 2, q, 'stub queue failed')
+  expect(q.ok && q.sessions === 1, q, 'stub session registration failed')
 
   const gui = await connectCdp(CDP, HOST_URL)
   try {
     await dismissDialogs(gui)
     const ws = await createAndSelectWorkspace(gui, wsUnc, wsName)
     expect(ws.selected, ws, 'workspace not selected / composer disabled')
-    const sent = await sendPrompt(gui, 'run the S1 WSL check')
+    const sent = await sendPrompt(gui, `run the S1 WSL check ${key}`)
     expect(sent.ok, sent, 'composer send failed')
 
     let observed = null
@@ -59,16 +61,20 @@ async function main() {
       if (!uiSignal) await sleep(250)
     }
     const [receipt, distro, uid, cwd] = (observed ?? '').trimEnd().split('\n')
-    expect(receipt === token && distro === DISTRO && uid === ref.text.trim() && cwd === wsLinux,
-      { nonceLanded: receipt === token, distro, uid, cwd, uiSignal }, 'Bash executed in the wrong session world')
     const isolated = process.env.DSH_DRILL_EXPECT_REALM === '1'
-    const launches = readFileSync(process.env.DSH_DRILL_LAUNCHES, 'utf8').trim().split('\n')
-      .map(line => JSON.parse(line)).filter(row => row.workspace === wsName)
+    const launchText = existsSync(process.env.DSH_DRILL_LAUNCHES)
+      ? readFileSync(process.env.DSH_DRILL_LAUNCHES, 'utf8') : ''
+    const launches = launchText.trim().split('\n')
+      .filter(Boolean).map(line => JSON.parse(line)).filter(row => row.workspace === wsName)
+    const reading = {
+      nonceLanded: receipt === token, distro, uid, cwd, uiSignal,
+      launches: launches.map(({ workspace: _workspace, ...row }) => row),
+    }
+    expect(reading.nonceLanded && distro === DISTRO && uid === ref.text.trim() && cwd === wsLinux,
+      reading, 'Bash executed in the wrong session world')
     expect(launches.length === 1 && launches[0].count === 1 && launches[0].isolated === isolated,
-      { isolated, launches }, 'expected a single outer WSL launcher for the selected session')
-    emit('S1-NORMAL', { ok: true, reading: {
-      nonceLanded: true, uiSignal, sendLabel: sent.sendLabel, distro, uid, cwd, isolated, launchers: launches[0].count,
-    } })
+      { ...reading, isolated }, 'expected a single outer WSL launcher for the selected session')
+    emit('S1-NORMAL', { ok: true, reading: { ...reading, sendLabel: sent.sendLabel, isolated, launchers: launches[0].count } })
   } finally {
     gui.close()
     await wsl(`rm -rf '${wsLinux}' '${marker}'`)
