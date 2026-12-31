@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { classify, hostVerdict, parseReading, verdict } from '../acceptance/lib/drill-verdict.mjs'
 import { TRIGGER_PATHS, acceptsDesktop, desktopSnapshot } from '../acceptance/lib/desktop-evidence.mjs'
 import { replayFingerprint } from './replay-inputs.mjs'
+import { baselineLocations } from './mutation-engine.mjs'
 import { CATALOG, replayVariants } from '../tests/replay/defects.mjs'
 
 const repo = resolve(import.meta.dirname, '..')
@@ -29,6 +30,18 @@ function fixture(t, paths) {
   }
   return { root, write, run, read: path => get(join(root, path)) }
 }
+
+test('red baseline diagnostics retain only repository source locations', () => {
+  const output = [
+    'test at C:\\fixture\\tests\\shell.test.ts:81:4',
+    '    at file:///scratch/tests/shell.test.ts:81:17',
+    '    at file:///scratch/tests/host-materialize.mjs:269:25',
+    'Error: assertion payload at /scratch/tests/unknown.test.ts:1',
+    '    at /scratch/scripts/typecheck-gate.mjs:55:1',
+  ].join('\n')
+  assert.deepEqual(baselineLocations(output), ['tests/shell.test.ts:81', 'tests/host-materialize.mjs:269', 'scripts/typecheck-gate.mjs:55'])
+  assert.deepEqual(baselineLocations('no source information'), [])
+})
 
 test('only the assigned assertion, observed value, exit and recovery can qualify', () => {
   const reading = { id: 'P3-TRUNCATION', ok: false, assertion: 'spill-label', reading: { truncated: false, spillMatches: true } }

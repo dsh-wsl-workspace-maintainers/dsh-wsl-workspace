@@ -37,7 +37,10 @@ await runProbe('P15-WATCH', async () => {
   holder.stdin.on('error', () => {})
   let observerExit = null
   const observe = ({ process: child }) => {
-    if (/[\\/]observe\.exe$/i.test(child.spawnfile)) child.once('exit', code => { observerExit = code })
+    // The diagnostics channel fires before Node assigns spawnfile.
+    child.once('spawn', () => {
+      if (/[\\/]observe\.exe$/i.test(child.spawnfile)) child.once('exit', code => { observerExit = code })
+    })
   }
   subscribe('child_process', observe)
   try {

@@ -235,13 +235,34 @@ export function runGate(id, options) {
   return runTimedCommand(process.execPath, [npmCli(), 'run', gate.script], { timeoutMs: gateTimeoutMs(id, overrideMs) })
 }
 
+// A failed baseline has no mutation row to diagnose. Only report source
+// locations in this checkout, never absolute paths, assertion data or logs.
+export function baselineLocations(output) {
+  const locations = new Set()
+  const normalized = output.replaceAll('\\', '/')
+  for (const [, file, line] of normalized.matchAll(/\b((?:tests|scripts)\/[\w/-]+(?:\.[\w-]+)*\.[cm]?[jt]s):(\d+)\b/g)) {
+    try {
+      if (statSync(join(repoRoot, file)).isFile()) locations.add(file + ':' + line)
+    } catch { /* not a source in this checkout */ }
+    if (locations.size === 6) break
+  }
+  return [...locations]
+}
+
 /**
  * Every gate a run intends to use must be green before the first plant; returns the red ones.
  * @param ids - gate ids in run order.
  * @returns the ids that are red on the clean tree.
  */
 export function baselineRed(ids) {
-  return runnableIds(ids).filter(id => !runGate(id).ok)
+  return runnableIds(ids).filter(id => {
+    const result = runGate(id)
+    if (!result.ok) {
+      const status = result.timedOut ? 'timeout' : 'exit ' + result.status
+      console.error('baseline:', id, status, ...baselineLocations(result.output))
+    }
+    return !result.ok
+  })
 }
 
 /**
