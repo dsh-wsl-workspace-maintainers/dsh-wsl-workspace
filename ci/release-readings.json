@@ -128,11 +128,11 @@
       }
     },
     "0.7.15": {
-      "takenAt": "2026-12-31 1147",
-      "head": "f8a23d0",
+      "takenAt": "2026-12-31 1159",
+      "head": "1bf995e",
       "tableSha": "388c098a7fbd",
       "replay": {
-        "inputsSha256": "0d92ae20f737a663e4d2d0f156436ca607610a6837a97b75a811e67ba896b20a",
+        "inputsSha256": "275c70adc31d3700c3f6951e006c2e4dbe56c92173dac9ed100ce53a8ee82bbe",
         "platform": "win32",
         "gateRuns": 51,
         "caught": 34,
