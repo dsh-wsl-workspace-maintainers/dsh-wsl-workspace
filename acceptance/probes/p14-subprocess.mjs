@@ -46,7 +46,7 @@ await runProbe('P14-SUBPROCESS', async () => {
   } catch (error) {
     terminalRefused = /delegated to the host runtime.*no host/.test(error.message)
   }
-  expect(terminalRefused, { terminalRefused }, 'missing root terminal delegate must be identified')
+  expect(terminalRefused, { terminalRefused }, 'subprocess realm must refuse terminal allocation when the host delegate is missing')
   await wsl(`rm -f '${marker}'`)
   return { argvHead: argv.slice(0, 5).join(' '), nonceLanded: true, driveCwd: out2, terminalRefused: true }
 })
