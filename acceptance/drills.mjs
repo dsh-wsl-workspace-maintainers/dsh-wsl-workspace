@@ -195,7 +195,7 @@ const unchanged = JSON.stringify(libHashes(ROOT)) === JSON.stringify(ORIGINAL_HA
 mkdirSync(RESULTS, { recursive: true })
 const reportFile = join(RESULTS, `drills-${new Date().toISOString().replace(/[:.]/g, '-')}.json`)
 const allCaught = results.length > 0
-  && results.every(r => typeof r.verdict === 'string' && r.verdict.startsWith('CAUGHT'))
+  && results.every(r => r.verdict === 'CAUGHT')
   && results.every(r => r.copyRestored === true)
   && unchanged
 writeFileSync(reportFile, JSON.stringify({ at: new Date().toISOString(), root: ROOT, workingTreeUnchanged: unchanged, allCaught, results }, null, 2))

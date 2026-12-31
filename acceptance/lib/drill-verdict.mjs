@@ -4,7 +4,8 @@ const targets = {
   D1: ['P2-ENCODING', 'odd-utf8', r => r.hex === '610062' && r.decoded === 'a'],
   D2: ['P6-TERMINATION', 'cancel-kind', r => r.timedOut === true && r.aborted === false && r.error === null],
   D3: ['P3-TRUNCATION', 'spill-label', r => r.truncated === false && r.spillMatches === true],
-  D4: ['P7-CLEANUP', 'foreground-exit', r => Number.isInteger(r.count) && r.count > 0 && r.lines?.length === r.count],
+  D4: ['P7-CLEANUP', 'foreground-exit', r => Number.isInteger(r.count) && r.count > 0 && Array.isArray(r.lines)
+    && r.lines.length === r.count && r.lines.every(line => typeof line === 'string' && /^[1-9]\d*:/.test(line))],
   D5: ['P9-DRIVE-CWD', 'drive-refused', r => r.refused === true && typeof r.expectedLinuxCwd === 'string' && r.expectedLinuxCwd.startsWith('/mnt/')],
   D6: ['P11A-HOST-ABSENCE', 'missing-web-server', r => /^TypeError: Cannot read properties of undefined \(reading 'register'\)$/.test(r.error)],
   D7: ['P11B-SEAM', 'execute-present', r => r.execute === 'undefined'],
@@ -18,7 +19,7 @@ export function classify(key, result) {
   const target = targets[key]
   const msg = result.reading
   if (!target || result.error || result.signal || result.timedOut || !msg || msg.id !== target[0]
-      || msg.skipped || !msg.reading || typeof msg.reading !== 'object') return 'HARNESS_ERROR'
+      || msg.skipped || !msg.reading || typeof msg.reading !== 'object' || Array.isArray(msg.reading)) return 'HARNESS_ERROR'
   if (result.code === 0 && msg.ok === true && !msg.error && !msg.assertion) return 'GREEN'
   if (result.code !== 1 || msg.ok !== false || msg.assertion !== target[1]) return 'HARNESS_ERROR'
   return target[2](msg.reading) === true ? 'TARGET' : 'HARNESS_ERROR'
@@ -39,7 +40,10 @@ export function parseReading(text) {
 }
 
 export function hostVerdict(arm, code) {
-  if (arm?.id !== 'D8' || classify('D8', { code: arm?.baseline?.code, reading: arm?.baseline }) !== 'GREEN') return 'HARNESS_ERROR'
+  const observed = reading => reading?.sawMarker === true && Number.isInteger(reading.matched)
+    && reading.matched > 0 && reading.healthyErrors === 0
+  if (arm?.id !== 'D8' || !observed(arm.baseline?.reading) || !observed(arm.restored?.reading)
+      || classify('D8', { code: arm.baseline.code, reading: arm.baseline }) !== 'GREEN') return 'HARNESS_ERROR'
   const actual = verdict(...[arm.mutated, arm.restored].map(reading => classify('D8', { code: reading?.code, reading })))
   return arm.verdict === actual && code === (actual === 'CAUGHT' ? 0 : 1) ? actual : 'HARNESS_ERROR'
 }

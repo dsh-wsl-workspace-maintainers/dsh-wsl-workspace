@@ -91,7 +91,7 @@ const results = []
 for (const drill of DRILLS) {
   if (ONLY && !ONLY.includes(drill.issue) && !ONLY.includes(drill.unitId)) continue
   const row = { issue: drill.issue, unitId: drill.unitId, variantId: drill.variantId, name: drill.name, verdict: 'UNVERIFIED', readings: {} }
-  const env = { ...process.env, DSH_DRILL_ROOT: ROOT, NODE_OPTIONS: '' }
+  const env = { ...process.env, DSH_DRILL_ROOT: ROOT }
   const base = run(drill, ROOT, env)
   row.readings.baseline = base
   if (base.status !== 'GREEN') {

@@ -120,8 +120,14 @@ function drillsReading() {
   const file = files[files.length - 1]
   const row = JSON.parse(readFileSync(join(dir, file), 'utf8'))
   const results = row.results ?? []
+  const expected = CATALOG.flatMap(unit => unit.variants)
+    .filter(v => v.drill?.bucket === 'acceptance').map(v => v.drill.drillId)
+  if (!row.workingTreeUnchanged || results.length !== expected.length ||
+      !expected.every(id => results.some(entry => entry.id === id && entry.copyRestored === true && entry.verdict === 'CAUGHT'))) {
+    throw new Error('release-readings: the latest drill report is partial, failed, or did not restore the tree')
+  }
   return {
-    caught: results.filter(entry => String(entry.verdict ?? '').startsWith('CAUGHT')).length,
+    caught: results.filter(entry => entry.verdict === 'CAUGHT').length,
     total: results.length,
     allCaught: row.allCaught === true,
     file,

@@ -553,7 +553,7 @@ test('a preset failure names the variant and the host\'s own reason', { timeout:
   } finally { await client.unmount() }
 })
 
-test('top-level generation failure blocks creation until Retry restores the roster', async () => {
+test('top-level generation failure blocks creation until Retry restores the roster', { timeout: 10_000 }, async () => {
   const listState = { ids: [], byId: {} }
   const created = []
   const scenario = healthy({
@@ -578,14 +578,15 @@ test('top-level generation failure blocks creation until Retry restores the rost
     scenario.presets = 'healthy'
     scenario.variantStatus = healthy().variantStatus
     await client.click('.dww-retry')
-    assert.equal(client.container.querySelector('.dww-error'), null)
+    // Keep the failure bounded even when React attaches a large fiber tree to the node.
+    assert.equal(client.container.querySelectorAll('.dww-error').length, 0, 'Retry must clear the error row')
     await client.click('.dww-btn--primary')
     await client.act(async () => client.notifyList())
     await client.act(flush)
     assert.equal(created.length, 1)
     assert.equal(client.calls.filter(method => method === 'setUser').length, 1)
     assert.deepEqual(client.selectCalls, [{ sessionId: 'fresh', agentPreset: 'wsl-standard' }])
-    assert.equal(client.container.querySelector('.dww-card'), null)
+    assert.equal(client.container.querySelectorAll('.dww-card').length, 0, 'creation closes the dialog')
   } finally { await client.unmount() }
 })
 
@@ -1024,7 +1025,7 @@ for (const username of ['', 'fixture']) {
         })
         await client.act(flush)
         const exit = menu.querySelector('[data-dww-ws-exit] button')
-        if (reloaded) assert.equal(exit, null)
+        if (reloaded) assert.ok(exit === null, 'the disabled path must stay out of the exit menu')
         else {
           assert.ok(exit)
           await client.act(async () => exit.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })))

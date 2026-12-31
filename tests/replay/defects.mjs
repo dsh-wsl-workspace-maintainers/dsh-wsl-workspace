@@ -59,6 +59,18 @@ const FAST = ['unit', 'world', 'install', 'client']
 /** @returns a multi-line find-string from its lines (keeps the table free of backslash soup). */
 const span = (...lines) => lines.join('\n')
 
+// Recreate both halves of #99 together. Either missing or ambiguous edit
+// invalidates this plant, including during --dry.
+function emptyStrip(fold) {
+  const set = '      setPresetError(presetIssue || null)'
+  const render = '          {presetError || error ? ('
+  return before => {
+    if (before.split(set).length !== 2 || before.split(render).length !== 2) return before
+    return before.replace(set, '      setPresetError(' + fold + ')')
+      .replace(render, '          {presetError !== null || error ? (')
+  }
+}
+
 const BASE_UNITS = [
   // ---------------------------------------------------------------- A: the fake is kinder than the host
   {
@@ -315,8 +327,8 @@ const BASE_UNITS = [
     // Class property: dropping the attributed reason on the way to the user.
     plants: [{
       file: 'src/client/index.ts',
-      find: '      if (rosterFailures.length > 0) return brokenMessage(rosterFailures, 0)',
-      replace: "      if (rosterFailures.length > 0) return t('error.presetMissing')",
+      find: '    if (failures.length) return brokenMessage(failures, 0)',
+      replace: "    if (failures.length) return t('error.presetMissing')",
       gates: ['node', ...FAST],
       note: 'the named variant list collapses back into the generic sentence',
     }],
@@ -416,8 +428,8 @@ const BASE_UNITS = [
     canonical: true,
     symptom: 'a healthy install draws a red-bordered error strip containing no text at all',
     trigger: '`checkPreset()` answers `undefined` (healthy, or a stale generation) and the strip keys off `!== null`',
-    // Two plants: the fold that lets `undefined` through, and the render condition that asks only
-    // "is it not null" instead of "is there text". #99 needed both halves.
+    // Check both a missing reply and an empty sentence. The preset state now
+    // normalizes both before rendering, independently of directory errors.
     plants: [
       {
         // Both halves at once, because that is what #99 shipped as: the fold removed *and* the strip
@@ -425,18 +437,15 @@ const BASE_UNITS = [
         // check holds it, so the mutation has no observable effect, and an unobservable mutation is not
         // a measurement. Stage 4's tri-state case is what showed this; the row says why.
         file: 'src/client/AddWslWorkspace.tsx',
-        patch: before => before
-          .split('      setError(presetIssue ?? null)').join('      setError(presetIssue)')
-          .split('          {error ? (').join('          {error !== null ? ('),
+        patch: emptyStrip('presetIssue'),
         gates: ['client', ...FAST, 'node'],
         note: 'the pre-#99 pair: undefined reaches the state and the strip renders on non-null',
       },
       {
         file: 'src/client/AddWslWorkspace.tsx',
-        find: '          {error ? (',
-        replace: '          {error !== null ? (',
+        patch: emptyStrip('presetIssue ?? null'),
         gates: ['client', ...FAST, 'node'],
-        note: 'the strip asks only whether the value is not null, not whether it says anything',
+        note: 'a blank string survives nullish folding and renders an empty strip',
       },
     ],
   },

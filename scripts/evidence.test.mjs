@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { classify, hostVerdict, parseReading, verdict } from '../acceptance/lib/drill-verdict.mjs'
 import { TRIGGER_PATHS, acceptsDesktop, desktopSnapshot } from '../acceptance/lib/desktop-evidence.mjs'
 import { replayFingerprint } from './replay-inputs.mjs'
+import { CATALOG, replayVariants } from '../tests/replay/defects.mjs'
 
 const repo = resolve(import.meta.dirname, '..')
 const get = path => readFileSync(path, 'utf8')
@@ -44,12 +45,31 @@ test('only the assigned assertion, observed value, exit and recovery can qualify
   assert.equal(classify('146', { code: null, error: 'ETIMEDOUT' }), 'HARNESS_ERROR')
   assert.equal(parseReading('bad JSON'), null)
   assert.equal(parseReading('{}\n{}'), null)
-  const baseline = { id: 'P16-CLIENT-E2E', code: 0, ok: true, reading: {} }
+  const baseline = { id: 'P16-CLIENT-E2E', code: 0, ok: true, reading: { healthyErrors: 0, matched: 3, sawMarker: true } }
   const mutated = { ...baseline, ok: false, code: 1, assertion: 'healthy-strip', reading: { healthyErrors: 1, matched: 3, sawMarker: true } }
   const arm = { id: 'D8', verdict: 'CAUGHT', baseline, mutated, restored: baseline }
   assert.equal(hostVerdict(arm, 0), 'CAUGHT')
   assert.equal(hostVerdict(arm, 1), 'HARNESS_ERROR')
   assert.equal(hostVerdict({ ...arm, mutated: { ...mutated, assertion: 'unrelated' } }, 0), 'HARNESS_ERROR')
+  for (const stage of ['baseline', 'restored']) {
+    assert.equal(hostVerdict({ ...arm, [stage]: { ...baseline, reading: {} } }, 0), 'HARNESS_ERROR')
+  }
+  for (const [key, id, assertion, observation] of [
+    ['D1', 'P2-ENCODING', 'odd-utf8', { hex: '610062', decoded: 'a' }],
+    ['D2', 'P6-TERMINATION', 'cancel-kind', { timedOut: true, aborted: false, error: null }],
+    ['D4', 'P7-CLEANUP', 'foreground-exit', { count: 1, lines: ['123:sleep 30'] }],
+    ['D5', 'P9-DRIVE-CWD', 'drive-refused', { refused: true, expectedLinuxCwd: '/mnt/c/tmp' }],
+    ['D7', 'P11B-SEAM', 'execute-present', { execute: 'undefined' }],
+    ['146', 'P14-SUBPROCESS', 'realm-argv', { argv: ['wsl.exe', '-d', process.env.DSH_DRILL_DISTRO ?? 'Ubuntu',
+      '--cd-BROKEN', '/tmp', '--', 'bash', '-c', 'echo hi'] }],
+  ]) {
+    const reading = { id, assertion, ok: false, reading: observation }
+    assert.equal(classify(key, { code: 1, reading }), 'TARGET', key)
+    for (const override of [{ id: 'other' }, { assertion: 'wrong' }, { reading: {} }]) {
+      assert.equal(classify(key, { code: 1, reading: { ...reading, ...override } }), 'HARNESS_ERROR', key)
+    }
+    assert.equal(classify(key, { code: 1, reading, timedOut: true }), 'HARNESS_ERROR', key)
+  }
 })
 
 test('both drill CLIs restore real mutations and reject unrelated red or green probes', t => {
@@ -88,6 +108,26 @@ test('both drill CLIs restore real mutations and reject unrelated red or green p
   // These two arms need neither a distro nor a browser.
   assert.match(run(['acceptance/drills.mjs', '--only=D6'], 0), /CAUGHT \| D6/)
   assert.match(run(['acceptance/corpus-drills.mjs', '--only=144'], 0), /CAUGHT \| #144/)
+})
+
+test('L4 records launcher multiplicity only for the selected interactive workspace', t => {
+  const { root, read } = fixture(t, ['acceptance/lib/observe-bash.cjs'])
+  const trace = join(root, 'launches.jsonl')
+  const workspace = 'dsh-l4-ws-0123456789abcdef'
+  // Only node runs. The dummy arguments exercise the real child_process event.
+  for (const isolated of [false, true]) {
+    const env = { ...process.env, DSH_DRILL_LAUNCHES: trace, DSH_WSL_SUBPROCESS: isolated ? '1' : '0' }
+    execFileSync(process.execPath, ['--require', './acceptance/lib/observe-bash.cjs', '-e', `
+      const run = (...args) => require('node:child_process').spawn(process.execPath,
+        ['-e', '', '--', ...args], { stdio: 'ignore', windowsHide: true })
+      run('wsl.exe', '--cd', '/tmp/other', 'bash', '--norc', '-i')
+      run('wsl.exe', '--cd', '/tmp/${workspace}', 'bash', '-c', 'true')
+      run('wsl.exe', '--cd', '/tmp/${workspace}', 'bash', '--norc', '-i')
+      run('wsl.exe', '--', 'wsl.exe', '--cd', '/tmp/${workspace}', 'bash', '--norc', '-i')
+    `], { cwd: root, env, stdio: 'pipe' })
+  }
+  const rows = read('launches.jsonl').trim().split('\n').map(line => JSON.parse(line))
+  assert.deepEqual(rows, [false, true].flatMap(isolated => [1, 2].map(count => ({ workspace, count, isolated }))))
 })
 
 test('Desktop collector output passes unchanged, then each changed input invalidates it', t => {
@@ -129,15 +169,32 @@ test('Desktop collector output passes unchanged, then each changed input invalid
   run([helper, 'report', path], 1, JSON.stringify({ before, results }))
 })
 
+test('all replay variants still locate their target and #99 cannot apply a partial pair', () => {
+  execFileSync(process.execPath, ['tests/replay/run.mjs', '--dry'], { cwd: repo, stdio: 'pipe' })
+  const unit = CATALOG.find(entry => entry.id === 'empty-error-strip')
+  const plants = replayVariants(unit)
+  assert.equal(plants.length, 2)
+  const source = get(join(repo, plants[0].file))
+  const anchors = ['      setPresetError(presetIssue || null)', '          {presetError || error ? (']
+  for (const { patch } of plants) {
+    const changed = patch(source)
+    for (const anchor of anchors) {
+      assert.ok(!changed.includes(anchor))
+      for (const invalid of [source.replace(anchor, ''), source + anchor]) assert.equal(patch(invalid), invalid)
+    }
+  }
+  assert.notEqual(plants[0].patch(source), plants[1].patch(source))
+})
+
 test('replay inputs track product, assertions, locks and runners, independently of documentation', t => {
   const { root, write, read } = fixture(t, ['src', 'lib', 'tests', 'scripts', 'package.json', 'package-lock.json',
-    'tsconfig.json', 'tsdown.config.ts', 'cordis.patch.yml', 'ci/install-pinned.mjs', 'ci/pinned-deps.json',
+    'tsconfig.json', 'tsdown.config.ts', 'cordis.patch.yml', 'ci/install-pinned.mjs', 'ci/pinned-deps.json', 'ci/host-contract.json',
     'ci/deps/package-lock.json', 'ci/deps-conflict/package-lock.json'])
   const initial = replayFingerprint(root)
   write('tests/README.md', 'pure documentation')
   write('tests/replay/last-run.json', '{}')
   assert.equal(replayFingerprint(root), initial)
-  for (const file of ['src/index.ts', 'lib/index.js', 'tests/variants.test.ts', 'ci/deps/package-lock.json', 'scripts/mutation-engine.mjs']) {
+  for (const file of ['src/index.ts', 'lib/index.js', 'tests/variants.test.ts', 'ci/deps/package-lock.json', 'ci/host-contract.json', 'scripts/mutation-engine.mjs']) {
     const old = read(file)
     write(file, old + '\n')
     assert.notEqual(replayFingerprint(root), initial, file)
@@ -166,6 +223,11 @@ test('a required service rename fails both gates even at constant count, optiona
   assert.match(run(release, 0), /replay inputs match/)
   write('tests/variants.test.ts', read('tests/variants.test.ts') + '\n')
   assert.match(run(release, 0), /current inputs UNVERIFIED/)
+  const catalog = 'tests/replay/defects.mjs'
+  const before = read(catalog)
+  write(catalog, before + '\n')
+  assert.match(run(release, 1), /different ruler/)
+  write(catalog, before)
   write(file, original.replace('"connection"', '"legacy-alternative"'))
   assert.match(run(contract, 0), /legacy-alternative/)
   write(file, original.replace('"agentPresets"', '"renamed"'))

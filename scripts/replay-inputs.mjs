@@ -6,7 +6,8 @@ import { join } from 'node:path'
 // should neither invalidate a measurement nor change it as it is written.
 export function replayFingerprint(root) {
   const inputs = ['package.json', 'package-lock.json', 'tsconfig.json', 'tsdown.config.ts', 'cordis.patch.yml',
-    'ci/install-pinned.mjs', 'ci/pinned-deps.json', 'ci/deps/package-lock.json', 'ci/deps-conflict/package-lock.json']
+    'ci/install-pinned.mjs', 'ci/pinned-deps.json', 'ci/host-contract.json',
+    'ci/deps/package-lock.json', 'ci/deps-conflict/package-lock.json']
   function collect(dir) {
     for (const entry of readdirSync(join(root, dir), { withFileTypes: true })) {
       const path = dir + '/' + entry.name
