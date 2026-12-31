@@ -12,7 +12,7 @@
  *    because a registered preset's entry tree does not translate them the way
  *    the boot-time Include does; earlier releases still get a variant directory
  *    under `<dshHome>/.agent-presets/`, whose legacy standalone `wsl` directory
- *    and stale variants are removed on boot.
+ *    and stale variants are retained unless their generated content is verified.
  *
  * 2. Serve the browser dialog's data route (`/wsl-workspace/api`):
  *    distribution discovery, one-level directory listing, path checks, and
@@ -28,7 +28,7 @@
 
 import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import { cpSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { dirname, isAbsolute, join } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -44,6 +44,7 @@ import { applyRunCodeGuard } from './host/wsl-run-code-guard.ts'
 import { applyWorktreeGuard } from './host/wsl-worktree-guard.ts'
 import { PROBE_CONFIG, buildSessionSpec } from './host/wsl-bash-tool.ts'
 import { probeWslBashSession, type WslBashSpawnHost } from './host/wsl-bash-session.ts'
+import { publishVariant, sweepVariants } from './host/variant-directory.ts'
 import { defaultResolver, hostFamilyVersion } from './host/host-version.ts'
 import { hostLacksSubagentGate, isWslVariantId, transformPresetForWsl, unquoteScalar, variantIdFor, withoutSubagentDelegation } from './host/variants.ts'
 import { WslSkillsProvider, type WslSkillsRegistryFace } from './host/wsl-skills.ts'
@@ -390,8 +391,8 @@ const METHOD_TABLE: readonly MethodRow[] = [
   { name: 'wslConnectionCheck', mutates: false, params: { distro: 'string', username: 'optional linux user' }, returns: 'fresh WSL command-channel status for the selected distribution and user' },
   { name: 'registerWindows', mutates: true, params: { distro: 'string', linuxPath: '/mnt/<drive>/…', username: 'optional linux user' }, returns: 'null' },
   { name: 'listWorkspaces', mutates: false, params: {}, returns: 'string[] — registered workspace paths' },
-  { name: 'removeWorkspace', mutates: true, params: { path: 'registered WSL UNC or Windows drive path' }, returns: '{ removed: string }' },
-  { name: 'listWorkspaceRecords', mutates: false, params: {}, returns: 'workspace records (path, distro, username)' },
+  { name: 'removeWorkspace', mutates: true, params: { path: 'WSL UNC or registered Windows drive path', disableAutoBind: 'optional boolean for explicit UNC exit' }, returns: '{ removed: string }' },
+  { name: 'listWorkspaceRecords', mutates: false, params: { includeDisabled: 'optional boolean' }, returns: 'workspace records (path, distro, username) and requested UNC opt-outs (path, autoBind: false)' },
   { name: 'setUser', mutates: true, params: { path: 'WSL UNC workspace', username: 'linux user, or "" to clear' }, returns: 'null' },
   { name: 'variantStatus', mutates: false, params: {}, returns: 'preset-variant registration outcome for this process' },
   { name: 'referenceSession', mutates: false, params: { sessionId: 'source session id', wait: 'optional boolean: await world readiness' }, returns: 'source execution world: bound, unknown, or ambiguous' },
@@ -577,7 +578,7 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
       // spelling a `/mnt` workspace was registered under, and the UNC spelling a
       // `remove` of an in-distribution workspace would use.
       const path = requireWorkspacePath(params.path)
-      const removed = unregisterWorkspace(path)
+      const removed = unregisterWorkspace(path, params.disableAutoBind === true)
       if (removed === null) throw new Error('path must be a registered WSL or Windows-drive workspace path')
       return { removed }
     }
@@ -586,7 +587,7 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
       // of a `/mnt/<drive>` workspace to translate a file reference that leaves
       // the drive mounts (issue #49): only the distribution's UNC share can
       // serve those, and the drive key does not name it.
-      return listWorkspaceRecords()
+      return listWorkspaceRecords(params.includeDisabled === true)
     }
     case 'describe': {
       // The dialog's help panel reports what this build declares, so the
@@ -845,25 +846,6 @@ function toImportableSpecifiers(rows: unknown[]): unknown[] {
 }
 
 /**
- * Publish a fully staged preset directory while preserving the last complete
- * variant if publication fails. Stable sibling names also let the next boot
- * recover an interrupted old-to-backup rename before doing new work.
- */
-function publishVariant(staging: string, dest: string): void {
-  const previous = `${dest}.previous`
-  if (!existsSync(dest) && existsSync(previous)) renameSync(previous, dest)
-  if (existsSync(previous)) rmSync(previous, { recursive: true, force: true })
-  if (existsSync(dest)) renameSync(dest, previous)
-  try {
-    renameSync(staging, dest)
-  } catch (error) {
-    if (!existsSync(dest) && existsSync(previous)) renameSync(previous, dest)
-    throw error
-  }
-  rmSync(previous, { recursive: true, force: true })
-}
-
-/**
  * The directory the readiness probe should start the relay in.
  *
  * The backend spawns the persistent shell with the session's workspace path, which
@@ -1089,21 +1071,11 @@ async function materializeVariants(
   console.log(retained.size === 0
     ? `dsh-wsl-workspace: WSL preset variants: ${produced}/${sources.length} registered`
     : `dsh-wsl-workspace: WSL preset variants: ${produced}/${sources.length} registered, ${retained.size} not`)
-  // Clean up the retired directory mechanism. `generated` holds the
-  // directories the directory path wrote on THIS boot; from 0.1.7-alpha.1 on it is
-  // always empty, because a variant is a declaration row and the roster no
-  // longer scans this root at all — so every `wsl*` entry left here (the legacy
-  // standalone `wsl` mode included) is inert leftover, and a `wsl-<mode>/`
-  // beside a registered `wsl-<mode>` declaration would only mislead. An absent
-  // root (a fresh install that never used the old mechanism) is not a failure.
-  if (existsSync(userRoot)) {
-    for (const entry of readdirSync(userRoot, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue
-      if (!/^wsl(-[a-z0-9-]+)?$/.test(entry.name)) continue
-      if (generated.has(entry.name) || retained.has(entry.name)) continue
-      rmSync(join(userRoot, entry.name), { recursive: true, force: true })
-    }
+  const keep = new Set([...generated, ...retained.keys()])
+  for (const preset of presets) {
+    if (preset.broken !== undefined) keep.add(isWslVariantId(preset.id) ? preset.id : variantIdFor(preset.id))
   }
+  sweepVariants(userRoot, keep)
 }
 
 /**
@@ -1147,14 +1119,6 @@ function createVariantPublisher(
       if (sourcePath === undefined) {
         throw new Error(`agentPresets: roster entry "${variant.source.id}" carries no path on this release`)
       }
-      const dir = join(userRoot, variant.id)
-      const staging = `${dir}.staging`
-      rmSync(staging, { recursive: true, force: true })
-      // A preset directory is an opaque, self-contained plugin unit. Mirror it
-      // without interpreting local code or asset names, then overwrite only the
-      // two files owned by this generator.
-      cpSync(dirname(sourcePath), staging, { recursive: true, force: true })
-      writeFileSync(join(staging, 'agent.cordis.yml'), variant.content, 'utf8')
       const labels = MODE_DISPLAY_LABELS[variant.source.id]
       let name = variantName(variant.source.id, variant.source.id)
       let orderLine = ''
@@ -1174,14 +1138,9 @@ function createVariantPublisher(
         // The source roster already proved the directory exists. Metadata is optional on the legacy
         // face, so keep the generated default if a nonessential read fails.
       }
-      writeFileSync(
-        join(staging, 'preset.yml'),
-        `name: ${yamlScalar(name)}\n`
-        + orderLine
-        + `description: ${yamlScalar(variantDescription())}\n`,
-        'utf8',
-      )
-      publishVariant(staging, dir)
+      const metadata = `name: ${yamlScalar(name)}\n` + orderLine
+        + `description: ${yamlScalar(variantDescription())}\n`
+      publishVariant(userRoot, variant.id, dirname(sourcePath), variant.content, metadata)
       generated.add(variant.id)
     },
   }

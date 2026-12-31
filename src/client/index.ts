@@ -279,6 +279,13 @@ export function apply(ctx: ClientContext): void {
   // (refreshed from the host store; see refreshRoster). A blank session whose
   // cwd is one of these binds to the WSL variant like a UNC-cwd session.
   let wslWindowsPaths = new Set<string>()
+  let disabledUnc = new Set<string>()
+  let workspaceRecordsReady = false
+  const addedUnc = new Set<string>()
+  // Wait for the first snapshot. A fast roster must not undo a persisted UNC exit.
+  const bindsWorkspace = (path: string): boolean => isWslUnc(path)
+    ? (workspaceRecordsReady || addedUnc.has(workspaceKey(path))) && !disabledUnc.has(workspaceKey(path))
+    : isWslWorkspace(path, wslWindowsPaths)
 
   // The distribution behind each of those drive keys. A `/mnt/<drive>` workspace
   // stores it at registration time; a reference that leaves the drive mounts can
@@ -287,11 +294,16 @@ export function apply(ctx: ClientContext): void {
   // A local write also supersedes snapshots already in flight.
   let workspaceRevision = 0
 
-  // Why each `wsl-*` variant the roster carries is broken, kept beside the
-  // healthy ids instead of being filtered away with them: the roster's own
-  // `broken` string is evidence, and discarding it is what left issue #52 with
-  // one flat sentence to show.
-  let brokenVariants = new Map<string, string>()
+  let rosterRevision = 0
+  let defaultPreset: string | undefined
+  type Preset = { id: string; broken?: string; isDefault?: boolean }
+  const acceptRoster = (presets: Preset[]): void => {
+    referenceVariants = new Set(presets.filter(entry => entry.broken === undefined && entry.id.startsWith('wsl-'))
+      .map(entry => entry.id))
+    defaultPreset = presets.find(entry => entry.isDefault)?.id
+    referenceRosterReady = true
+    for (const notify of referenceInputs) notify()
+  }
 
   // Exact healthy variants from the host roster, shared with reference lookup.
   // A path or an arbitrary `wsl-*` string alone is not execution-world evidence.
@@ -362,7 +374,7 @@ export function apply(ctx: ClientContext): void {
         const state = workspaces.list?.getSnapshot()
         const item = state?.items.find(view => view.workspaceId === request.workspaceId)
         if (summary?.blank && summary.cwd && item?.path === summary.cwd && item.sessionIds?.includes(request.sessionId)
-          && !state?.archivedSessionIds?.includes(request.sessionId) && isWslWorkspace(summary.cwd, wslWindowsPaths)) {
+          && !state?.archivedSessionIds?.includes(request.sessionId) && bindsWorkspace(summary.cwd)) {
           const preset = getAgentPreset(summary)
           if (preset?.startsWith('wsl-') && (!referenceRosterReady || referenceVariants.has(preset))) {
             args[0] = { ...request, agentPreset: preset }
@@ -383,7 +395,7 @@ export function apply(ctx: ClientContext): void {
   const registeredWslPath = (workspaceId: string): string | undefined => {
     const item = workspaces.list?.getSnapshot().items.find(view => view.workspaceId === workspaceId)
     if (item === undefined) return undefined
-    return isWslWorkspace(item.path, wslWindowsPaths) ? item.path : undefined
+    return bindsWorkspace(item.path) ? item.path : undefined
   }
 
   /**
@@ -398,11 +410,12 @@ export function apply(ctx: ClientContext): void {
   const exitWorkspace = async (path: string): Promise<string | undefined> => {
     let removed: string
     try {
-      removed = (await removeWorkspaceApi(path)).removed
+      removed = (await removeWorkspaceApi(path, isWslUnc(path))).removed
     } catch (error) {
       return error instanceof Error ? error.message : String(error)
     }
     workspaceRevision++
+    if (isWslUnc(removed)) disabledUnc.add(workspaceKey(removed))
     const canonical = canonicalWindowsPath(removed)
     if (canonical !== null) {
       wslWindowsPaths = new Set([...wslWindowsPaths].filter(key => key !== canonical))
@@ -428,81 +441,72 @@ export function apply(ctx: ClientContext): void {
    */
   let sessionSwitchable: () => boolean = () => false
 
+  /** Check the actual default mode, including the case where an old variant is still listed. */
+  const checkPreset = async (requireCurrent = false, signal?: AbortSignal): Promise<string | undefined> => {
+    let outcome: WslVariantOutcome | undefined
+    try {
+      outcome = await variantStatusApi(signal)
+    } catch (error) {
+      // Hosts predating the method still provide an authoritative preset roster.
+      const message = error instanceof Error ? error.message : String(error)
+      if (!/unknown method/i.test(message)) return message
+    }
+    signal?.throwIfAborted()
+    if (outcome) {
+      if (seenGeneration !== undefined && outcome.generation < seenGeneration) {
+        return requireCurrent ? t('error.presetPending') : undefined
+      }
+      seenGeneration = outcome.generation
+      if (outcome.state === 'failed') {
+        const failures = outcome.failed.length ? outcome.failed
+          : [{ id: 'wsl-*', reason: outcome.error || t('error.presetMissing') }]
+        return brokenMessage(failures, outcome.truncated, outcome)
+      }
+      if (outcome.state === 'pending') return t('error.presetPending')
+    }
+    const revision = ++rosterRevision
+    const roster = await listAgentPresets()
+    signal?.throwIfAborted()
+    if (!roster.ok) return roster.error || t('error.presetMissing')
+    if (revision !== rosterRevision) return t('error.presetPending')
+    const presets = roster.presets
+    const base = presets.find(entry => entry.isDefault)?.id
+    const target = base?.startsWith('wsl-') ? base : 'wsl-' + (base ?? 'standard').toLowerCase()
+    const variants = presets.filter(entry => entry.id.startsWith('wsl-'))
+    if (outcome?.failed.some(failure => failure.id === target)) {
+      return brokenMessage(outcome.failed, outcome.truncated, outcome)
+    }
+    if (variants.some(entry => entry.id === target && entry.broken === undefined)) {
+      // Retry may be the first read to see the recovered preset. Bind from this
+      // snapshot immediately, without waiting for the next periodic refresh.
+      acceptRoster(presets)
+      return undefined
+    }
+    const failures = variants.flatMap(entry => entry.broken === undefined ? [] : [{ id: entry.id, reason: entry.broken }])
+    if (failures.length) return brokenMessage(failures, 0)
+    if (outcome?.failed.length) return brokenMessage(outcome.failed, outcome.truncated, outcome)
+    return variants.length === 0 && !outcome ? t('error.presetPending') : t('error.presetMissing') + ' (' + target + ')'
+  }
+
   const injected = (): AddWslWorkspaceInjected => ({
     t,
-    checkPreset: async (): Promise<string | undefined> => {
-      // The host's own account of this boot's generation, read FIRST so the
-      // generation counter advances even when the roster settles the question.
-      // A host without the case rejects — that IS the "old host" signal, and
-      // the roster path below then carries the whole decision as it always did.
-      let outcome: WslVariantOutcome | undefined
-      try {
-        outcome = await variantStatusApi()
-      } catch {
-        outcome = undefined
-      }
-      if (outcome !== undefined) {
-        if (seenGeneration !== undefined && outcome.generation < seenGeneration) {
-          // A read from a boot that has already been replaced: say nothing
-          // rather than describe a failure that no longer applies.
-          return undefined
-        }
-        seenGeneration = outcome.generation
-      }
-      let roster
-      try {
-        roster = await listAgentPresets()
-      } catch (error) {
-        return error instanceof Error ? error.message : String(error)
-      }
-      if (!roster.ok) return roster.error
-      const variants = roster.presets.filter((entry: { id: string }) => entry.id.startsWith('wsl-'))
-      // One healthy variant settles it: the plugin is deployed and working,
-      // and a broken sibling is not something to interrupt the dialog for.
-      const healthy = variants.find((entry: { id: string; broken?: string }) => entry.broken === undefined)
-      if (healthy !== undefined) return undefined
-      if (variants.length === 0 && (outcome === undefined || outcome.failed.length === 0)) {
-        // Nothing published yet, and the host has attributed no failure to
-        // anyone. The open flow calls this while the profile is still booting,
-        // so this is the normal state of a starting host — reporting it as a
-        // missing plugin sends the user to install software they already have.
-        return t('error.presetPending')
-      }
-      // A failure the roster itself reports outranks the host's generation
-      // record: it is the state of what is published right now.
-      const rosterFailures = brokenVariants.size > 0
-        ? [...brokenVariants].map(([id, reason]) => ({ id, reason }))
-        : variants
-          .filter((entry: { broken?: string }) => entry.broken !== undefined)
-          .map((entry: { id: string; broken?: string }) => ({ id: entry.id, reason: entry.broken as string }))
-      // No count on this arm, and that is not an oversight: the roster says which entries exist, not
-      // how many sources the boot had, so any `n/m` here would be the roster's own arithmetic wearing
-      // the host's vocabulary. The failures are still named.
-      if (rosterFailures.length > 0) return brokenMessage(rosterFailures, 0)
-      if (outcome !== undefined && (outcome.state === 'partial' || outcome.state === 'failed')) {
-        // A boot-level failure has no per-variant attribution, so its own cause
-        // is the only thing there is to show.
-        const failed = outcome.failed.length > 0
-          ? outcome.failed
-          : outcome.error !== undefined ? [{ id: 'wsl-*', reason: outcome.error }] : []
-        if (failed.length > 0) return brokenMessage(failed, outcome.truncated, outcome)
-      }
-      return t('error.presetMissing')
-    },
-    listDistros: () => listDistrosApi(),
+    checkPreset: signal => checkPreset(false, signal),
+    listDistros: listDistrosApi,
     // Read on every pass, never once: the binding effect publishes it after this
     // face is built, and a cached value would freeze at `false`.
     sessionSwitchable: () => sessionSwitchable(),
     // Advisory data for the help panel: a host that cannot answer reports an
     // unavailable description instead of breaking the dialog.
-    describe: () => describeApi(),
-    listDir: (distro, path) => listDirApi(distro, path),
+    describe: describeApi,
+    listDir: listDirApi,
     check: (distro, path) => checkApi(distro, path),
     createWorkspace: async (linuxPath, username, distro): Promise<string | undefined> => {
       try {
         // Before any write: without a session starter the workspace below
         // would be created and never opened.
         const startSession = resolveSessionStarter()
+        const issue = await checkPreset(true)
+        if (issue) return issue
         const winPath = mntToWindowsPath(linuxPath)
         if (winPath !== null) {
           // `/mnt/<drive>` workspace: the workspace registry realpath/stats
@@ -525,6 +529,8 @@ export function apply(ctx: ClientContext): void {
         const view = await workspaces.create({ path: uncPath })
         await setWorkspaceUserApi(uncPath, username)
         workspaceRevision++
+        addedUnc.add(workspaceKey(uncPath))
+        disabledUnc.delete(workspaceKey(uncPath))
         await startSession(view.workspaceId)
         noticeCreated()
         return undefined
@@ -580,7 +586,6 @@ export function apply(ctx: ClientContext): void {
   // attempted at most a few times per session.
   ctx.effect(() => {
     let disposed = false
-    let rosterRevision = 0
     const inFlight = new Set<string>()
     const attempts = new Map<string, number>()
     // The preset each session was last seen with, so a move from `wsl-*` back to
@@ -590,30 +595,11 @@ export function apply(ctx: ClientContext): void {
     // Healthy `wsl-<mode>` variant ids plus the roster's default preset id
     // (what a session with no explicit choice gets). Refreshed periodically
     // so variants generated after this page loaded are picked up.
-    let variants = new Set<string>()
-    let defaultPreset: string | undefined
     const refreshRoster = (): void => {
       const revision = ++rosterRevision
       void listAgentPresets().then(result => {
         if (disposed || revision !== rosterRevision || !result.ok) return
-        variants = new Set(result.presets
-          .filter((entry: { id: string; broken?: string }) =>
-            entry.broken === undefined && entry.id.startsWith('wsl-'))
-          .map((entry: { id: string }) => entry.id))
-        referenceVariants = variants
-        referenceRosterReady = true
-        for (const notify of referenceInputs) notify()
-        // The broken ones are kept beside the healthy ones rather than dropped
-        // with them: binding has no use for a broken id, but the dialog does —
-        // this string is the only roster-side record of why a variant is
-        // unusable, and discarding it is what left issue #52 with one sentence.
-        brokenVariants = new Map(result.presets
-          .filter((entry: { id: string; broken?: string }) =>
-            entry.broken !== undefined && entry.id.startsWith('wsl-'))
-          .map((entry: { id: string; broken?: string }) => [entry.id, entry.broken as string]))
-        defaultPreset = result.presets.find(
-          (entry: { id: string; isDefault?: boolean }) => entry.isDefault === true,
-        )?.id
+        acceptRoster(result.presets)
         // The roster is an INPUT to binding. It can land after the first pass
         // (and after apply()), and nothing else would re-run that pass: the
         // session store only emits when a session changes, so a blank session
@@ -686,6 +672,9 @@ export function apply(ctx: ClientContext): void {
           keys.add(canonical)
           if (record.distro !== undefined && record.distro !== '') distros.set(canonical, record.distro)
         }
+        disabledUnc = new Set(records.filter(record => record.autoBind === false).map(record => workspaceKey(record.path)))
+        workspaceRecordsReady = true
+        addedUnc.clear()
         wslWindowsPaths = keys
         driveDistros = distros
         // Same late-input rule as the roster: the `/mnt/<drive>` key set
@@ -704,13 +693,13 @@ export function apply(ctx: ClientContext): void {
       for (const id of state.ids) {
         const summary = state.byId[id]
         if (summary === undefined || !summary.blank || summary.cwd === undefined) continue
-        if (!isWslWorkspace(summary.cwd, wslWindowsPaths) || hasOptedOut(id)) continue
+        if (!bindsWorkspace(summary.cwd) || hasOptedOut(id)) continue
         const requestedCwd = summary.cwd
         const current = getAgentPreset(summary)
         const cwd = workspaceKey(requestedCwd)
         const last = lastPreset.get(id)
         const previous = last?.cwd === cwd ? last.preset : undefined
-        const decision = bindingDecision(current, previous, (summary.retainedBy?.mainView ?? 0) > 0 || (summary.retainedBy?.forgeReview ?? 0) > 0, defaultPreset, variants)
+        const decision = bindingDecision(current, previous, (summary.retainedBy?.mainView ?? 0) > 0 || (summary.retainedBy?.forgeReview ?? 0) > 0, defaultPreset, referenceVariants)
         lastPreset.set(id, { cwd, preset: current ?? '' })
         if (decision === undefined) continue
         if (decision === 'exit') {
@@ -729,7 +718,7 @@ export function apply(ctx: ClientContext): void {
             if (disposed) return
             const latest = sessions.list.getSnapshot().byId[id]
             if (latest?.blank && latest.cwd && workspaceKey(latest.cwd) === cwd && !hasOptedOut(id)
-              && isWslWorkspace(latest.cwd, wslWindowsPaths) && getAgentPreset(latest) === current) {
+              && bindsWorkspace(latest.cwd) && getAgentPreset(latest) === current) {
               noteAgentPresetCompat(id, target)
             }
           })
@@ -798,7 +787,7 @@ export function apply(ctx: ClientContext): void {
       userOnly: () => (scope.locale.bind('skill' as never) as unknown as (key: string) => string)('menu.userOnly'),
       workspace: id => {
         const summary = sessions.list.getSnapshot().byId[id]
-        if (!summary?.cwd || !isWslWorkspace(summary.cwd, wslWindowsPaths)) return
+        if (!summary?.cwd || !bindsWorkspace(summary.cwd)) return
         const preset = getAgentPreset(summary)
         if (!preset || (preset !== LEGACY_WSL_PRESET_ID && !referenceVariants.has(preset))) return
         return { cwd: summary.cwd, preset }
@@ -858,7 +847,7 @@ export function apply(ctx: ClientContext): void {
           rosterReady: referenceRosterReady,
           variants: referenceVariants,
           legacyPresetId: LEGACY_WSL_PRESET_ID,
-          registered: isWslWorkspace(cwd, wslWindowsPaths),
+          registered: bindsWorkspace(cwd),
         }) === 'native') return undefined
         return { cwd, distro: distroOfWorkspace(cwd, driveDistros) }
       }
@@ -884,7 +873,7 @@ export function apply(ctx: ClientContext): void {
             rosterReady: referenceRosterReady,
             variants: referenceVariants,
             legacyPresetId: LEGACY_WSL_PRESET_ID,
-            registered: isWslWorkspace(cwd, wslWindowsPaths),
+            registered: bindsWorkspace(cwd),
           })
           if (world === 'native') return null
           return { cwd, preset }

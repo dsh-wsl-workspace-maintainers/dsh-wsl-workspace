@@ -287,13 +287,11 @@ function toForeground(run: WslBashRun, timeoutMs: number, escalated: boolean, be
         + `(/proc/<pid>/wchan, /proc/<pid>/syscall, its fd table): ${run.starveSaw}]`)
     }
   }
-  // The command asked for the shell to end — `… ; exit 3`, a `set -e` body, a script that finishes with
-  // `exit`. That is not a cancelled call, and the reply a cancellation produces (`Error: tool call
-  // aborted`, no streams) is the one answer that tells the model nothing about what its own command did.
-  // Measured on the installed 0.7.7 build: this shape came back with nothing, and the evidence that the
-  // shell had been rebuilt arrived on the *next* call, where it reads as that call's own event.
-  if (run.shellExited) {
-    notes.push('[this command ended the session shell itself (bash left with the code reported here), so it was run once more after the shell was rebuilt: anything it did before ending has been done twice, and this answer is from that second run. A command that must exit non-zero without ending its shell should wrap itself in its own `bash -c` body, or use `wsl_terminal`]')
+  if (run.recoveryFailed) {
+    notes.push('[the shell could not be restored. The next call will start a fresh shell.]')
+  }
+  if (run.shellExited && !run.starvedShellInterrupt) {
+    notes.push('[an unexpected exit ended the session shell before it confirmed completion. The command was not retried. Its effects are unknown. Check them before retrying.]')
   }
   if (run.restarted) {
     notes.push(run.skipped === undefined || run.skipped.length === 0
@@ -454,10 +452,13 @@ export function apply(ctx: Context, config?: Config): void {
   // `cannot get property "subprocess" without inject`. It passed 13/13 in a driver that mounted the
   // module object directly, and failed every call in Desktop.
   const spawnHost = (): WslBashSpawnHost => {
-    const subprocess = ctx.get('subprocess') as unknown as WslBashSpawnHost['subprocess'] | undefined
+    type Launcher = WslBashSpawnHost['subprocess']
+    const subprocess = ctx.get('subprocess') as unknown as (Launcher & { spawnHost?: Launcher['spawn'] }) | undefined
     if (subprocess === undefined || typeof subprocess.spawn !== 'function') {
       throw new Error('wsl-bash: this host exposes no subprocess service to start a shell with')
     }
+    // The session and its helpers already carry the complete Windows launcher argv.
+    if (subprocess.spawnHost) return { subprocess: { spawn: subprocess.spawnHost.bind(subprocess) } }
     return { subprocess }
   }
 
@@ -645,6 +646,7 @@ export function apply(ctx: Context, config?: Config): void {
       if (tally === undefined) { tally = new Map<string, number>(); attempts.set(session, tally) }
       const tried = (tally.get(signature) ?? 0) + 1
       tally.set(signature, tried)
+      const deadline = performance.now() + timeoutMs
       let run = await session.run(command, timeoutMs, exec.signal, escalated, args.stdin)
       // What the session did that the body cannot show, in the order the model has to read it.
       const before: string[] = []
@@ -654,10 +656,11 @@ export function apply(ctx: Context, config?: Config): void {
       // with its own three lines in 9.4 s of a 25 s call (2026-10-05) after having sat on the pipe for
       // the whole deadline before. `tty: false` vetoes this, because a caller that only wanted the plain
       // pipe must be able to insist on it.
-      // `run.restarted` is deliberately not part of this: a starved call whose shell had to be restarted
-      // (a builtin that read the terminal blocked the shell itself) still wants the pseudo-terminal
-      // retry — the command never did anything but wait.
-      if (!escalated && !vetoTty && run.starved !== undefined && !run.aborted) {
+      // An intentional watchdog stop of a blocked builtin may end the shell too.
+      // Never infer a keyboard wait from an unexplained shell exit.
+      const remaining = Math.floor(deadline - performance.now())
+      if (!escalated && !vetoTty && run.starved !== undefined && !run.aborted && !run.timedOut
+        && !run.recoveryFailed && (!run.shellExited || run.starvedShellInterrupt) && !exec.signal?.aborted && remaining > 0) {
         const first = { kind: run.starved, atMs: run.starvedAtMs ?? 0, viaRoot: run.starvedViaRoot === true, shellInterrupted: run.starvedShellInterrupt === true }
         logging?.debug?.(`wsl-bash: stopped a command waiting for input (${first.kind}${first.viaRoot ? ' via the root plane' : ''} at ${first.atMs}ms) and re-running it on a pseudo-terminal`)
         escalated = true
@@ -669,12 +672,15 @@ export function apply(ctx: Context, config?: Config): void {
         // 2026-10-06: dropped with the first run, the loss went unreported on exactly the path that
         // loses the most.
         const firstRun = run
-        const retry = await session.run(command, timeoutMs, exec.signal, true, args.stdin)
+        const retry = await session.run(command, remaining, exec.signal, true, args.stdin)
         run = { ...retry,
           restarted: retry.restarted || firstRun.restarted,
           skipped: retry.skipped ?? firstRun.skipped }
       }
-      if (run.aborted) throw toolAborted()
+      if (run.aborted || exec.signal?.aborted) throw toolAborted()
+      if (!escalated && !vetoTty && run.starved && remaining <= 0) {
+        run = { ...run, timedOut: true, exitCode: -1 }
+      }
       // Any success clears every streak: the note's claim is about a shell where nothing has worked
       // since, and `npm install` succeeding between two failing `npm test` calls is exactly the case
       // where that claim would be false.

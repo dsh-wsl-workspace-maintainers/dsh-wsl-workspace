@@ -13,7 +13,7 @@ export const zh: Record<string, string> = {
 
   'exit.workspace': '退出 WSL 工作区',
   'exit.workspace.done': '已退出 WSL 工作区',
-  'exit.workspace.done.body': '登记已删除，新会话不再用 WSL 模式。路径：',
+  'exit.workspace.done.body': '新会话不再自动使用 WSL 模式。路径：',
   'exit.workspace.failed': '删除 WSL 登记失败',
   'exit.toast': '已登记为 WSL 工作区',
   'exit.toast.body': '新会话默认用 WSL 模式。退出：模式选择器（单会话）／工作区菜单（整个工作区）。',
@@ -93,7 +93,7 @@ export const en: Record<string, string> = {
 
   'exit.workspace': 'Exit WSL workspace',
   'exit.workspace.done': 'Left the WSL workspace',
-  'exit.workspace.done.body': 'Registration deleted; new sessions no longer use WSL mode. Path: ',
+  'exit.workspace.done.body': 'New sessions will no longer switch to WSL automatically. Path: ',
   'exit.workspace.failed': 'Could not delete the WSL registration',
   'exit.toast': 'Registered as a WSL workspace',
   'exit.toast.body': 'New sessions use a WSL mode by default. To leave: the mode picker (one session) or the workspace menu (the whole workspace).',

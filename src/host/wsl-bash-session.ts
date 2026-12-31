@@ -146,6 +146,8 @@ export interface WslBashRun {
   shellExited: boolean
   /** True when the session had to be rebuilt to recover from this call. */
   restarted: boolean
+  /** The submitted command still has an outcome even when restoring the shell fails. */
+  recoveryFailed?: boolean
   /** True when stdout was longer than `maxOutputBytes`. */
   truncated: boolean
   /** True when stderr overflowed its cap. */
@@ -373,23 +375,19 @@ export class WslBashSession {
       const first = await this.execute(command, timeoutMs, signal, DEFINITION.test(command), ownTerminal, stdin)
       this.ensureOpen()
       if (first.settled) return first.run
-      // A starved frame is not re-executed here: the command was blocked on a terminal, so running it
-      // again in the same kind of shell would block again. The tool retries it on a pseudo-terminal.
-      // The frame went out and no record came back. Two different worlds, and the difference that
-      // matters is whether the command may have run. A dead child cannot still hold the shell, so
-      // replaying there is safe and keeps a crash transparent. A live one may be mid-command, and a
-      // command that merely exceeded its deadline must not be executed a second time — `git commit`,
-      // `curl -X POST`, `rm`. So rebuild either way, which kills whatever is wedged and stops the
-      // *next* call queueing behind it, and re-execute only when the child was already gone.
-      const childGone = this.exited
-      if (!childGone && first.run.aborted && signal?.aborted === true) await this.stopCancelledShell()
-      const recovery = await this.rebuild()
-      this.ensureOpen()
-      const recovered = { restarted: true, ...recovery }
-      if (!childGone || signal?.aborted === true || first.run.starved !== undefined) return { ...first.run, ...recovered }
-      const second = await this.execute(command, timeoutMs, signal, DEFINITION.test(command), ownTerminal, stdin)
-      this.ensureOpen()
-      return { ...second.run, ...recovered }
+      // Once submitted, a command can have committed side effects even if the child died
+      // before sending the completion record. Restore state for the next call only.
+      if (!this.exited && first.run.aborted && signal?.aborted === true) await this.stopCancelledShell()
+      try {
+        const recovery = await this.rebuild()
+        this.ensureOpen()
+        return { ...first.run, restarted: true, ...recovery }
+      } catch {
+        this.ensureOpen()
+        await this.kill().catch(() => undefined)
+        this.ready = undefined
+        return { ...first.run, recoveryFailed: true }
+      }
     } finally {
       slot.resolve()
     }
@@ -944,8 +942,8 @@ export class WslBashSession {
   }
 
   /**
-   * Hand out the stderr that has completed a line since the last call, keeping any unterminated
-   * tail for the next one.
+   * A marker or a closed pipe completes even an unterminated line.
+   * Until then only hand complete lines to the echo filter.
    *
    * The shell echoes each frame line to stderr, and the pipe can deliver that echo in pieces, so a
    * window cut at a byte offset can start in the middle of an echo — and the half without the
@@ -958,7 +956,7 @@ export class WslBashSession {
    * @returns the completed, filtered stderr for this call.
    */
   private takeStderr(payload: string, stdinPayload?: string): string {
-    const boundary = this.err.lastIndexOf(0x0a)
+    const boundary = this.errEnded || this.exited ? this.err.length - 1 : this.err.lastIndexOf(0x0a)
     if (boundary < 0) return ''
     const window = this.err.subarray(0, boundary + 1).toString('utf8')
     this.err = this.err.subarray(boundary + 1)
@@ -987,7 +985,8 @@ export class WslBashSession {
     this.functionCount = undefined
     // Each chunk is its own frame, and only the last one pays for a function snapshot.
     for (const [index, chunk] of restore.chunks.entries()) {
-      await this.execute(chunk, this.spec.bootTimeoutMs, undefined, index === restore.chunks.length - 1)
+      const restored = await this.execute(chunk, this.spec.bootTimeoutMs, undefined, index === restore.chunks.length - 1)
+      if (!restored.settled) throw new Error('wsl-bash: the replacement shell did not answer')
     }
     await this.settleTail()
     return {
