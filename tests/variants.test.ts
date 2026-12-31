@@ -1,724 +1,327 @@
-/**
- * Unit tests for the WSL preset-variant transformation. Run with
- * `node --import tsx/esm --test tests/variants.test.ts` from the plugin
- * directory.
- */
-
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { compareReleases, hostLacksSubagentGate, isWslVariantId, transformPresetForWsl, variantIdFor, withoutSubagentDelegation } from '../src/host/variants.ts'
+import {
+  compareReleases, hostLacksSubagentGate, isWslVariantId, transformPresetForWsl,
+  variantIdFor, withoutSubagentDelegation,
+} from '../src/host/variants.ts'
+import {
+  compose, customBash, editor, fixed, folded, group, persona, row, sentence, suffix, terminalRows,
+} from './support/preset-source.ts'
 
-const SHELL = 'D:/plugin/lib/shell.js'
-const FS = 'D:/plugin/lib/fs.js'
+const SHELL = 'D:/plugin/lib/shell.js', FS = 'D:/plugin/lib/fs.js'
+const SEARCH = 'D:/plugin/lib/wsl-search.js', JOBS = 'D:/plugin/lib/wsl-jobs.js'
+const IMAGE = 'D:/plugin/lib/wsl-image-tool.js'
+const paths = {
+  relayPath: 'D:/plugin/lib/wsl-relay.js', nodePath: 'C:/Program Files/nodejs/node.exe',
+  sandboxPath: 'D:/plugin/lib/wsl-sandbox.js', bashPath: 'D:/plugin/lib/wsl-bash-tool.js',
+  terminalTool: 'D:/plugin/lib/wsl-terminal-tool.js',
+} as const
+const pty = { ...paths, mode: 'pty' } as const
+const session = {
+  ...paths, mode: 'session', terminalService: 'D:/plugin/lib/wsl-terminal-service.js',
+  terminalBackend: 'D:/plugin/lib/wsl-terminal-backend.js',
+} as const
+const transform = (source: string, ...args: [
+  persistent?: typeof pty | typeof session, search?: string, jobs?: string, image?: string,
+  options?: { dropSubagentDelegation?: boolean; subprocessPath?: string },
+]) => {
+  if (args[0]) args[0] = { ...args[0] }
+  return transformPresetForWsl(source, SHELL, FS, ...args)
+}
+const dropDelegation = (source: string) =>
+  transform(source, undefined, undefined, undefined, undefined, { dropSubagentDelegation: true })
 
-/** A standard-like composition (the shape standard/code/cordis share). */
-const STANDARD_LIKE = `# identity
-- id: persona
-  name: '@deepseek-ai/dsh-persona'
-  config:
-    text: >-
-      You are a coding agent powered by the {{model}} model. Your working
-      directory is {{cwd}}.
+const plain = persona('text: ' + sentence)
+const standard = compose(
+  '# identity\n' + persona(folded('text', 'You are a coding agent powered by the {{model}} model. Your working\n  directory is {{cwd}}.')),
+  // The consumer ledger also checks for literal package names in exercised fixtures.
+  "- id: agent-instructions\n  name: '@deepseek-ai/dsh-agent-instructions'\n  config:\n    maxBytes: 65536",
+  row('tool-bash') + "\n  disabled: !!js process.platform === 'win32'",
+  row('tool-pwsh') + "\n  disabled: !!js process.platform !== 'win32'",
+  row('tool-fs'), row('tool-fs-search', 'sampleOverCapGlobResults: false'), row('tool-jobs'),
+)
+const minimal = compose(fixed,
+  group('persistent-shell', 'terminals: true', terminalRows('timeoutMs: 300000').join('\n\n')),
+  group('filesystem', 'fs: true', row('fs-local', 'cwd: !!js process.env.DSH_CWD ?? process.cwd()') + '\n\n' + editor),
+)
+const prefab = compose(fixed, customBash,
+  group('bootstrap-filesystem', 'fs: true', row('fs-local') + '\n' + editor),
+)
+const copied = compose(plain,
+  group('wsl-world', 'shell: true\nfs: true', [
+    "- id: shell-wsl\n  name: 'D:/old-install/lib/shell.js'", "- id: fs-wsl\n  name: 'D:/old-install/lib/fs.js'",
+    row('tool-bash'), row('tool-fs'), editor,
+  ].join('\n\n')),
+  "- id: their-own-tool\n  name: '@me/dsh-their-own-tool'",
+)
 
-- id: agent-instructions
-  name: '@deepseek-ai/dsh-agent-instructions'
-  config:
-    maxBytes: 65536
-
-- id: tool-bash
-  name: '@deepseek-ai/dsh-tool-bash'
-  disabled: !!js process.platform === 'win32'
-
-- id: tool-pwsh
-  name: '@deepseek-ai/dsh-tool-pwsh'
-  disabled: !!js process.platform !== 'win32'
-
-- id: tool-fs
-  name: '@deepseek-ai/dsh-tool-fs'
-
-- id: tool-fs-search
-  name: '@deepseek-ai/dsh-tool-fs-search'
-  config:
-    sampleOverCapGlobResults: false
-
-- id: tool-jobs
-  name: '@deepseek-ai/dsh-tool-jobs'
-`
-
-/** The minimal composition's distinctive rows (persistent shell + editor). */
-const MINIMAL_LIKE = `- id: persona
-  name: '@deepseek-ai/dsh-persona'
-  config:
-    text: You are a helpful software engineer assistant.
-    complete: true
-    includeRuntimeContext: false
-
-- id: persistent-shell
-  name: cordis:group
-  group: true
-  isolate:
-    terminals: true
-  config:
-    - id: pty
-      name: '@deepseek-ai/dsh-terminal'
-
-    - id: terminal-bash
-      name: '@deepseek-ai/dsh-terminal-bash'
-      config:
-        timeoutMs: 300000
-
-    - id: persistent-bash
-      name: '@deepseek-ai/dsh-tool-bash-persistent'
-      config:
-        timeoutMs: 300000
-
-- id: filesystem
-  name: cordis:group
-  group: true
-  isolate:
-    fs: true
-  config:
-    - id: fs-local
-      name: '@deepseek-ai/dsh-fs-local'
-      config:
-        cwd: !!js process.env.DSH_CWD ?? process.cwd()
-
-    - id: str-replace-editor
-      name: '@deepseek-ai/dsh-tool-str-replace-editor'
-      config:
-        maxOutputChars: 16000
-`
+// Report the exact missing or unexpected row, including its indentation.
+function has(text: string, ...parts: string[]) {
+  for (const part of parts) assert.ok(text.includes(part), `missing ${JSON.stringify(part)} in:\n${text}`)
+}
+function absent(text: string, ...parts: string[]) {
+  for (const part of parts) assert.ok(!text.includes(part), `unexpected ${JSON.stringify(part)} in:\n${text}`)
+}
+function count(text: string, pattern: RegExp, expected = 1) {
+  assert.equal(text.match(pattern)?.length ?? 0, expected, `expected ${expected} × ${pattern} in:\n${text}`)
+}
+const editorRow = /name: '@deepseek-ai\/dsh-tool-str-replace-editor'/g
+const bashRow = /name: '@deepseek-ai\/dsh-tool-bash('|-persistent')/g
+const world = '- id: wsl-world'
+const oneShot = "      name: '@deepseek-ai/dsh-tool-bash'"
+const provider = (path: string) => `name: '${path}'`
 
 test('variantIdFor lowercases source ids', () => {
   assert.equal(variantIdFor('standard'), 'wsl-standard')
   assert.equal(variantIdFor('Code'), 'wsl-code')
 })
-
 test('isWslVariantId recognizes plugin-owned preset ids only', () => {
-  assert.equal(isWslVariantId('wsl'), true)
-  assert.equal(isWslVariantId('wsl-standard'), true)
+  for (const id of ['wsl', 'wsl-standard', 'wsl-standard-extra']) assert.equal(isWslVariantId(id), true, id)
   assert.equal(isWslVariantId('standard'), false)
-  assert.equal(isWslVariantId('wsl-standard-extra'), true)
 })
-
 test('standard-like transform drops world rows and injects the WSL realm', () => {
-  const out = transformPresetForWsl(STANDARD_LIKE, SHELL, FS)
-  // Top-level rows sit at column 0; the injected group's rows are indented.
-  assert.ok(!/^- id: tool-pwsh$/m.test(out), 'pwsh row dropped')
-  assert.ok(!/^- id: tool-bash$/m.test(out), 'top-level bash row dropped')
-  assert.ok(!/^- id: tool-fs$/m.test(out), 'top-level fs row dropped')
-  assert.ok(!/^- id: tool-fs-search$/m.test(out), 'the Windows ripgrep suite row is dropped')
-  assert.ok(out.includes('- id: tool-jobs'), 'jobs row kept')
-  assert.ok(out.includes('- id: wsl-world'), 'wsl realm injected')
-  assert.ok(out.includes(`name: '${SHELL}'`), 'shell provider path present')
-  assert.ok(out.includes(`name: '${FS}'`), 'fs provider path present')
-  assert.ok(out.includes('isolate:\n    shell: true\n    fs: true'), 'realm isolates shell+fs')
-  assert.ok(out.includes('Your working directory is inside a WSL'), 'persona amended')
-  assert.ok(!out.includes('persistent-shell'), 'no persistent shell for standard-like')
-  assert.ok(!out.includes('search-wsl'), 'no search row without a search path to mount')
+  const out = transform(standard)
+  for (const id of ['tool-pwsh', 'tool-bash', 'tool-fs', 'tool-fs-search']) {
+    assert.ok(!new RegExp(`^- id: ${id}$`, 'm').test(out), `unexpected top-level ${id}`)
+  }
+  has(out, '- id: tool-jobs', world, provider(SHELL), provider(FS),
+    'isolate:\n    shell: true\n    fs: true', 'Your working directory is inside a WSL')
+  absent(out, 'persistent-shell', 'search-wsl')
 })
-
-const SEARCH = 'D:/plugin/lib/wsl-search.js'
-
 test('the subprocess realm is opt-in: absent by default, one isolate key and one row when asked for', () => {
-  const plain = transformPresetForWsl(STANDARD_LIKE, SHELL, FS)
-  assert.ok(!plain.includes('subprocess: true'), 'a default world leaves the host runtime in place')
-  assert.ok(!plain.includes('subprocess-wsl'), 'and mounts no provider for it')
-
-  const optIn = transformPresetForWsl(STANDARD_LIKE, SHELL, FS, undefined, undefined, undefined, undefined,
-    { subprocessPath: 'D:/plugin/lib/wsl-subprocess.js' })
-  assert.ok(optIn.includes('    subprocess: true'), 'the world cuts the realm it is about to provide')
-  assert.ok(optIn.includes("    - id: subprocess-wsl"), 'and mounts its own runtime')
-  assert.ok(optIn.includes("      name: 'D:/plugin/lib/wsl-subprocess.js'"), 'pointing at this installation')
-  // The row belongs inside the world group, beside the other providers.
-  assert.ok(optIn.indexOf('- id: subprocess-wsl') > optIn.indexOf('- id: wsl-world'))
-  assert.ok(optIn.indexOf('- id: subprocess-wsl') < optIn.indexOf('- id: tool-fs'))
+  absent(transform(standard), 'subprocess: true', 'subprocess-wsl')
+  const out = transform(standard, undefined, undefined, undefined, undefined, { subprocessPath: 'D:/plugin/lib/wsl-subprocess.js' })
+  has(out, '    subprocess: true', '    - id: subprocess-wsl', "      name: 'D:/plugin/lib/wsl-subprocess.js'")
+  assert.ok(out.indexOf('- id: subprocess-wsl') > out.indexOf(world), 'subprocess belongs inside the world')
+  assert.ok(out.indexOf('- id: subprocess-wsl') < out.indexOf('- id: tool-fs'), 'subprocess precedes file tools')
 })
-
 test('a mode that mounts the search suite gets the in-distribution twin instead', () => {
-  const out = transformPresetForWsl(STANDARD_LIKE, SHELL, FS, undefined, SEARCH)
-  assert.ok(out.includes('    - id: search-wsl'), 'the world mounts its own grep/glob')
-  assert.ok(out.includes(`      name: '${SEARCH}'`), 'the search row points at this installation')
-  assert.ok(!out.includes('@deepseek-ai/dsh-tool-fs-search'), 'no row mounts the Windows ripgrep suite')
-  assert.ok(out.indexOf('- id: search-wsl') > out.indexOf('- id: tool-fs'), 'the search row sits with the other tools')
-  // A search path with nothing to replace must not add a tool the mode never had.
-  assert.ok(!transformPresetForWsl(MINIMAL_LIKE, SHELL, FS, undefined, SEARCH).includes('search-wsl'),
-    'a mode without the search suite gains no search tools')
+  const out = transform(standard, undefined, SEARCH)
+  has(out, '    - id: search-wsl', `      name: '${SEARCH}'`)
+  absent(out, '@deepseek-ai/dsh-tool-fs-search')
+  assert.ok(out.indexOf('- id: search-wsl') > out.indexOf('- id: tool-fs'), 'search follows file tools')
+  absent(transform(minimal, undefined, SEARCH), 'search-wsl')
 })
-
 test('minimal-like transform keeps persona fixed and uses the cwd-aware fs tools', () => {
-  const out = transformPresetForWsl(MINIMAL_LIKE, SHELL, FS)
-  assert.ok(!out.includes('fs-local'), 'fs-local dropped')
-  assert.ok(out.includes('str-replace-editor'), 'editor re-injected over the session-aware WSL fs')
-  assert.ok(!out.includes('persistent-shell'), 'persistent shell dropped (duplicate bash name + unsupported win32 PTY)')
-  assert.ok(!out.includes('persistent-bash'), 'persistent-bash dropped')
-  assert.ok(!out.includes('complete: true') || out.includes('complete: true'), 'persona untouched')
-  assert.ok(!out.includes('inside a WSL'), 'minimal persona not amended (complete prompt)')
+  const out = transform(minimal)
+  absent(out, 'fs-local', 'persistent-shell', 'persistent-bash', 'inside a WSL')
+  has(out, 'str-replace-editor', fixed) // A complete prompt must survive verbatim.
 })
-
-const RELAY = 'D:/plugin/lib/wsl-relay.js'
-const NODE = 'C:/Program Files/nodejs/node.exe'
-const SANDBOX = 'D:/plugin/lib/wsl-sandbox.js'
-const BASH = 'D:/plugin/lib/wsl-bash-tool.js'
-const TERMINAL = 'D:/plugin/lib/wsl-terminal-tool.js'
-const TERMINAL_SERVICE = 'D:/plugin/lib/wsl-terminal-service.js'
-
 test('the world mounts a persistent WSL shell when the relay paths are supplied', () => {
-  const out = transformPresetForWsl(STANDARD_LIKE, SHELL, FS, { relayPath: RELAY, nodePath: NODE, sandboxPath: SANDBOX, bashPath: BASH, terminalTool: TERMINAL, mode: 'pty' })
-  assert.ok(out.includes('    - id: persistent-shell'), 'persistent-shell group injected')
-  assert.ok(out.includes('      isolate:\n        terminals: true'), 'the registry keeps its own terminals realm')
-  assert.ok(out.includes('        - id: pty'), 'the terminals service is provided')
-  assert.ok(out.includes("          name: '@deepseek-ai/dsh-terminal'"), 'host terminal registry mounted')
-  assert.ok(out.includes('        - id: terminal-wsl'), 'PTY backend row injected')
-  assert.ok(out.includes("          name: '@deepseek-ai/dsh-terminal-bash'"), 'host PTY backend mounted')
-  assert.ok(out.includes("          name: '@deepseek-ai/dsh-tool-bash-persistent'"), 'persistent tool mounted')
-  assert.ok(out.includes('        - id: persistent-bash'), 'persistent tool row injected')
-  assert.ok(out.includes(`            shellPath: '${NODE}'`), 'the relay runs on this installation\'s node')
-  assert.ok(out.includes(`              - '${RELAY}'`), 'the relay is this installation\'s script')
-  assert.ok(out.includes('            shellDialect: bash'), 'the shell is bash, not pwsh')
-  // The PTY backend confines through ctx.sandbox, which cannot describe a Linux
-  // path, so the world isolates the capability and provides its own.
-  assert.ok(out.includes('    sandbox: true'), 'the sandbox capability is world-local')
-  assert.ok(out.includes('    - id: sandbox-wsl'), 'the world sandbox row is injected')
-  assert.ok(out.includes(`      name: '${SANDBOX}'`), 'it points at this installation')
-  assert.equal((out.match(/backendType: wsl/g) ?? []).length, 2, 'backend and tool agree on the backend type')
-  // The persistent tool registers the `bash` name, so it replaces the one-shot
-  // row: mounting both fails the whole preset ("tool bash is already registered").
-  assert.ok(!out.includes("      name: '@deepseek-ai/dsh-tool-bash'"), 'the one-shot bash tool is replaced')
-  assert.equal((out.match(/name: '@deepseek-ai\/dsh-tool-bash('|-persistent')/g) ?? []).length, 1, 'exactly one bash tool row')
-  const ids = [...out.matchAll(/^\s*- id: ([a-z0-9-]+)$/gm)].map(match => match[1] ?? '')
+  const out = transform(standard, pty)
+  has(out, '    - id: persistent-shell', '      isolate:\n        terminals: true',
+    '        - id: pty', "          name: '@deepseek-ai/dsh-terminal'", '        - id: terminal-wsl',
+    "          name: '@deepseek-ai/dsh-terminal-bash'", "          name: '@deepseek-ai/dsh-tool-bash-persistent'",
+    '        - id: persistent-bash', `            shellPath: '${pty.nodePath}'`, `              - '${pty.relayPath}'`,
+    '            shellDialect: bash', '    sandbox: true', '    - id: sandbox-wsl', `      name: '${pty.sandboxPath}'`)
+  count(out, /backendType: wsl/g, 2)
+  absent(out, oneShot)
+  count(out, bashRow)
+  const ids = [...out.matchAll(/^\s*- id: ([a-z0-9-]+)$/gm)].map(m => m[1] ?? '')
   assert.equal(new Set(ids).size, ids.length, `duplicate loader entry id in ${ids.join(',')}`)
 })
-
 test('the persistent shell tells the model how state and backgrounding behave', () => {
-  // The host tool's default description mentions neither fact, and DSH's own
-  // Minimal preset suggests the exact form that trips the host wrapper
-  // (`sleep 10 &`): a trailing `&` backgrounds the whole wrapped command, so the
-  // call reports exit code 0 and no output while the work is still to come.
-  const out = transformPresetForWsl(STANDARD_LIKE, SHELL, FS, { relayPath: RELAY, nodePath: NODE, sandboxPath: SANDBOX, bashPath: BASH, terminalTool: TERMINAL, mode: 'pty' })
-  const block = /            description: \|-\n((?:              .*\n)+)/.exec(out)
+  const block = /            description: \|-\n((?:              .*\n)+)/.exec(transform(standard, pty))
   assert.ok(block !== null, 'the persistent tool carries an explicit description')
-  const description = (block[1] ?? '').split('\n').map(line => line.trim()).join('\n')
+  const lines = (block[1] ?? '').split('\n')
+  const description = lines.map(line => line.trim()).join('\n')
   assert.ok(description.startsWith('Run commands in a persistent bash shell inside this WSL distribution'),
-    'it replaces the host default rather than appending to it')
-  assert.ok(description.includes('persists across calls'), 'it warns that cwd and exports carry over')
-  assert.ok(description.includes('explicit `cd`'), 'it tells the model to cd explicitly')
-  assert.ok(description.includes('( long-job > log 2>&1 ) &'), 'it gives the safe backgrounding form')
-  assert.ok(description.includes('Never end a `&&` chain with `&`'), 'it names the footgun explicitly')
-  assert.ok(description.includes('run_in_background'), 'it points at the background-job tool')
-  assert.ok(description.includes('resets the shell and discards its state'), 'it warns that a timeout loses state')
-  // Every line of the block scalar is indented past its key, so the loader reads
-  // it as one folded string instead of a sibling key.
-  for (const line of (block[1] ?? '').split('\n').filter(Boolean)) {
-    assert.ok(line.startsWith('              '), `block scalar line is indented: ${line.slice(0, 40)}`)
-  }
+    'the custom description must replace the host default')
+  has(description, 'persists across calls', 'explicit `cd`', '( long-job > log 2>&1 ) &',
+    'Never end a `&&` chain with `&`', 'run_in_background', 'resets the shell and discards its state')
+  for (const line of lines.filter(Boolean)) assert.ok(line.startsWith('              '), `bad indent: ${line.slice(0, 40)}`)
 })
-
 test('the description override does not disturb the rest of the row', () => {
-  const out = transformPresetForWsl(STANDARD_LIKE, SHELL, FS, { relayPath: RELAY, nodePath: NODE, sandboxPath: SANDBOX, bashPath: BASH, terminalTool: TERMINAL, mode: 'pty' })
-  assert.ok(/- id: persistent-bash\n          name: '@deepseek-ai\/dsh-tool-bash-persistent'\n          config:\n            backendType: wsl\n            description: \|-/.test(out),
-    'backendType stays the first config key of the tool row')
-  assert.equal((out.match(/backendType: wsl/g) ?? []).length, 2, 'the backend/tool pair still agrees')
-  assert.equal((out.match(/description: \|-/g) ?? []).length, 1, 'only the tool row gains a description')
+  const out = transform(standard, pty)
+  const header = "- id: persistent-bash\n          name: '@deepseek-ai/dsh-tool-bash-persistent'\n"
+    + '          config:\n            backendType: wsl\n            description: |-'
+  assert.ok(out.includes(header), 'backendType stays the first config key of the tool row')
+  count(out, /backendType: wsl/g, 2)
+  count(out, /description: \|-/g)
 })
-
 test('a persistent world also mounts the background-job producer', () => {
-  // The persistent bash tool's schema declares only `command`: without a
-  // producer the host's `job_*` tools always answer "no background jobs", and a
-  // `run_in_background` argument is silently ignored (a real session found
-  // that). The one-shot fallback needs no producer — its tool carries the
-  // parameter itself.
-  const JOBS = 'D:/plugin/lib/wsl-jobs.js'
-  const persistent = transformPresetForWsl(STANDARD_LIKE, SHELL, FS, { relayPath: RELAY, nodePath: NODE, sandboxPath: SANDBOX, bashPath: BASH, terminalTool: TERMINAL, mode: 'pty' }, SEARCH, JOBS)
-  assert.ok(persistent.includes('    - id: jobs-wsl'), 'the persistent world mounts the producer')
-  assert.ok(persistent.includes(`      name: '${JOBS}'`), 'it points at this installation')
-  assert.ok(persistent.includes('- id: persistent-bash'), 'and the persistent shell it belongs to')
-  assert.ok(persistent.includes('- id: tool-jobs'), 'the mode that gets it also keeps the job control tools')
-  const oneShot = transformPresetForWsl(STANDARD_LIKE, SHELL, FS, undefined, SEARCH, JOBS)
-  assert.ok(!oneShot.includes('jobs-wsl'), 'the one-shot fallback mounts no producer: its tool has run_in_background')
-  assert.ok(oneShot.includes("      name: '@deepseek-ai/dsh-tool-bash'"), 'the one-shot tool is what provides it there')
-  const noSearch = transformPresetForWsl(STANDARD_LIKE, SHELL, FS, { relayPath: RELAY, nodePath: NODE, sandboxPath: SANDBOX, bashPath: BASH, terminalTool: TERMINAL, mode: 'pty' }, undefined, JOBS)
-  assert.ok(noSearch.includes('jobs-wsl'), 'the producer does not depend on the search suite being mounted')
+  has(transform(standard, pty, SEARCH, JOBS), '    - id: jobs-wsl', `      name: '${JOBS}'`, '- id: persistent-bash', '- id: tool-jobs')
+  const fallback = transform(standard, undefined, SEARCH, JOBS)
+  absent(fallback, 'jobs-wsl')
+  has(fallback, oneShot)
+  has(transform(standard, pty, undefined, JOBS), 'jobs-wsl')
 })
-
 test('a producer is never mounted without the job tools that read it', () => {
-  // Minimal mode mounts neither: a job id nothing can read is worse than no
-  // producer, and the mode's own one-tool shell contract is not ours to widen.
-  const JOBS = 'D:/plugin/lib/wsl-jobs.js'
-  const minimal = transformPresetForWsl(MINIMAL_LIKE, SHELL, FS, { relayPath: RELAY, nodePath: NODE, sandboxPath: SANDBOX, bashPath: BASH, terminalTool: TERMINAL, mode: 'pty' }, undefined, JOBS)
-  assert.ok(!minimal.includes('tool-jobs'), 'the source mounts no job control tools')
-  assert.ok(!minimal.includes('jobs-wsl'), 'so the world mounts no producer either')
-  assert.ok(minimal.includes('- id: persistent-bash'), 'while the persistent shell itself stays')
-  // A source that keeps the job tools but loses them another way still gets the
-  // producer only when the row survives the transform.
-  const withJobs = transformPresetForWsl(`${MINIMAL_LIKE}\n- id: tool-jobs\n  name: '@deepseek-ai/dsh-tool-jobs'\n`, SHELL, FS, { relayPath: RELAY, nodePath: NODE, sandboxPath: SANDBOX, bashPath: BASH, terminalTool: TERMINAL, mode: 'pty' }, undefined, JOBS)
-  assert.ok(withJobs.includes('jobs-wsl'), 'a mode that mounts the job tools gets the producer')
+  const out = transform(minimal, pty, undefined, JOBS)
+  absent(out, 'tool-jobs', 'jobs-wsl')
+  has(out, '- id: persistent-bash')
+  has(transform(minimal + '\n' + row('tool-jobs') + '\n', pty, undefined, JOBS), 'jobs-wsl')
 })
-
 test('a source persistent-shell row is replaced instead of duplicated', () => {
-  const source = `${STANDARD_LIKE}\n- id: persistent-bash\n  name: '@deepseek-ai/dsh-tool-bash-persistent'\n- id: terminal-pwsh\n  name: '@deepseek-ai/dsh-terminal-bash'\n`
-  const out = transformPresetForWsl(source, SHELL, FS, { relayPath: RELAY, nodePath: NODE, sandboxPath: SANDBOX, bashPath: BASH, terminalTool: TERMINAL, mode: 'pty' })
-  assert.equal((out.match(/id: persistent-bash/g) ?? []).length, 1, 'exactly one persistent-bash row')
-  assert.equal((out.match(/id: persistent-shell/g) ?? []).length, 1, 'exactly one persistent-shell group')
-  assert.ok(!out.includes('terminal-pwsh'), 'the source terminal row is dropped')
+  const source = [standard, row('persistent-bash', '', 'tool-bash-persistent'), row('terminal-pwsh', '', 'terminal-bash')].join('\n')
+  const out = transform(source + '\n', pty)
+  count(out, /id: persistent-bash/g)
+  count(out, /id: persistent-shell/g)
+  absent(out, 'terminal-pwsh')
 })
-
 test('without relay paths the world keeps its previous shape', () => {
-  const out = transformPresetForWsl(STANDARD_LIKE, SHELL, FS)
-  assert.ok(!out.includes('terminal-wsl'), 'no PTY backend row')
-  assert.ok(!out.includes('persistent-bash'), 'no persistent tool row')
-  // A host whose terminal stack cannot allocate a PTY on this platform (the
-  // 0.1.0-rc.7 window-inspection gap) must still get a working shell tool, which
-  // is what the one-shot row is: every command runs through this plugin's own
-  // `ctx.shell` provider, never through the host PTY seam.
-  assert.ok(out.includes("      name: '@deepseek-ai/dsh-tool-bash'"), 'the one-shot bash tool is mounted instead')
-  assert.equal((out.match(/name: '@deepseek-ai\/dsh-tool-bash('|-persistent')/g) ?? []).length, 1,
-    'exactly one bash-capable row, never both')
-  assert.ok(!out.includes('sandbox: true'), 'no sandbox realm is needed without the PTY backend')
+  const out = transform(standard)
+  absent(out, 'terminal-wsl', 'persistent-bash', 'sandbox: true')
+  has(out, oneShot)
+  count(out, bashRow)
 })
-
-/** A prefab-family composition: win32-only custom bash + local fs group. */
-const PREFAB_LIKE = `- id: persona
-  name: '@deepseek-ai/dsh-persona'
-  config:
-    text: You are a helpful software engineer assistant.
-    complete: true
-    includeRuntimeContext: false
-
-- id: custom-bash
-  name: ./custom-bash.mjs
-  disabled: !!js process.platform !== 'win32'
-  config:
-    bashPath: 'C:\\Program Files\\Git\\bin\\bash.exe'
-
-- id: bootstrap-filesystem
-  name: cordis:group
-  group: true
-  isolate:
-    fs: true
-  config:
-    - id: fs-local
-      name: '@deepseek-ai/dsh-fs-local'
-    - id: str-replace-editor
-      name: '@deepseek-ai/dsh-tool-str-replace-editor'
-      config:
-        maxOutputChars: 16000
-`
-
 test('third-party transform drops the extra host execution-world rows', () => {
-  const out = transformPresetForWsl(PREFAB_LIKE, SHELL, FS)
-  assert.ok(!out.includes('custom-bash'), 'custom-bash dropped (would double-register bash)')
-  assert.ok(!out.includes('bootstrap-filesystem'), 'bootstrap-filesystem dropped (host-local fs)')
+  const out = transform(prefab)
+  absent(out, 'custom-bash', 'bootstrap-filesystem')
   assert.ok(!/name: '\.\/custom-bash\.mjs'/.test(out), 'custom-bash row file not referenced')
-  assert.ok(out.includes('- id: wsl-world'), 'wsl realm injected')
-  assert.ok(out.includes('str-replace-editor'), 'editor re-injected over the WSL fs')
-  const bashRegistrants = out.match(/name: '@deepseek-ai\/dsh-tool-bash'/g)?.length ?? 0
-  assert.equal(bashRegistrants, 1, 'exactly one bash tool registration')
+  has(out, world, 'str-replace-editor')
+  count(out, /name: '@deepseek-ai\/dsh-tool-bash'/g)
 })
-
 test('a top-level editor is replaced instead of registered twice', () => {
-  const out = transformPresetForWsl(`- id: str-replace-editor
-  name: '@deepseek-ai/dsh-tool-str-replace-editor'
-`, SHELL, FS)
-  const editorRegistrants = out.match(/name: '@deepseek-ai\/dsh-tool-str-replace-editor'/g)?.length ?? 0
-  assert.equal(editorRegistrants, 1)
+  count(transform(compose(row('str-replace-editor', '', 'tool-str-replace-editor'))), editorRow)
 })
-
-/** The same editor row under the id a newer release row set uses. */
 test('a tool-str-replace-editor row is replaced too', () => {
-  const out = transformPresetForWsl(`- id: persona
-  name: '@deepseek-ai/dsh-persona'
-  config:
-    text: You are a coding agent.
-
-- id: tool-str-replace-editor
-  name: '@deepseek-ai/dsh-tool-str-replace-editor'
-  config:
-    maxOutputChars: 16000
-`, SHELL, FS)
+  const out = transform(compose(plain, row('tool-str-replace-editor', 'maxOutputChars: 16000')))
   assert.ok(!/^- id: tool-str-replace-editor$/m.test(out), 'source editor row dropped')
-  const editorRegistrants = out.match(/name: '@deepseek-ai\/dsh-tool-str-replace-editor'/g)?.length ?? 0
-  assert.equal(editorRegistrants, 1, 'exactly one editor registration')
+  count(out, editorRow)
 })
-
-/** A preset a user copied out of a generated variant and edited. */
-const COPIED_VARIANT_LIKE = `- id: persona
-  name: '@deepseek-ai/dsh-persona'
-  config:
-    text: You are a coding agent.
-
-- id: wsl-world
-  name: cordis:group
-  group: true
-  isolate:
-    shell: true
-    fs: true
-  config:
-    - id: shell-wsl
-      name: 'D:/old-install/lib/shell.js'
-
-    - id: fs-wsl
-      name: 'D:/old-install/lib/fs.js'
-
-    - id: tool-bash
-      name: '@deepseek-ai/dsh-tool-bash'
-
-    - id: tool-fs
-      name: '@deepseek-ai/dsh-tool-fs'
-
-    - id: str-replace-editor
-      name: '@deepseek-ai/dsh-tool-str-replace-editor'
-      config:
-        maxOutputChars: 16000
-
-- id: their-own-tool
-  name: '@me/dsh-their-own-tool'
-`
-
 test('a copied variant is re-worlded instead of carrying two world groups', () => {
-  const out = transformPresetForWsl(COPIED_VARIANT_LIKE, SHELL, FS)
-  const groups = out.match(/^- id: wsl-world$/gm)?.length ?? 0
-  assert.equal(groups, 1, 'exactly one world group')
-  assert.ok(!out.includes('D:/old-install'), 'the stale world is replaced, not kept')
-  assert.ok(out.includes(`name: '${SHELL}'`), 'the fresh shell provider is the one mounted')
-  assert.ok(out.includes(`name: '${FS}'`), 'the fresh fs provider is the one mounted')
-  assert.ok(out.includes('- id: their-own-tool'), 'the user row survives')
-  const editorRegistrants = out.match(/name: '@deepseek-ai\/dsh-tool-str-replace-editor'/g)?.length ?? 0
-  assert.equal(editorRegistrants, 1, 'the editor is mounted once')
+  const out = transform(copied)
+  count(out, /^- id: wsl-world$/gm)
+  absent(out, 'D:/old-install')
+  has(out, provider(SHELL), provider(FS), '- id: their-own-tool')
+  count(out, editorRow)
 })
-
 test('a renamed copy of the world group is recognized by its providers', () => {
-  const renamed = COPIED_VARIANT_LIKE.replace('- id: wsl-world', '- id: my-wsl-world')
-  const out = transformPresetForWsl(renamed, SHELL, FS)
-  assert.ok(!out.includes('my-wsl-world'), 'the copied group is dropped whatever its id')
-  assert.equal(out.match(/^- id: wsl-world$/gm)?.length ?? 0, 1, 'one world group injected')
-  assert.ok(!out.includes('D:/old-install'), 'no stale provider path left')
+  const out = transform(copied.replace(world, '- id: my-wsl-world'))
+  absent(out, 'my-wsl-world', 'D:/old-install')
+  count(out, /^- id: wsl-world$/gm)
 })
-
 test('a repeated top-level row id is reduced to one', () => {
-  const duplicated = `- id: persona
-  name: '@deepseek-ai/dsh-persona'
-  config:
-    text: You are a coding agent.
-
-- id: tool-bash
-  name: '@deepseek-ai/dsh-tool-bash'
-
-- id: tool-bash
-  name: '@deepseek-ai/dsh-tool-bash'
-
-- id: agent-instructions
-  name: '@deepseek-ai/dsh-agent-instructions'
-
-- id: agent-instructions
-  name: '@deepseek-ai/dsh-agent-instructions'
-  config:
-    maxBytes: 4096
-`
-  const out = transformPresetForWsl(duplicated, SHELL, FS)
-  const ids = [...out.matchAll(/^- id: ([A-Za-z0-9_.-]+)$/gm)].map((m) => m[1])
-  const repeated = ids.filter((id, index) => ids.indexOf(id) !== index)
-  assert.deepEqual(repeated, [], 'no duplicate top-level id survives')
-  assert.equal(ids.filter((id) => id === 'agent-instructions').length, 1, 'the first row of a repeated id wins')
+  const out = transform(compose(plain, row('tool-bash'), row('tool-bash'),
+    row('agent-instructions'), row('agent-instructions', 'maxBytes: 4096')))
+  const ids = [...out.matchAll(/^- id: ([A-Za-z0-9_.-]+)$/gm)].map(m => m[1])
+  assert.deepEqual(ids.filter((id, i) => ids.indexOf(id) !== i), [], 'no duplicate top-level id survives')
+  assert.equal(ids.filter(id => id === 'agent-instructions').length, 1, 'the first row of a repeated id wins')
 })
 
-/** The v0.1.3-alpha.2+ persona shape: an inline `suffix` plus a folded `prefix`. */
-const SUFFIX_PREFIX_LIKE = `- id: persona
-  name: '@deepseek-ai/dsh-persona'
-  config:
-    suffix: Your working directory is {{cwd}}.
-    prefix: >-
-      You are a coding agent powered by the {{model}} model.
-
-- id: tool-bash
-  name: '@deepseek-ai/dsh-tool-bash'
-`
-
+const inline = 'suffix: ' + suffix
 test('v0.1.3+ persona shape: the note joins the inline suffix sentence', () => {
-  const out = transformPresetForWsl(SUFFIX_PREFIX_LIKE, SHELL, FS)
-  assert.match(
-    out,
-    /suffix: >-\n {6}Your working directory is \{\{cwd\}\}\.\n {6}Your working directory is inside a WSL/,
-    'inline suffix folded into a block scalar carrying the note',
-  )
-  assert.ok(out.includes('prefix: >-\n      You are a coding agent'), 'prefix left untouched')
-  assert.ok(out.indexOf('inside a WSL') < out.indexOf('prefix: >-'), 'note landed in the suffix, not the prefix')
+  const prefix = folded('prefix', 'You are a coding agent powered by the {{model}} model.')
+  const out = transform(compose(persona(inline + '\n' + prefix), row('tool-bash')))
+  assert.match(out, /suffix: >-\n {6}Your working directory is \{\{cwd\}\}\.\n {6}Your working directory is inside a WSL/,
+    'inline suffix folded into a block scalar carrying the note')
+  has(out, 'prefix: >-\n      You are a coding agent')
+  assert.ok(out.indexOf('inside a WSL') < out.indexOf('prefix: >-'), 'note must land in the suffix')
 })
-
 test('v0.1.3+ persona shape: a folded suffix block takes the note as a sibling line', () => {
-  const out = transformPresetForWsl(`- id: persona
-  name: '@deepseek-ai/dsh-persona'
-  config:
-    suffix: >-
-      Your working directory is {{cwd}}.
-    prefix: >-
-      You are a coding agent.
-`, SHELL, FS)
-  assert.match(
-    out,
-    /suffix: >-\n {6}Your working directory is \{\{cwd\}\}\.\n {7}Your working directory is inside a WSL/,
-    'note appended inside the folded suffix',
-  )
-  assert.equal(out.match(/suffix:/g)?.length, 1, 'suffix header not duplicated')
+  const out = transform(compose(persona(folded('suffix', suffix) + '\n' + folded('prefix'))))
+  assert.match(out, /suffix: >-\n {6}Your working directory is \{\{cwd\}\}\.\n {7}Your working directory is inside a WSL/,
+    'note appended inside the folded suffix')
+  count(out, /suffix:/g)
 })
-
 test('a persona opted out of runtime context is never amended', () => {
-  const out = transformPresetForWsl(`- id: persona
-  name: '@deepseek-ai/dsh-persona'
-  config:
-    suffix: Your working directory is {{cwd}}.
-    complete: true
-`, SHELL, FS)
-  assert.ok(!out.includes('inside a WSL'), 'complete: true leaves the persona alone')
-  assert.ok(out.includes('suffix: Your working directory is {{cwd}}.'), 'suffix left verbatim')
+  const out = transform(compose(persona(inline + '\ncomplete: true')))
+  absent(out, 'inside a WSL')
+  has(out, 'suffix: Your working directory is {{cwd}}.')
 })
-
 test('a prefix-only persona is still amended', () => {
-  const out = transformPresetForWsl(`- id: persona
-  name: '@deepseek-ai/dsh-persona'
-  config:
-    prefix: >-
-      You are a coding agent.
-`, SHELL, FS)
-  assert.match(out, /prefix: >-\n {6}You are a coding agent\.\n {7}Your working directory is inside a WSL/, 'note appended to the folded prefix')
+  const out = transform(compose(persona(folded('prefix'))))
+  assert.match(out, /prefix: >-\n {6}You are a coding agent\.\n {7}Your working directory is inside a WSL/,
+    'note appended to the folded prefix')
 })
 
-/** A composition carrying the upstream local-skill provider row. */
-const SKILL_FILESYSTEM_LIKE = `- id: persona
-  name: '@deepseek-ai/dsh-persona'
-  config:
-    suffix: Your working directory is {{cwd}}.
-    prefix: >-
-      You are a coding agent.
-
-- id: skill-filesystem
-  name: '@deepseek-ai/dsh-skill-filesystem'
-
-- id: tool-jobs
-  name: '@deepseek-ai/dsh-tool-jobs'
-`
-
+// A watcher that cannot observe 9P can cause the host to withhold the entire catalog.
 test('a WSL variant turns the local skill watcher off', () => {
-  // chokidar cannot watch \\wsl.localhost\...; the provider then reports an
-  // incomplete observation and dsh-tool-skill withholds the whole catalog, so
-  // the model never learns which skills exist (issue #22 follow-up).
-  const out = transformPresetForWsl(SKILL_FILESYSTEM_LIKE, SHELL, FS)
-  assert.ok(
-    out.includes("- id: skill-filesystem\n  name: '@deepseek-ai/dsh-skill-filesystem'\n  config:\n    watch: false\n"),
-    'watcher disabled on the provider row',
-  )
-  assert.ok(out.includes('- id: tool-jobs'), 'other rows kept')
+  const out = transform(compose(persona(inline + '\n' + folded('prefix')), row('skill-filesystem'), row('tool-jobs')))
+  has(out, "- id: skill-filesystem\n  name: '@deepseek-ai/dsh-skill-filesystem'\n  config:\n    watch: false\n", '- id: tool-jobs')
 })
-
 test('the disabled watcher merges into an existing config block', () => {
-  const out = transformPresetForWsl(`- id: skill-filesystem
-  name: '@deepseek-ai/dsh-skill-filesystem'
-  config:
-    customSkillDirs:
-      - !!js "x"
-`, SHELL, FS)
-  assert.ok(out.includes('config:\n    watch: false\n    customSkillDirs:\n'), 'watch merged first, author config kept')
+  const out = transform(compose(row('skill-filesystem', 'customSkillDirs:\n  - !!js "x"')))
+  const merged = 'config:\n    watch: false\n    customSkillDirs:\n'
+  has(out, merged)
   const rows = out.split('- id: ').filter(row => row.startsWith('skill-filesystem'))
   assert.equal(rows.length, 1, 'exactly one skill-filesystem row')
-  assert.ok(rows[0]?.includes('config:\n    watch: false\n    customSkillDirs:\n'), 'single merged config key')
+  assert.ok(rows[0]?.includes(merged), 'single merged config key')
 })
-
 test('an explicit watch setting wins', () => {
-  const out = transformPresetForWsl(`- id: skill-filesystem
-  name: '@deepseek-ai/dsh-skill-filesystem'
-  config:
-    watch: true
-`, SHELL, FS)
-  assert.ok(out.includes('watch: true'), 'author value kept')
-  assert.ok(!out.includes('watch: false'), 'not overridden')
+  const out = transform(compose(row('skill-filesystem', 'watch: true')))
+  has(out, 'watch: true')
+  absent(out, 'watch: false')
 })
-
 test('the session tier mounts the pipe tool and the keyboard door, never the host tool', () => {
-  const out = transformPresetForWsl(STANDARD_LIKE, SHELL, FS,
-    { relayPath: RELAY, nodePath: NODE, sandboxPath: SANDBOX, bashPath: BASH, terminalTool: TERMINAL, terminalService: TERMINAL_SERVICE, terminalBackend: 'D:/plugin/lib/wsl-terminal-backend.js', mode: 'session' }, SEARCH, 'D:/plugin/lib/wsl-jobs.js')
-  assert.ok(out.includes(`- id: bash-wsl\n      name: '${BASH}'`), 'our bash tool row is mounted')
-  assert.ok(!out.includes('dsh-tool-bash-persistent'), 'the host persistent tool is gone — it is the thing that hangs')
-  assert.ok(!out.includes(`'@deepseek-ai/dsh-tool-bash'`), 'the one-shot bash is replaced, not added beside it')
-  assert.equal(out.match(/id: bash-wsl/g)?.length, 1, 'exactly one bash producer')
-  // The keyboard door rides the same host stack the pty tier used — registry, backend and relay —
-  // but with this plugin's tool at the keyboard instead of the host tool whose completion check hangs.
-  assert.ok(out.includes('    - id: terminal-door'), 'the door group is mounted beside the pipe shell')
-  assert.ok(out.includes('- id: terminal-wsl'), 'the door uses the host PTY backend')
+  const out = transform(standard, session, SEARCH, JOBS)
+  has(out, `- id: bash-wsl\n      name: '${session.bashPath}'`,
+    '    - id: terminal-door', '- id: terminal-wsl', provider(session.terminalService), provider(session.terminalTool),
+    'idleSilenceMs: 1200', 'quietMs: 1200')
   assert.ok(out.includes("name: 'D:/plugin/lib/wsl-terminal-backend.js'"), 'the backend binds the owner before starting the relay')
-  assert.ok(out.includes(`name: '${TERMINAL_SERVICE}'`), 'and this realm\'s fence-free terminal registry (issue #70)')
-  assert.ok(!out.includes("name: '@deepseek-ai/dsh-terminal'"), 'the host registry is not mounted in the door realm')
-  assert.ok(out.includes(`name: '${TERMINAL}'`), 'the door row points at this installation\'s tool')
-  assert.ok(out.includes('idleSilenceMs: 1200'), 'the quiet fallback is bounded (source note in variants.ts)')
-  assert.ok(out.includes('quietMs: 1200'), 'and the tool names the same number to the model')
-  assert.equal(out.match(/- id: pty\n/g)?.length, 1, 'exactly one terminals registry is provided')
+  absent(out, 'dsh-tool-bash-persistent', "'@deepseek-ai/dsh-tool-bash'", "name: '@deepseek-ai/dsh-terminal'")
+  count(out, /id: bash-wsl/g)
+  count(out, /- id: pty\n/g)
 })
-
 test('the image read rides the world group exactly once, and only when it is built', () => {
-  const JOBS_PATH = 'D:/plugin/lib/wsl-jobs.js'
-  const IMAGE = 'D:/plugin/lib/wsl-image-tool.js'
-  const withImage = transformPresetForWsl(STANDARD_LIKE, SHELL, FS, undefined, SEARCH, JOBS_PATH, IMAGE)
-  assert.ok(withImage.includes(`- id: read-image-wsl\n      name: '${IMAGE}'`), 'the world carries its own image read')
-  assert.equal(withImage.match(/- id: read-image-wsl\n/g)?.length, 1, 'exactly one answer for the name is mounted')
-  // A preset copied from a generated variant carries the row inside its own `wsl-world` group; the
-  // generator retires that group wholesale, so the copy must not leave a second image row behind.
-  const copied = transformPresetForWsl(COPIED_VARIANT_LIKE, SHELL, FS, undefined, undefined, undefined, IMAGE)
-  assert.equal(copied.match(/- id: read-image-wsl\n/g)?.length, 1, 'a copied world contributes no second image row')
-  // No path means no row: a build-less installation must not mount a row that names nothing.
-  const without = transformPresetForWsl(STANDARD_LIKE, SHELL, FS, undefined, SEARCH, JOBS_PATH)
-  assert.ok(!without.includes('read-image-wsl'), 'no imagePath emits no row')
+  const out = transform(standard, undefined, SEARCH, JOBS, IMAGE)
+  has(out, `- id: read-image-wsl\n      name: '${IMAGE}'`)
+  count(out, /- id: read-image-wsl\n/g)
+  count(transform(copied, undefined, undefined, undefined, IMAGE), /- id: read-image-wsl\n/g)
+  absent(transform(standard, undefined, SEARCH, JOBS), 'read-image-wsl')
 })
-
 test('the pty tier still reaches the host stack when asked for', () => {
-  const out = transformPresetForWsl(STANDARD_LIKE, SHELL, FS,
-    { relayPath: RELAY, nodePath: NODE, sandboxPath: SANDBOX, bashPath: BASH, terminalTool: TERMINAL, mode: 'pty' }, SEARCH, 'D:/plugin/lib/wsl-jobs.js')
-  assert.ok(out.includes('dsh-tool-bash-persistent'), 'the escape hatch keeps the old tier reachable')
-  assert.ok(out.includes(`shellPath: '${NODE}'`), 'the relay interpreter is still handed to the backend')
-  assert.ok(!out.includes('id: bash-wsl'), 'and our tool is not mounted alongside it')
+  const out = transform(standard, pty, SEARCH, JOBS)
+  has(out, 'dsh-tool-bash-persistent', `shellPath: '${pty.nodePath}'`)
+  absent(out, 'id: bash-wsl')
 })
-
-/**
- * Issue #87 locks. The byte assertions above pin the appended sentence, so they go red
- * if `{{cwd}}` itself comes back. These two catch the general shape instead: any `{{…}}`
- * group this transform introduces, from any constant, on any persona shape. A persona is
- * a template - `dsh-system-prompt` resolves every group against the variables registered
- * for that assembly and throws before the first model request when one is missing, and
- * the persona section sits at order 0, so one stray group takes the whole session down.
- */
-
-/** Persona shapes whose own text carries no `{{`, so any group in the output is ours. */
-const BARE_PERSONA_SHAPES: [string, string][] = [
-  ['inline suffix', `- id: persona
-  name: '@deepseek-ai/dsh-persona'
-  config:
-    suffix: You are a coding agent.
-`],
-  ['folded suffix and prefix', `- id: persona
-  name: '@deepseek-ai/dsh-persona'
-  config:
-    suffix: >-
-      You are a coding agent.
-    prefix: >-
-      Keep going.
-`],
-  ['folded prefix only', `- id: persona
-  name: '@deepseek-ai/dsh-persona'
-  config:
-    prefix: >-
-      You are a coding agent.
-`],
-  ['legacy text block', `- id: persona
-  name: '@deepseek-ai/dsh-persona'
-  config:
-    text: >-
-      You are a coding agent.
-`],
-]
-
 test('the appended WSL note introduces no prompt variable', () => {
-  for (const [label, source] of BARE_PERSONA_SHAPES) {
-    const out = transformPresetForWsl(source, SHELL, FS)
-    // The control under the control: with nothing appended the scan below would have no
-    // object and pass for the wrong reason, which is exactly how issue #22 hid.
-    assert.ok(out.includes('inside a WSL'), `${label}: the note was never appended, so the group scan has no object`)
-    assert.ok(!out.includes('{{'), `${label}: the note added a {{…}} group to a persona that had none, and the host resolves it against a registry this plugin does not own`)
+  for (const [label, config] of [
+    ['inline suffix', 'suffix: ' + sentence],
+    ['folded suffix and prefix', folded('suffix') + '\n' + folded('prefix', 'Keep going.')],
+    ['folded prefix only', folded('prefix')], ['legacy text block', folded('text')],
+  ] as const) {
+    const out = transform(compose(persona(config)))
+    assert.ok(out.includes('inside a WSL'), `${label}: the note was never appended`)
+    assert.ok(!out.includes('{{'), `${label}: introduced a prompt variable the host must resolve`)
   }
 })
-
-/** Every complete `{{name}}` group of a composition, in order of appearance. */
-const promptGroups = (text: string) => text.match(/\{\{[A-Za-z_][A-Za-z0-9_]*\}\}/g) ?? []
-
 test('the transform adds no reference occurrence the source did not carry', () => {
-  const out = transformPresetForWsl(STANDARD_LIKE, SHELL, FS)
-  // The source's own {{model}} and {{cwd}} are legitimate template input and stay verbatim;
-  // what must not move is their count. Re-adding a group to PERSONA_APPEND turns this red by
-  // one occurrence - the half the byte assertions cannot see, because they only know cwd.
-  assert.deepEqual(promptGroups(out), promptGroups(STANDARD_LIKE), 'the variant carries exactly the references the source carried')
+  const promptGroups = (text: string) => text.match(/\{\{[A-Za-z_][A-Za-z0-9_]*\}\}/g) ?? []
+  assert.deepEqual(promptGroups(transform(standard)), promptGroups(standard), 'keep exactly the source references')
 })
 
-/** The standard-like source plus the delegation row every shipped mode carries (issue #60). */
-const STANDARD_LIKE_WITH_DELEGATION = `${STANDARD_LIKE}
-- id: subagent
-  name: '@deepseek-ai/dsh-tool-subagent'
-  modelSelectionSettings: true
-`
-
+const delegation = standard + '\n' + row('subagent', '', 'tool-subagent') + '\n  modelSelectionSettings: true\n'
+const personaName = "name: '@deepseek-ai/dsh-persona'"
+const agentName = "name: '@deepseek-ai/dsh-tool-subagent'"
 test('the copied delegation row is kept verbatim when the transform is not told to drop it', () => {
-  const out = transformPresetForWsl(STANDARD_LIKE_WITH_DELEGATION, SHELL, FS)
-  assert.ok(out.includes("name: '@deepseek-ai/dsh-tool-subagent'"), 'the row vanished without the option, so the default behaviour changed')
-  assert.ok(out.includes('modelSelectionSettings: true'), 'the row was kept but mutilated')
+  has(transform(delegation), "name: '@deepseek-ai/dsh-tool-subagent'", 'modelSelectionSettings: true')
 })
-
 test('on a gate-less host the delegation row is dropped instead of duplicated', () => {
-  const out = transformPresetForWsl(STANDARD_LIKE_WITH_DELEGATION, SHELL, FS, undefined, undefined, undefined, undefined, { dropSubagentDelegation: true })
-  assert.ok(!out.includes('dsh-tool-subagent'), 'the variant still mounts a second live tool-subagent composition')
-  // The drop takes the whole row and nothing else: the row's own config keys cannot survive as
-  // strays, and the rows around it keep their shapes.
-  assert.ok(!out.includes('modelSelectionSettings'), 'the dropped row left its config key behind as a stray')
-  assert.ok(out.includes("name: '@deepseek-ai/dsh-persona'"), 'the drop took a neighbouring row with it')
-  assert.ok(out.includes('- id: wsl-world'), 'the world group is gone')
+  const out = dropDelegation(delegation)
+  absent(out, 'dsh-tool-subagent', 'modelSelectionSettings')
+  has(out, personaName, world)
 })
-
-test('a group that nests the package name is dropped whole on a gate-less host', () => {
-  const source = `- id: some-group
-  name: cordis:group
-  group: true
-  config:
-      - id: nested
-        name: '@deepseek-ai/dsh-tool-subagent'
-
-- id: persona
-  name: '@deepseek-ai/dsh-persona'
-  config:
-    text: You are a coding agent.
-`
-  const out = transformPresetForWsl(source, SHELL, FS, undefined, undefined, undefined, undefined, { dropSubagentDelegation: true })
-  assert.ok(!out.includes('- id: some-group'), 'the nested delegation mount leaked into a gate-less variant')
-  assert.ok(out.includes("name: '@deepseek-ai/dsh-persona'"), 'the drop took a neighbouring row with it')
+const groupHeader = '- id: some-group\n  name: cordis:group\n  group: true\n  config:'
+for (const [title, nested, sibling] of [
+  ['a group that nests the package name is dropped whole on a gate-less host', `\n      - id: nested\n        ${agentName}`, plain],
+  ['nested delegation is dropped when name precedes id and config carries an anchor', ` &rows\n      - ${agentName}\n        id: nested`, row('persona')],
+] as const) test(title, () => {
+  const out = dropDelegation(compose(groupHeader + nested, sibling))
+  absent(out, '- id: some-group')
+  has(out, personaName)
 })
-
-test('nested delegation is dropped when name precedes id and config carries an anchor', () => {
-  const source = `- id: some-group
-  name: cordis:group
-  group: true
-  config: &rows
-      - name: '@deepseek-ai/dsh-tool-subagent'
-        id: nested
-
-- id: persona
-  name: '@deepseek-ai/dsh-persona'
-`
-  const out = transformPresetForWsl(source, SHELL, FS, undefined, undefined, undefined, undefined, { dropSubagentDelegation: true })
-  assert.ok(!out.includes('- id: some-group'), 'key order or a config anchor hid the nested delegation mount')
-  assert.ok(out.includes("name: '@deepseek-ai/dsh-persona'"), 'the drop took a neighbouring row with it')
-})
-
 test('ordinary plugin config arrays inside a loader group are not treated as mounts', () => {
-  const source = `- id: some-group
-  name: cordis:group
-  group: true
-  config:
+  const source = `${groupHeader}
       - id: ordinary
         name: '@me/ordinary'
         config:
-          - name: '@deepseek-ai/dsh-tool-subagent'
+          - ${agentName}
             value: data
 `
-  const out = transformPresetForWsl(source, SHELL, FS, undefined, undefined, undefined, undefined, { dropSubagentDelegation: true })
-  assert.ok(out.includes('- id: some-group'), 'an ordinary config array was mistaken for a loader child row')
+  has(dropDelegation(source), '- id: some-group')
 })
-
 test('ordinary config that mentions the package name is not treated as a mount', () => {
   const source = `- id: ordinary
   name: '@me/ordinary'
   config:
-    name: '@deepseek-ai/dsh-tool-subagent'
+    ${agentName}
     text: |
-      name: '@deepseek-ai/dsh-tool-subagent'
+      ${agentName}
 `
-  const out = transformPresetForWsl(source, SHELL, FS, undefined, undefined, undefined, undefined, { dropSubagentDelegation: true })
-  assert.ok(out.includes('- id: ordinary'), 'ordinary config was dropped for a package-name mention')
+  has(dropDelegation(source), '- id: ordinary')
 })
-
 test('withoutSubagentDelegation drops nested groups whole and preserves ordinary config', () => {
   const rows = [
     { id: 'ordinary', name: '@me/ordinary', config: { name: '@deepseek-ai/dsh-tool-subagent' } },
@@ -732,23 +335,18 @@ test('withoutSubagentDelegation drops nested groups whole and preserves ordinary
 })
 
 test('hostLacksSubagentGate is keyed to the release that removed the defect, and fails closed', () => {
-  // Releases that still carry the ungated `agent/created` install path (measured: 0.2.1-rc.5 has
-  // all four removed identifiers; see SUBAGENT_GATE_RELEASE).
   assert.equal(hostLacksSubagentGate('0.2.0-rc.1'), true)
   assert.equal(hostLacksSubagentGate('0.2.1-rc.2'), true)
   assert.equal(hostLacksSubagentGate('0.2.1-rc.5'), true)
   assert.equal(hostLacksSubagentGate('0.2.2-alpha.1'), true, 'one prerelease before the fix')
   assert.equal(hostLacksSubagentGate('0.2.2-alpha.1+build.7'), true, 'build metadata does not move a prerelease past the fix')
-  // The fix, and every release after it.
   assert.equal(hostLacksSubagentGate('0.2.2-alpha.2'), false, 'the release that removed the defect')
   assert.equal(hostLacksSubagentGate('0.2.2-rc.1'), false)
   assert.equal(hostLacksSubagentGate('0.2.2-rc.5'), false)
   assert.equal(hostLacksSubagentGate('0.3.0'), false, 'a future family with the gate keeps its delegation row')
-  // Fail-closed: an unreadable host keeps the historical, session-safe behaviour.
   assert.equal(hostLacksSubagentGate(undefined), true, 'an unreadable host version must strip, not brick sessions')
   assert.equal(hostLacksSubagentGate('garbage'), true, 'a malformed host version must fail closed')
   assert.equal(hostLacksSubagentGate(123 as unknown as string), true, 'a non-string runtime version must fail closed')
-  // A prerelease still sorts before its own release, so the boundary is not just a string prefix.
   assert.equal(hostLacksSubagentGate('0.2.2-rc.1'), false)
   assert.equal(hostLacksSubagentGate('0.2.2'), false)
 })

@@ -1,52 +1,32 @@
-/**
- * Unit tests for the pure path-translation core. Run with
- * `node --import tsx/esm --test tests/paths.test.ts` from the plugin directory.
- */
-
+// Keep literal Windows and Linux spellings independent of the converters.
+// Each group still runs as its own test, including both UNC providers.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  assertShareSpellable,
-  canonicalWindowsPath,
-  isAbsoluteLinuxPath,
-  isValidWslUsername,
-  isWindowsPathShaped,
-  isWslUnc,
-  joinUnc,
-  mntToWindowsPath,
-  normalizeLinuxPath,
-  parseWslUnc,
-  uncToLinux,
-  windowsToMntPath,
+  assertShareSpellable, canonicalWindowsPath, isAbsoluteLinuxPath, isValidWslUsername,
+  isWindowsPathShaped, isWslUnc, joinUnc, mntToWindowsPath, normalizeLinuxPath,
+  parseWslUnc, uncToLinux, windowsToMntPath,
 } from '../src/shared/paths.ts'
 
-test('parseWslUnc accepts the WSL2 localhost form', () => {
-  assert.deepEqual(parseWslUnc('\\\\wsl.localhost\\Ubuntu\\home\\me\\proj'), {
-    distro: 'Ubuntu',
-    linuxPath: '/home/me/proj',
+function examples<T>(title: string, convert: (input: string) => T, rows: [string, T][]) {
+  test(title, () => {
+    for (const [input, expected] of rows) {
+      assert.equal(convert(input), expected, `${convert.name}(${JSON.stringify(input)})`)
+    }
   })
-})
+}
 
-test('parseWslUnc accepts the legacy wsl$ interop form', () => {
-  assert.deepEqual(parseWslUnc('\\\\wsl$\\Debian\\etc\\hosts'), {
-    distro: 'Debian',
-    linuxPath: '/etc/hosts',
-  })
-})
-
-test('parseWslUnc accepts forward-slash spellings', () => {
-  assert.deepEqual(parseWslUnc('//wsl.localhost/Ubuntu/var/log'), {
-    distro: 'Ubuntu',
-    linuxPath: '/var/log',
-  })
-})
-
-test('parseWslUnc maps the distribution root to "/"', () => {
-  assert.deepEqual(parseWslUnc('\\\\wsl.localhost\\Ubuntu\\'), {
-    distro: 'Ubuntu',
-    linuxPath: '/',
-  })
-})
+const local = '\\\\wsl.localhost\\Ubuntu'
+const project = local + '\\home\\me\\proj'
+const linuxProject = '/home/me/proj'
+for (const [name, input, distro, linuxPath] of [
+  ['accepts the WSL2 localhost form', project, 'Ubuntu', linuxProject],
+  ['accepts the legacy wsl$ interop form', '\\\\wsl$\\Debian\\etc\\hosts', 'Debian', '/etc/hosts'],
+  ['accepts forward-slash spellings', '//wsl.localhost/Ubuntu/var/log', 'Ubuntu', '/var/log'],
+  ['maps the distribution root to "/"', local + '\\', 'Ubuntu', '/'],
+] as const) {
+  test('parseWslUnc ' + name, () => assert.deepEqual(parseWslUnc(input), { distro, linuxPath }))
+}
 
 test('parseWslUnc rejects non-WSL paths', () => {
   for (const bad of ['C:\\work', '\\\\server\\share\\x', '/home/me', 'wsl.localhost\\Ubuntu\\x', '']) {
@@ -54,29 +34,27 @@ test('parseWslUnc rejects non-WSL paths', () => {
   }
 })
 
-test('isWslUnc mirrors parseWslUnc', () => {
-  assert.equal(isWslUnc('\\\\wsl.localhost\\Ubuntu\\x'), true)
-  assert.equal(isWslUnc('C:\\x'), false)
-})
-
-test('uncToLinux strips the UNC prefix', () => {
-  assert.equal(uncToLinux('\\\\wsl.localhost\\Ubuntu\\home\\me\\proj'), '/home/me/proj')
-})
-
+examples('isWslUnc mirrors parseWslUnc', isWslUnc, [
+  ['\\\\wsl.localhost\\Ubuntu\\x', true],
+  ['C:\\x', false],
+])
+examples('uncToLinux strips the UNC prefix', uncToLinux, [
+  [project, linuxProject],
+])
 test('uncToLinux throws on non-WSL input', () => {
   assert.throws(() => uncToLinux('C:\\work'), /not a WSL UNC path/)
 })
 
-test('joinUnc round-trips with parseWslUnc', () => {
-  const unc = joinUnc('Ubuntu', '/home/me/proj')
-  assert.equal(unc, '\\\\wsl.localhost\\Ubuntu\\home\\me\\proj')
-  assert.deepEqual(parseWslUnc(unc), { distro: 'Ubuntu', linuxPath: '/home/me/proj' })
-})
-
-test('joinUnc maps the root to a bare distro share', () => {
-  assert.equal(joinUnc('Ubuntu', '/'), '\\\\wsl.localhost\\Ubuntu')
-  assert.deepEqual(parseWslUnc(joinUnc('Ubuntu', '/')), { distro: 'Ubuntu', linuxPath: '/' })
-})
+for (const [title, linuxPath, expected] of [
+  ['joinUnc round-trips with parseWslUnc', linuxProject, project],
+  ['joinUnc maps the root to a bare distro share', '/', local],
+] as const) {
+  test(title, () => {
+    const unc = joinUnc('Ubuntu', linuxPath)
+    assert.equal(unc, expected)
+    assert.deepEqual(parseWslUnc(joinUnc('Ubuntu', linuxPath)), { distro: 'Ubuntu', linuxPath })
+  })
+}
 
 test('joinUnc rejects non-absolute Linux paths', () => {
   assert.throws(() => joinUnc('Ubuntu', 'relative/path'), /non-absolute Linux path/)
@@ -88,25 +66,19 @@ test('joinUnc rejects separator or dot-dir distro names (UNC escape guard)', () 
   }
 })
 
-test('normalizeLinuxPath collapses slashes and trims trailing slash', () => {
-  assert.equal(normalizeLinuxPath('/home//me///proj/'), '/home/me/proj')
-  assert.equal(normalizeLinuxPath('/'), '/')
-})
-
-test('isAbsoluteLinuxPath requires a leading slash', () => {
-  assert.equal(isAbsoluteLinuxPath('/home'), true)
-  assert.equal(isAbsoluteLinuxPath('home'), false)
-  assert.equal(isAbsoluteLinuxPath('/bad\u0000'), false)
-})
+examples('normalizeLinuxPath collapses slashes and trims trailing slash', normalizeLinuxPath, [
+  ['/home//me///proj/', '/home/me/proj'],
+  ['/', '/'],
+])
+examples('isAbsoluteLinuxPath requires a leading slash', isAbsoluteLinuxPath, [
+  ['/home', true],
+  ['home', false],
+  ['/bad\u0000', false],
+])
 
 test('a path with repeated separators or a non-ASCII name maps to one canonical /mnt form', () => {
-  // Users paste paths, and a tool that doubles a separator should not produce a second spelling of the
-  // same directory: `/mnt/c//项目` and `/mnt/c/项目` became two cache keys, so the skill scan root and the
-  // workspace store disagreed about which path this is (measured 2026-10-20 while looking for the next
-  // unguarded surface).
-  //
-  // The backslash is spelled `String.fromCharCode(92)` on purpose: this file has been edited through
-  // tooling that mangles a literal escape, and a test whose input is not what it reads is worse than none.
+  // In October 2026, /mnt/c//项目 and /mnt/c/项目 produced different skill and store keys.
+  // Build backslashes by code point because editor escaping once corrupted this fixture.
   const BS = String.fromCharCode(92)
   const win = (...parts: string[]): string => parts.join(BS)
   assert.equal(windowsToMntPath(`C://项目//src`), '/mnt/c/项目/src')
@@ -119,13 +91,13 @@ test('a path with repeated separators or a non-ASCII name maps to one canonical 
   assert.equal(mntToWindowsPath('/mnt/c/用户/项目'), win('C:', '用户', '项目'))
 })
 
-test('windowsToMntPath maps drive letters under /mnt', () => {
-  assert.equal(windowsToMntPath('C:\\work\\src'), '/mnt/c/work/src')
-  assert.equal(windowsToMntPath('D:/other'), '/mnt/d/other')
-  assert.equal(windowsToMntPath('C:\\'), '/mnt/c')
-  assert.equal(windowsToMntPath('x:\\'), '/mnt/x')
-  assert.equal(windowsToMntPath('no-drive'), null)
-})
+examples('windowsToMntPath maps drive letters under /mnt', windowsToMntPath, [
+  ['C:\\work\\src', '/mnt/c/work/src'],
+  ['D:/other', '/mnt/d/other'],
+  ['C:\\', '/mnt/c'],
+  ['x:\\', '/mnt/x'],
+  ['no-drive', null],
+])
 
 test('mntToWindowsPath round-trips with windowsToMntPath', () => {
   for (const win of ['C:\\work\\src', 'D:\\', 'E:\\a b\\c']) {
@@ -142,31 +114,28 @@ test('canonicalWindowsPath unifies drive-path spellings for store keys', () => {
     assert.equal(canonicalWindowsPath(prefix + 'Work//Src\\'), 'd:\\work\\src')
     assert.equal(canonicalWindowsPath(prefix), 'd:\\')
   }
-  assert.equal(canonicalWindowsPath('D:Work'), null)
+  for (const path of ['D:Work', 'no-drive', '/home/me', local]) assert.equal(canonicalWindowsPath(path), null, path)
   assert.equal(canonicalWindowsPath('C:\\'), 'c:\\')
-  assert.equal(canonicalWindowsPath('no-drive'), null)
-  assert.equal(canonicalWindowsPath('/home/me'), null)
-  assert.equal(canonicalWindowsPath('\\\\wsl.localhost\\Ubuntu'), null)
 })
 
-test('isWindowsPathShaped classifies path values for WSLENV', () => {
-  assert.equal(isWindowsPathShaped('C:\\Users\\me'), true)
-  assert.equal(isWindowsPathShaped('\\\\wsl.localhost\\Ubuntu'), true)
-  assert.equal(isWindowsPathShaped('/home/me'), false)
-  assert.equal(isWindowsPathShaped('plain-value'), false)
-})
+examples('isWindowsPathShaped classifies path values for WSLENV', isWindowsPathShaped, [
+  ['C:\\Users\\me', true],
+  ['\\\\wsl.localhost\\Ubuntu', true],
+  ['/home/me', false],
+  ['plain-value', false],
+])
 
-test('isValidWslUsername accepts Linux-shaped usernames', () => {
-  for (const good of ['root', 'me', '_svc', 'user.name', 'user-1', 'U_2.x']) {
-    assert.equal(isValidWslUsername(good), true, `expected accept for ${JSON.stringify(good)}`)
-  }
-})
-
-test('isValidWslUsername rejects option-like or malformed usernames', () => {
-  for (const bad of ['', '-x', '1abc', 'a b', 'a/b', 'a\nb', 'x'.repeat(65), '..', '.', 'a\\b']) {
-    assert.equal(isValidWslUsername(bad), false, `expected reject for ${JSON.stringify(bad)}`)
-  }
-})
+for (const [name, accepted, samples] of [
+  ['isValidWslUsername accepts Linux-shaped usernames', true, ['root', 'me', '_svc', 'user.name', 'user-1', 'U_2.x']],
+  ['isValidWslUsername rejects option-like or malformed usernames', false, ['', '-x', '1abc', 'a b', 'a/b', 'a\nb', 'x'.repeat(65), '..', '.', 'a\\b']],
+] as const) {
+  test(name, () => {
+    for (const sample of samples) {
+      assert.equal(isValidWslUsername(sample), accepted,
+        `expected ${accepted ? 'accept' : 'reject'} for ${JSON.stringify(sample)}`)
+    }
+  })
+}
 
 test('joinUnc refuses backslashes and assertShareSpellable refuses the full Win32-illegal grammar', () => {
   assert.throws(() => joinUnc('Ubuntu', '/home/me/back\\slash.txt'), /backslash.*different file/)

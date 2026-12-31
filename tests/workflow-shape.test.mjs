@@ -1,34 +1,13 @@
-/**
- * The workflow files are checked by GitHub, and only by GitHub — which is the problem.
- *
- * A workflow that fails validation does not report a red step: the run dies at zero jobs, with no log,
- * no annotation and the run named after the file instead of the workflow. Nothing a local gate runs can
- * see that, because nothing locally reads `.github/workflows/`. It cost two frames on 2026-10-22: an
- * edit that removed a CI step left a duplicate `- name:` with no `run:` behind it, and every push on the
- * branch failed instantly while the local buckets — including the one that step had just run — stayed
- * green.
- *
- * So this file reads the workflows as data and asserts the three shapes that are silently fatal:
- *
- *   1. **every step runs something** — `run:` or `uses:`. A step with only a name is valid YAML and
- *      invalid Actions, which is exactly why a YAML parser alone would have passed the broken file.
- *   2. **every `npm run <script>` a step names exists in the manifest** — the other half of the same
- *      accident: deleting a script and leaving the step behind, or the reverse.
- *   3. **every check script the repository offers is accounted for** — either a workflow runs it, or it
- *      is in `MAINTAINER_ONLY` below with the reason it stays off CI. A gate nobody wired in is how
- *      coverage quietly becomes fiction.
- *
- * Static: no boot, no network, no host package (`js-yaml` is a declared dependency, read only).
- * Node ≥ 24.
- */
+// A malformed workflow can die before GitHub creates a job or annotation.
+// A duplicate name without a run or uses (2026-10-22) even parsed as YAML. Read the workflows
+// offline, check the step shape, and check the npm wiring in both directions.
+// Manual gates need a reason below, including known gaps such as docs-claims.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { readdirSync } from 'node:fs'
+import { join } from 'node:path'
 import yaml from 'js-yaml'
-
-const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+import { json, read, root } from '../scripts/gate-files.mjs'
 
 /**
  * Scripts a maintainer runs by hand, each with the reason it is not on CI. An unexplained orphan is the
@@ -57,42 +36,37 @@ const RUNS_INSIDE_A_BUCKET = {
   'test:profile': '`test:host-seams` runs `tests/host-profile-isolation.mjs` on nightly; the named script is the local spelling.',
 }
 
-/** Every npm script the manifest offers. */
-function manifestScripts() {
-  return JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')).scripts
-}
-
-/** The parsed workflows keyed by file name. */
-function workflows() {
-  const dir = join(repoRoot, '.github', 'workflows')
-  return readdirSync(dir)
-    .filter(name => name.endsWith('.yml') || name.endsWith('.yaml'))
-    .map(name => ({ name, doc: yaml.load(readFileSync(join(dir, name), 'utf8')) }))
-}
-
-/** Every step across jobs, as `{ workflow, job, step }`. */
-function steps() {
-  const out = []
-  for (const { name, doc } of workflows()) {
-    for (const [job, spec] of Object.entries(doc.jobs ?? {})) {
-      for (const step of spec.steps ?? []) out.push({ workflow: name, job, step })
-    }
+const scripts = json('package.json').scripts
+const dir = join(root, '.github', 'workflows')
+const workflows = new Map()
+const jobs = []
+const steps = []
+for (const name of readdirSync(dir).filter(name => /\.ya?ml$/.test(name))) {
+  const doc = yaml.load(read(join(dir, name)))
+  workflows.set(name, doc)
+  for (const [id, spec] of Object.entries(doc.jobs ?? {})) {
+    const where = name + '#' + id
+    jobs.push({ where, spec })
+    for (const step of spec.steps ?? []) steps.push({ where, step })
   }
-  return out
 }
+
+const commands = steps.filter(({ step }) => typeof step.run === 'string')
+const npmCalls = commands.flatMap(({ where, step }) =>
+  Array.from(step.run.matchAll(/npm(?:\.cmd)? run ([A-Za-z0-9:_-]+)/g), ([, name]) => ({ where, name })))
 
 test('nightly reads the checked-out bundle before installation, with Windows replay', () => {
-  const jobs = workflows().find(w => w.name === 'acceptance-nightly.yml').doc.jobs
-  const core = workflows().find(w => w.name === 'ci.yml').doc.jobs
-  const l0 = readFileSync(join(repoRoot, 'acceptance/run-l0.mjs'), 'utf8')
+  const nightly = workflows.get('acceptance-nightly.yml').jobs
+  const core = workflows.get('ci.yml').jobs
+  const l0 = read('acceptance/run-l0.mjs')
   assert.ok(core['acceptance-l0'].steps.some(s => s.run === 'node acceptance/run-l0.mjs'))
   assert.ok(l0.includes('scripts/verify-artifact-identity.mjs'))
   assert.ok(l0.includes('scripts/verify-install.mjs'))
   assert.ok(core['runtime-tests'].steps.some(s => s.run === 'node scripts/typecheck-gate.mjs --strict'))
-  const replay = jobs['replay-heartbeat']
+  const replay = nightly['replay-heartbeat']
   assert.match(replay['runs-on'], /^windows-/)
   assert.ok(replay.steps.some(s => s.run?.includes('test:replay -- --strict --json')))
-  const names = jobs['compat-wsl-matrix'].steps.map(s => s.uses ?? s.run)
+  const names = nightly['compat-wsl-matrix'].steps.map(s => s.uses ?? s.run)
   const order = ['actions/checkout@', 'actions/setup-node@', 'node scripts/verify-lib-sync.mjs --check-only', 'npm ci']
   const valid = steps => order.every((prefix, i) => steps[i]?.startsWith(prefix))
   assert.ok(valid(names))
@@ -101,58 +75,45 @@ test('nightly reads the checked-out bundle before installation, with Windows rep
 })
 
 test('every CI step actually runs something', () => {
-  const all = steps()
-  assert.ok(all.length >= 20, `read ${all.length} steps across the workflows — the reader is not seeing them`)
-  const hollow = all
-    .filter(entry => entry.step.run === undefined && entry.step.uses === undefined)
-    .map(entry => `${entry.workflow}#${entry.job}: "${entry.step.name ?? '(unnamed)'}"`)
+  assert.ok(steps.length >= 20, `read ${steps.length} steps across the workflows — the reader is not seeing them`)
+  const hollow = steps
+    .filter(({ step }) => step.run === undefined && step.uses === undefined)
+    .map(({ where, step }) => `${where}: "${step.name ?? '(unnamed)'}"`)
   assert.deepEqual(hollow, [], `steps with a name but neither run: nor uses: — GitHub rejects the whole file:\n  ${hollow.join('\n  ')}`)
 })
 
 test('a step never names an npm script the manifest does not offer', () => {
-  const offered = manifestScripts()
-  const missing = []
-  for (const { workflow, job, step } of steps()) {
-    if (typeof step.run !== 'string') continue
-    for (const match of step.run.matchAll(/npm run ([A-Za-z0-9:_-]+)/g)) {
-      if (offered[match[1]] === undefined) missing.push(`${workflow}#${job}: npm run ${match[1]}`)
-    }
-  }
+  const missing = npmCalls.filter(({ name }) => scripts[name] === undefined)
+    .map(({ where, name }) => `${where}: npm run ${name}`)
   assert.deepEqual(missing, [], `CI would die on a script that does not exist:\n  ${missing.join('\n  ')}`)
 })
 
 test('every check script is either on CI or declared as a maintainer act', () => {
-  const inCi = new Set()
-  for (const { step } of steps()) {
-    if (typeof step.run === 'string') for (const m of step.run.matchAll(/npm run ([A-Za-z0-9:_-]+)/g)) inCi.add(m[1])
-    if (typeof step.run === 'string') for (const m of step.run.matchAll(/node (?:--[\w=-]+ )*([\w./-]+\.(?:mjs|ts|sh))/g)) inCi.add(m[1])
+  const inCi = new Set(npmCalls.map(call => call.name))
+  for (const { step } of commands) {
+    for (const m of step.run.matchAll(/node (?:--[\w=-]+ )*([\w./-]+\.(?:mjs|ts|sh))/g)) inCi.add(m[1])
   }
-  const scriptText = name => `${manifestScripts()[name]}`
-  const unaccounted = Object.keys(manifestScripts())
+  const unaccounted = Object.keys(scripts)
     .filter(name => /^(test|verify|lint|release|ci)[:_]/.test(name) || name === 'typecheck')
     .filter(name => !inCi.has(name))
-    .filter(name => !inCi.has(scriptText(name).replace(/^node (?:--[\w=-]+ )*/, '')))
+    .filter(name => !inCi.has(scripts[name].replace(/^node (?:--[\w=-]+ )*/, '')))
     .filter(name => MAINTAINER_ONLY[name] === undefined && RUNS_INSIDE_A_BUCKET[name] === undefined)
   assert.deepEqual(unaccounted, [], `scripts nothing runs and nothing explains:\n  ${unaccounted.join('\n  ')}`)
-  const stale = Object.keys(MAINTAINER_ONLY).filter(name => manifestScripts()[name] === undefined)
+  const stale = Object.keys(MAINTAINER_ONLY).filter(name => scripts[name] === undefined)
   assert.deepEqual(stale, [], `MAINTAINER_ONLY declares scripts the manifest no longer offers: ${stale.join(', ')}`)
 })
 
 test('job-level env never uses the step-only runner context', () => {
   // GitHub rejects this at zero jobs (measured on run 51365843137); js-yaml alone accepts it.
-  const offenders = []
-  for (const { name, doc } of workflows()) {
-    for (const [job, spec] of Object.entries(doc.jobs ?? {})) {
-      if (JSON.stringify(spec.env ?? {}).includes('runner.')) offenders.push(`${name}#${job}`)
-    }
-  }
+  const offenders = jobs.filter(({ spec }) => JSON.stringify(spec.env ?? {}).includes('runner.'))
+    .map(({ where }) => where)
   assert.deepEqual(offenders, [], `jobs.*.env references runner.* (unrecognized named-value on GitHub):\n${offenders.join(', ')}`)
 })
 
 test('the workflow that publishes the package still gates on the two readings', () => {
-  const release = workflows().find(entry => entry.name === 'release.yml')
+  const release = workflows.get('release.yml')
   assert.ok(release !== undefined, 'release.yml disappeared — the readings gate has no home then')
-  const body = JSON.stringify(release.doc)
+  const body = JSON.stringify(release)
   for (const needed of ['test:contract', 'test:readings', 'install-pinned.mjs']) {
     assert.ok(body.includes(needed), `the publish job no longer runs ${needed}`)
   }

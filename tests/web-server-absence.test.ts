@@ -3,18 +3,19 @@ import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { apply } from '../src/index.ts'
 
+function warningsDuring(run: () => void) {
+  const lines: string[] = []
+  const original = console.warn
+  console.warn = (...args) => lines.push(args.map(String).join(' '))
+  try { run() } finally { console.warn = original }
+  return lines
+}
+
 test('a host without webServer loads cleanly, names the skipped route, and keeps other registrations', () => {
   const ctx = new Context()
   let shellEnvRegistered = 0
   ctx.provide('shellEnv', { register: () => { shellEnvRegistered += 1; return () => {} } })
-  const warnings: string[] = []
-  const originalWarn = console.warn
-  console.warn = (...args: unknown[]) => { warnings.push(args.map(String).join(' ')) }
-  try {
-    apply(ctx, {})
-  } finally {
-    console.warn = originalWarn
-  }
+  const warnings = warningsDuring(() => apply(ctx, {}))
   assert.equal(shellEnvRegistered, 1, 'expected the shellEnv registration before the route block to survive')
   assert.ok(warnings.some(line => line.includes('webServer') && line.includes('dialog data route')),
     `expected a named webServer absence warning, got ${JSON.stringify(warnings)}`)
@@ -59,13 +60,5 @@ test('[invariant] apply wires skill budget warnings to console.warn without drop
   assert.equal(providerControl.invalidate, invalidate, 'host invalidate passed through')
   assert.equal(typeof providerControl.warn, 'function', 'host warning sink wired')
 
-  const logged: string[] = []
-  const originalWarn = console.warn
-  console.warn = (...args: unknown[]) => { logged.push(args.map(String).join(' ')) }
-  try {
-    providerControl.warn!('partial catalog')
-  } finally {
-    console.warn = originalWarn
-  }
-  assert.deepEqual(logged, ['partial catalog'])
+  assert.deepEqual(warningsDuring(() => providerControl.warn!('partial catalog')), ['partial catalog'])
 })

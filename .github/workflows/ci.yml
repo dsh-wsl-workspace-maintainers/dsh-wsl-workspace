@@ -155,104 +155,112 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
-      - run: npm ci
+      - name: Start WSL, the isolated host and root install before restoring the pinned tree
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "dsh-host-$([guid]::NewGuid())"
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          $env:DSH_HOST_CACHE_ROOT = $dir
+          "DSH_HOST_CACHE_ROOT=$dir" >> $env:GITHUB_ENV
+          ./acceptance/prepare-core.ps1 -Start Setup
       - uses: actions/cache@v4
         with:
           path: ci/deps/node_modules
           key: pinned-deps-${{ runner.os }}-${{ hashFiles('ci/deps/package-lock.json') }}
-      - name: install pinned host packages into root links
-        run: node ci/install-pinned.mjs
-      - name: Native Windows worktree tools and Forge panel
-        run: npm run test:worktree
-      - name: install pnpm for the isolated npm-host plugin manager
-        run: |
-          npm i -g pnpm@11
-          Push-Location $env:RUNNER_TEMP; pnpm --version; Pop-Location
-      # In the PR job, restoring the pnpm store took 39s and host preparation still
-      # took 106s (98s with an empty store, run 52539188026). Keep the host within
-      # this job for L3 and leave the nightly and release cache policies independent.
-      - name: provision WSL2 Ubuntu-24.04
+      - name: Install pins, start native Windows worktrees and Forge, wait for host and Ubuntu
+        id: prepare
+        run: ./acceptance/prepare-core.ps1
+      - name: provision Ubuntu-24.04 when direct import is unavailable
+        if: steps.prepare.outputs.imported != 'true'
         uses: Vampire/setup-wsl@v3
         with:
           distribution: Ubuntu-24.04
           set-as-default: 'true'
           use-cache: 'false'
-      - name: prepare the isolated host while pinning WSL2 and warming 9P
+      - name: verify the fallback kernel and default distribution and warm 9P
+        if: steps.prepare.outputs.imported != 'true'
+        run: ./acceptance/provision-wsl.ps1 -Distro Ubuntu-24.04 -WslVersion 2
+      - name: Windows-only route coverage for the Ubuntu seam exclusions
+        id: route
+        run: node tests/route-envelope.mjs
+      # Both direct imports are final. P11 sees a stable distro list. The
+      # Ubuntu lifecycle owns a separate checkout and profile from L2/L3
+      # on Ubuntu-24.04. Keep fallback registration after those probes.
+      - name: Verify both WSL2 guests and start the Ubuntu lifecycle on direct imports
+        if: steps.prepare.outputs.imported == 'true' && steps.prepare.outputs.jammy == 'true'
+        run: ./acceptance/prepare-core.ps1 -Start Lifecycle
+      - name: L2 real WSL boundary and L3 real host integration probes
+        if: "!cancelled() && steps.route.outcome == 'success'"
         run: |
-          $ErrorActionPreference = 'Stop'
-          $env:DSH_HOST_CACHE_ROOT = Join-Path $HOME '.dsh-acceptance-host-cache'
-          "DSH_HOST_CACHE_ROOT=$env:DSH_HOST_CACHE_ROOT" >> $env:GITHUB_ENV
-          $prepare = Start-Job -ArgumentList "$PWD" -ScriptBlock {
-            param($root)
+          # L2 uses independent guest markers. L3 owns its web port, profile
+          # and app data. Both run on the verified Ubuntu-24.04 default.
+          $boundary = Start-Job -WorkingDirectory $PWD -ScriptBlock {
             $ErrorActionPreference = 'Stop'
-            Set-Location -LiteralPath $root
-            . ./acceptance/lib/host-env.ps1
-            . ./acceptance/lib/npm-host.ps1
-            $timer = [Diagnostics.Stopwatch]::StartNew()
-            $hostInfo = Get-AcceptanceNpmHost $root
-            "Isolated host $($hostInfo.Version) ready in $($timer.ElapsedMilliseconds) ms"
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            node acceptance/run-l2.mjs 2>&1 | Out-String -Stream
+            if ($LASTEXITCODE) { throw "L2 failed ($LASTEXITCODE)" }
+            "L2 completed in $($clock.ElapsedMilliseconds) ms"
           }
           try {
-            ./acceptance/provision-wsl.ps1 -Distro Ubuntu-24.04 -WslVersion 2
-            if ($LASTEXITCODE) { throw "WSL provisioning failed ($LASTEXITCODE)" }
-            Receive-Job -Job $prepare -Wait -ErrorAction Stop
-            if ($prepare.State -ne 'Completed') { throw 'Isolated host setup failed' }
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            ./acceptance/run-l3.ps1 -Root "$PWD"
+            $status = $LASTEXITCODE
+            "L3 completed in $($timer.ElapsedMilliseconds) ms"
           } finally {
-            Remove-Job -Job $prepare -Force
+            Receive-Job -Job $boundary -Wait -ErrorAction Continue
+            Remove-Job -Job $boundary
           }
-      - name: Windows-only route coverage for the Ubuntu seam exclusions
-        run: node tests/route-envelope.mjs
-      - name: L2 real WSL boundary probes (including real ConPTY relay)
-        run: node acceptance/run-l2.mjs
-      - name: L3 real host integration probes (npm-installed pinned host)
-        run: ./acceptance/run-l3.ps1 -Root "$PWD"
-      # Only the disposable runner provisions a second distribution. Keep
-      # the existing L2 and L3 defaults untouched until those probes finish.
-      - name: Add a second Ubuntu for simultaneous worktree sessions
+          if ($boundary.State -ne 'Completed') { throw 'L2 boundary probes failed' }
+          if ($status) { throw "L3 integration probes failed ($status)" }
+      - name: Finish native Windows worktrees and Forge
+        if: "!cancelled() && (steps.prepare.outcome == 'success' || env.DSH_Native_PID != '')"
+        run: ./acceptance/prepare-core.ps1 -Wait Native
+      # Setup imports both verified images in order. If 24.04 needed
+      # setup-wsl, leave it as the sole guest until L2 and L3 finish.
+      - name: Import the verified Ubuntu 22.04 image as the second WSL2 guest
+        if: steps.prepare.outputs.imported != 'true' && steps.prepare.outputs.jammy == 'true'
+        run: |
+          . ./acceptance/lib/ubuntu-image.ps1
+          Import-UbuntuImage -Release '22.04'
+      - name: Add Ubuntu 22.04 when its image is unavailable
+        if: steps.prepare.outputs.jammy != 'true'
         uses: Vampire/setup-wsl@v3
         with:
           distribution: Ubuntu-22.04
           set-as-default: 'false'
           use-cache: 'false'
+      - name: Verify both WSL2 guests and start the Ubuntu lifecycle after fallback
+        if: steps.prepare.outputs.imported != 'true' || steps.prepare.outputs.jammy != 'true'
+        run: ./acceptance/prepare-core.ps1 -Start Lifecycle
       - name: Concurrent worktrees in two WSL2 distributions and Windows
+        id: trees
         run: |
-          # The 22.04 Store launcher registers "Ubuntu". Check both the
-          # WSL generation and guest release instead of trusting the label.
-          $guests = [ordered]@{'Ubuntu-24.04' = '24.04'; 'Ubuntu' = '22.04'}
-          foreach ($distro in $guests.Keys) {
-            $version = (wsl.exe -l -v | Out-String).Replace([string][char]0, '')
-            $pattern = '(?m)^\s*\*?\s*' + [regex]::Escape($distro) + '\s+\S+\s+2\s*$'
-            if ($version -notmatch $pattern) {
-              wsl.exe --set-version $distro 2
-              if ($LASTEXITCODE -ne 0) { throw 'Cannot select WSL2' }
-            }
-            if ((wsl.exe -l -v | Out-String).Replace([string][char]0, '') -notmatch $pattern) { throw "Expected WSL2 for $distro" }
-            $release = wsl.exe -d $distro --cd /tmp --exec /bin/sh -ec '. /etc/os-release; echo "$VERSION_ID"'
-            if ($LASTEXITCODE -ne 0 -or $release -ne $guests[$distro]) { throw "Unexpected release for $distro" }
-            Write-Host "Verified WSL2 $distro ($release)"
-            wsl.exe -d $distro --cd /tmp --exec /bin/sh -ec 'command -v git || (apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git)'
-            if ($LASTEXITCODE -ne 0) { throw 'Missing guest Git' }
-          }
-          # Verify the actual guest has no Linux Node. Exercise native allocation,
-          # denied grants, reload and restoration before the concurrent matrix.
-          wsl.exe -d Ubuntu --cd /tmp --exec /bin/sh -ec 'PATH=/usr/bin:/bin; test ! -e /usr/bin/node && ! command -v node'
-          if ($LASTEXITCODE -ne 0) { throw 'Expected Ubuntu 22.04 without Linux Node' }
-          $env:DSH_TEST_WSL_DISTRO = 'Ubuntu'
-          npm run test:worktree
-          if ($LASTEXITCODE -ne 0) { throw 'Ubuntu 22.04 worktree lifecycle failed' }
-          Remove-Item Env:DSH_TEST_WSL_DISTRO
+          if (!$env:DSH_Lifecycle_PID) { throw "Missing Ubuntu lifecycle worker" }
+          $timer = [Diagnostics.Stopwatch]::StartNew()
           $env:DSH_TEST_WORKTREE_MATRIX = '1'
-          npm run test:worktree
+          npm.cmd run test:worktree
+          if ($LASTEXITCODE) { throw "Concurrent worktree matrix failed ($LASTEXITCODE)" }
+          "matrix worktree completed in $($timer.ElapsedMilliseconds) ms"
+      - name: Finish Ubuntu 22.04 worktree lifecycle
+        if: "!cancelled() && (steps.trees.outcome == 'success' || env.DSH_Lifecycle_PID != '')"
+        run: ./acceptance/prepare-core.ps1 -Wait Lifecycle
+      # Let the Ubuntu lifecycle finish its restart before Forge resolves the
+      # public checkout in the same distro. Still run review if lifecycle failed.
       - name: Fetch the selected public PR branch in restricted WSL and reopen it
-        if: github.event_name == 'pull_request' && !github.event.repository.private && github.event.pull_request.head.repo.full_name == github.repository
+        if: "!cancelled() && steps.trees.outcome == 'success' && github.event_name == 'pull_request' && !github.event.repository.private && github.event.pull_request.head.repo.full_name == github.repository"
         env:
           DSH_TEST_WSL_DISTRO: Ubuntu
           DSH_TEST_WORKTREE_PR: ${{ github.event.pull_request.html_url }}
           DSH_TEST_WORKTREE_HEAD: ${{ github.event.pull_request.head.sha }}
           DSH_TEST_WORKTREE_FROM: refs/remotes/origin/${{ github.event.pull_request.head.ref }}
           DSH_TEST_WORKTREE_FILE: src/host/wsl-worktree-router.ts
-        run: npm run test:worktree
+        run: |
+          foreach ($field in 'PR', 'HEAD', 'FROM', 'FILE') {
+            if (![Environment]::GetEnvironmentVariable("DSH_TEST_WORKTREE_$field")) { throw "Missing PR field $field" }
+          }
+          $timer = [Diagnostics.Stopwatch]::StartNew()
+          npm.cmd run test:worktree
+          if ($LASTEXITCODE) { throw "Public PR fetch and reopen failed ($LASTEXITCODE)" }
+          "review worktree completed in $($timer.ElapsedMilliseconds) ms"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

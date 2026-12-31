@@ -1,9 +1,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { compatRoot as linux, distro, uncOf } from './share.mjs';
 const manifest=JSON.parse((await fs.readFile(process.argv[2],'utf8')).replace(/^\uFEFF/,''));
-const distro=process.env.WSL_COMPAT_DISTRO || 'Ubuntu';
-const linux=process.env.WSL_COMPAT_ROOT || '/tmp/dsh-wsl-compat';
-const unc=`\\\\wsl.localhost\\${distro}${linux.replaceAll('/','\\')}`;
+const unc = uncOf(linux);
 await fs.mkdir(path.join(unc,'.agents'),{recursive:true});
 const windows=path.resolve(path.join(path.dirname(process.argv[2]),'windows-fixture'));
 await fs.mkdir(windows,{recursive:true});
@@ -30,15 +29,11 @@ await probe('windows-list','listWorkspaces',{},b=>b.ok&&b.value.some(p=>p.toLowe
 await probe('workspace-records','listWorkspaceRecords',{},b=>b.ok&&b.value.some(r=>r.path.toLowerCase()===windows.toLowerCase()&&r.distro===distro));
 await probe('mnt','check',{distro,path:mnt},b=>b.ok&&b.value.isDirectory);
 await probe('unknown-method','not-a-method',{},b=>!b.ok);
-// The exit `registerWindows` had no partner for (issue #129): a `/mnt/<drive>`
-// registration survived deleting the session, the workspace and the directory.
-// Last, because everything above is served by the registration it removes.
+// #129. Remove the /mnt registration last. Earlier calls need it.
 await probe('windows-unregister','removeWorkspace',{path:windows},b=>b.ok===true&&b.value?.removed!==undefined);
 await probe('windows-unregister-list','listWorkspaceRecords',{},b=>b.ok&&!b.value.some(r=>r.path.toLowerCase()===windows.toLowerCase()));
 await fs.writeFile(path.join(path.dirname(process.argv[2]),'host-api.json'),JSON.stringify(results,null,2));
-// Floor, the same class of hole `verify-lib` had: `some()` over an empty array is false, so a
-// run that probed nothing printed "0/0 checks passed" and exited 0. The probe list is a
-// contract, so a short run is a failure rather than a quieter pass.
+// Even an empty run used to pass. Enforce the full roster independently.
 const EXPECTED_PROBES = 15;
 console.log(`${results.filter(r=>r.pass).length}/${results.length} checks passed`);
 if(results.length !== EXPECTED_PROBES){

@@ -1,30 +1,17 @@
-/**
- * The WSL world's `subprocess` runtime (issue #146).
- *
- * Two halves are pinned here. The mapping half is pure and always runs: which
- * distribution a cwd names, what `wsl.exe` is asked to do, and how the child's
- * environment is scrubbed. The execution half needs a real distribution, so it
- * runs only where `wsl.exe` answers and is a named skip everywhere else — a
- * skip is never a pass.
- *
- * @module dsh-wsl-workspace/tests/wsl-subprocess
- */
-
+// #146 Always test mapping and environment scrubbing. A successful listing
+// enables each real execution test. An empty successful listing must still fail.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-
+import { setTimeout as wait } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
-
 import {
-  TailCollector,
-  WslSubprocessRuntime,
-  buildWslArgv,
-  childEnvironment,
-  launchTargetOf,
+  TailCollector, WslSubprocessRuntime, buildWslArgv, childEnvironment, launchTargetOf,
 } from '../src/host/wsl-subprocess.ts'
 
-/** Whether this machine can actually run the execution half. */
+const runtime = (distro = 'Ubuntu') => new WslSubprocessRuntime(new Context(), { distro })
+const tempCwd = (distro: string) => '\\\\wsl.localhost\\' + distro + '\\tmp'
+
 function wslAvailable (): boolean {
   if (process.platform !== 'win32') return false
   try {
@@ -43,15 +30,11 @@ function firstDistro (): string {
 }
 
 test('a cwd names its distribution: UNC says it, a drive path needs the fallback', () => {
-  const unc = launchTargetOf('\\\\wsl.localhost\\Ubuntu\\home\\ruler\\repo', undefined)
-  assert.deepEqual(unc, { distro: 'Ubuntu', linuxCwd: '/home/ruler/repo' })
-
-  const drive = launchTargetOf('D:\\projects\\demo', 'Debian')
-  assert.deepEqual(drive, { distro: 'Debian', linuxCwd: '/mnt/d/projects/demo' })
-
-  const linux = launchTargetOf('/home/ruler/repo', 'Ubuntu')
-  assert.deepEqual(linux, { distro: 'Ubuntu', linuxCwd: '/home/ruler/repo' })
-
+  for (const [cwd, fallback, distro, linuxCwd] of [
+    ['\\\\wsl.localhost\\Ubuntu\\home\\ruler\\repo', undefined, 'Ubuntu', '/home/ruler/repo'],
+    ['D:\\projects\\demo', 'Debian', 'Debian', '/mnt/d/projects/demo'],
+    ['/home/ruler/repo', 'Ubuntu', 'Ubuntu', '/home/ruler/repo'],
+  ] as const) assert.deepEqual(launchTargetOf(cwd, fallback), { distro, linuxCwd })
   // No distribution anywhere is a refusal, not a guess at the default.
   assert.throws(() => launchTargetOf('D:\\projects\\demo', ''), /no distribution for D:/)
   assert.throws(() => launchTargetOf('relative/path', 'Ubuntu'), /outside the WSL execution world/)
@@ -90,13 +73,9 @@ test('a collector keeps the tail, remembers the whole length, and reports a loss
 test('the runtime runs a child inside the distribution (real WSL)', { skip: wslAvailable() ? false : 'no wsl.exe on this machine' }, async () => {
   const distro = firstDistro()
   assert.ok(distro !== '', 'wsl.exe listed no distribution')
-  const ctx = new Context()
-  const runtime = new WslSubprocessRuntime(ctx, { distro })
-  const uncCwd = `\\\\wsl.localhost\\${distro}\\tmp`
-
-  const handle = runtime.spawn({
+  const handle = runtime(distro).spawn({
     argv: ['sh', '-lc', 'pwd; printf "hello-from-distro"'],
-    cwd: uncCwd,
+    cwd: tempCwd(distro),
     stdio: { stdin: 'ignore', stdout: { maxBytes: 4096 }, stderr: { maxBytes: 4096 } },
     graceMs: 5_000,
   })
@@ -109,18 +88,14 @@ test('the runtime runs a child inside the distribution (real WSL)', { skip: wslA
 })
 
 test('a Windows executable is refused by name instead of being looked up in the distribution', async () => {
-  const ctx = new Context()
-  const runtime = new WslSubprocessRuntime(ctx, { distro: 'Ubuntu' })
-  await assert.rejects(runtime.resolveExecutable('C:\\Windows\\notepad.exe'), /Windows path/)
+  await assert.rejects(runtime().resolveExecutable('C:\\Windows\\notepad.exe'), /Windows path/)
 })
 
 test('terminal allocation is delegated to the host runtime, and refuses when there is none', async () => {
-  const ctx = new Context()
-  const runtime = new WslSubprocessRuntime(ctx, { distro: 'Ubuntu' })
   // A bare context has no root `subprocess` service to delegate to: the refusal names the contract
   // (the world's PTY door is the host registry driving our relay), it does not pretend to allocate.
   await assert.rejects(
-    runtime.spawnTerminal({
+    runtime().spawnTerminal({
       argv: ['bash'], cwd: '\\\\wsl.localhost\\Ubuntu\\tmp', rows: 24, cols: 80,
       terminalType: 'xterm-256color', graceMs: 1_000,
     }),
@@ -128,14 +103,16 @@ test('terminal allocation is delegated to the host runtime, and refuses when the
   )
 })
 
-test('[invariant] cancelled stdin frames leave no staged file in the distribution /tmp (real WSL)', { skip: wslAvailable() ? false : 'no wsl.exe on this machine' }, async () => {
+test('[invariant] cancelled stdin frames leave no staged file in the distribution /tmp (real WSL)', { skip: wslAvailable() ? false : 'no wsl.exe on this machine' }, async t => {
   type SpawnHost = import('../src/host/wsl-bash-session.ts').WslBashSpawnHost
   const { default: LocalSubprocessRuntime } = await import('@deepseek-ai/dsh-subprocess-local')
   const { WslBashSession } = await import('../src/host/wsl-bash-session.ts')
   const { buildSessionSpec, PROBE_CONFIG } = await import('../src/host/wsl-bash-tool.ts')
   const distro = process.env.DSH_DRILL_DISTRO || firstDistro()
   const ctx = new Context()
-  const fiber = await ctx.plugin(LocalSubprocessRuntime)
+  const fiber = ctx.plugin(LocalSubprocessRuntime)
+  t.after(() => fiber.dispose())
+  await fiber
   const subprocess = ctx.get('subprocess')
   assert.ok(subprocess !== undefined, 'LocalSubprocessRuntime provides a subprocess service')
   const host = { subprocess } as unknown as SpawnHost
@@ -146,31 +123,31 @@ test('[invariant] cancelled stdin frames leave no staged file in the distributio
   ).split('\n').map(line => line.trim()).filter(line => line.startsWith('/tmp/dsh-stdin-'))
 
   const before = new Set(lsStaged())
-  const spec = buildSessionSpec({ ...PROBE_CONFIG, distro }, `\\\\wsl.localhost\\${distro}\\tmp`)
+  const newFiles = () => lsStaged().filter(path => !before.has(path))
+  const spec = buildSessionSpec({ ...PROBE_CONFIG, distro }, tempCwd(distro))
   assert.ok(spec !== undefined, 'buildSessionSpec resolves a distribution for the UNC cwd')
   const session = new WslBashSession(host, spec)
   try {
     await session.start()
     const okRun = await session.run('cat', 15_000, undefined, false, 'stdin-roundtrip-body')
     assert.match(okRun.stdout, /stdin-roundtrip-body/, 'stdin reaches the command on the real shell')
-    assert.deepEqual(lsStaged().filter(path => !before.has(path)), [], 'a completed frame removed its own staged file')
+    assert.deepEqual(newFiles(), [], 'a completed frame removed its own staged file')
 
     const controller = new AbortController()
     const pending = session.run('sleep 60', 30_000, controller.signal, false, 'staged-before-cancel-secret')
     let stagedDuringRun: string[] = []
     for (let i = 0; i < 60; i += 1) {
-      await new Promise(resolve => setTimeout(resolve, 100))
-      stagedDuringRun = lsStaged().filter(path => !before.has(path))
+      await wait(100)
+      stagedDuringRun = newFiles()
       if (stagedDuringRun.length > 0) break
     }
     assert.ok(stagedDuringRun.length >= 1, 'positive control: stdin file really existed on /tmp before cancelling')
     controller.abort()
     const cancelled = await pending
     assert.equal(cancelled.aborted, true)
-    assert.deepEqual(lsStaged().filter(path => !before.has(path)), [],
+    assert.deepEqual(newFiles(), [],
       `every staged file created by this session must be removed after cancel (staged were ${stagedDuringRun.join(', ')})`)
   } finally {
     await session.dispose().catch(() => undefined)
-    await fiber?.dispose()
   }
 })

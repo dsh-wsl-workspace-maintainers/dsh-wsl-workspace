@@ -1,162 +1,90 @@
-/**
- * Unit tests for the WSL search tools (host half).
- *
- * Everything here runs without a distribution: the record framing, the glob
- * matcher, the retention, the renderers and the argv builder are pure, and the
- * parts the host suite owns are checked against that package's own exported
- * formatters and its `present*Result` narrowing, so a wording or shape drift in
- * DSH cannot silently diverge from the WSL twin.
- */
-
+// Host-side framing, matching and renderer parity. Keep the real DSH
+// retainers and presenters as independent oracles for WSL output.
 import { sessionDirectory, jobDirectory } from '../src/shared/session-directory.ts'
 import { buildSessionSpec, PROBE_CONFIG } from '../src/host/wsl-bash-tool.ts'
 import { worktreeCommand } from '../src/host/wsl-worktree-context.ts'
 import { backendCwd } from '../src/host/wsl-terminal-tool.ts'
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { testEnv } from './support/scratch.ts'
 import { workspaceStore } from './support/workspace-store.ts'
+import { fakeContext } from './support/fake-context.ts'
+import { searchConfig as CONFIG, searchRegistry } from './support/search-tools.ts'
 import { ItemRetainer } from '@deepseek-ai/dsh-output-retention'
 import {
-  formatGlobOutput,
-  formatGrepOutput,
-  presentGlobResult,
-  presentGrepResult,
-  sampleAcrossTopLevel,
+  formatGlobOutput, formatGrepOutput, presentGlobResult, presentGrepResult, sampleAcrossTopLevel,
 } from '@deepseek-ai/dsh-tool-fs-search'
 import {
-  apply,
-  buildWslArgv,
-  capMetaBytes,
-  displayPath,
-  expandBraces,
-  globCardPage,
-  globSearchMeta,
-  globToRegExp,
-  grepSearchMeta,
-  linuxTarget,
-  matchGlob,
-  normalizeSpill,
-  parseGlobRecords,
-  parseGrepRecords,
-  renderGlobText,
-  renderGrepText,
-  resolveTarget,
-  retainMatches,
-  retainPaths,
+  apply, buildWslArgv, capMetaBytes, displayPath, expandBraces, globCardPage, globSearchMeta,
+  globToRegExp, grepSearchMeta, linuxTarget, matchGlob, normalizeSpill, parseGlobRecords,
+  parseGrepRecords, renderGlobText, renderGrepText, resolveTarget, retainMatches, retainPaths,
 } from '../src/host/wsl-search.ts'
-import { fakeContext } from './support/fake-context.ts'
 
-/** The resolved plugin config (schemastery fills these in a real mount). */
-const CONFIG = {
-  grepMaxMatches: 250,
-  grepMaxLineBytes: 2000,
-  globMaxResults: 100,
-  sampleOverCapGlobResults: false,
-  searchMetaMaxBytes: 65536,
-  rawOutputMaxBytes: 20_000_000,
-  timeoutMs: 30_000,
-  wslPath: 'wsl.exe',
-}
+const match = (path: string, lineNumber: number, line: string) => ({ path, lineNumber, line })
+const sample = () => [match('src/a.ts', 3, 'one'), match('src/a.ts', 9, 'two'), match('lib/b.ts', 4, 'three')]
 
 describe('parseGrepRecords', () => {
+  // GNU grep separates path and line number with NUL. A newline can be part of a path.
+  function grep(bytes: string, ...rows: ReturnType<typeof match>[]) {
+    assert.deepEqual(parseGrepRecords(Buffer.from(bytes)), rows)
+  }
   it('frames path, line number and text around colons, spaces and NULs', () => {
-    // GNU grep prints `<path>\0<line>:<text>\n` per match, so each NUL-framed
-    // segment carries the previous line's text AND the next match's path.
-    const stdout = Buffer.from(
-      '/ws/a file.txt\u000012:needs: a colon\n/ws/ünï.txt\u00003:中文 ünïcode\n',
-      'utf8',
-    )
-    assert.deepEqual(parseGrepRecords(stdout), [
-      { path: '/ws/a file.txt', lineNumber: 12, line: 'needs: a colon' },
-      { path: '/ws/ünï.txt', lineNumber: 3, line: '中文 ünïcode' },
-    ])
+    grep('/ws/a file.txt\u000012:needs: a colon\n/ws/ünï.txt\u00003:中文 ünïcode\n',
+      match('/ws/a file.txt', 12, 'needs: a colon'), match('/ws/ünï.txt', 3, '中文 ünïcode'))
   })
-
   it('keeps a newline inside a path addressable', () => {
-    const stdout = Buffer.from('/ws/od\nd name.txt\u00007:body\n', 'utf8')
-    assert.deepEqual(parseGrepRecords(stdout), [
-      { path: '/ws/od\nd name.txt', lineNumber: 7, line: 'body' },
-    ])
+    grep('/ws/od\nd name.txt\u00007:body\n', match('/ws/od\nd name.txt', 7, 'body'))
   })
-
   it('drops a truncated tail and an empty stream without losing earlier matches', () => {
-    assert.deepEqual(parseGrepRecords(Buffer.alloc(0)), [])
-    assert.deepEqual(parseGrepRecords(Buffer.from('/ws/a.txt\u00001:one\n/ws/b.txt\u0000', 'utf8')), [
-      { path: '/ws/a.txt', lineNumber: 1, line: 'one' },
-    ])
+    grep('')
+    grep('/ws/a.txt\u00001:one\n/ws/b.txt\u0000', match('/ws/a.txt', 1, 'one'))
   })
 })
 
 describe('parseGlobRecords', () => {
+  function glob(bytes: string, mode: 'gnu' | 'plain', root: string, ...files: [string, number][]) {
+    assert.deepEqual(parseGlobRecords(Buffer.from(bytes)), {
+      mode, root, files: files.map(([path, mtimeMs]) => ({ path, mtimeMs })),
+    })
+  }
   it('reads the GNU listing with modification times', () => {
-    assert.deepEqual(parseGlobRecords(Buffer.from('G/ws\u0000', 'utf8')), { mode: 'gnu', root: '/ws', files: [] })
-    const withFiles = Buffer.from('G/ws\u00001700000000.500000000\t/ws/a.txt\u00001700000001.250000000\t/ws/b c.txt\u0000', 'utf8')
-    assert.deepEqual(parseGlobRecords(withFiles), {
-      mode: 'gnu',
-      root: '/ws',
-      files: [
-        { path: '/ws/a.txt', mtimeMs: 1_700_000_000_500 },
-        { path: '/ws/b c.txt', mtimeMs: 1_700_000_001_250 },
-      ],
-    })
+    glob('G/ws\0', 'gnu', '/ws')
+    glob('G/ws\u00001700000000.500000000\t/ws/a.txt\u00001700000001.250000000\t/ws/b c.txt\0',
+      'gnu', '/ws', ['/ws/a.txt', 1_700_000_000_500], ['/ws/b c.txt', 1_700_000_001_250])
   })
-
   it('keeps a root whose own name contains a newline in one piece', () => {
-    // The header is NUL terminated for exactly this reason: a line-oriented
-    // header silently truncated such a root to its first line.
-    const stdout = Buffer.from('G/ws/od\nd dir\u00001700000000.000000000\t/ws/od\nd dir/a.txt\u0000', 'utf8')
-    assert.deepEqual(parseGlobRecords(stdout), {
-      mode: 'gnu',
-      root: '/ws/od\nd dir',
-      files: [{ path: '/ws/od\nd dir/a.txt', mtimeMs: 1_700_000_000_000 }],
-    })
+    glob('G/ws/od\nd dir\u00001700000000.000000000\t/ws/od\nd dir/a.txt\0',
+      'gnu', '/ws/od\nd dir', ['/ws/od\nd dir/a.txt', 1_700_000_000_000])
   })
-
   it('reads the plain fallback listing without times', () => {
-    const stdout = Buffer.from('P/ws\u0000/ws/a.txt\u0000/ws/b.txt\u0000', 'utf8')
-    assert.deepEqual(parseGlobRecords(stdout), {
-      mode: 'plain',
-      root: '/ws',
-      files: [
-        { path: '/ws/a.txt', mtimeMs: 0 },
-        { path: '/ws/b.txt', mtimeMs: 0 },
-      ],
-    })
+    glob('P/ws\0/ws/a.txt\0/ws/b.txt\0', 'plain', '/ws', ['/ws/a.txt', 0], ['/ws/b.txt', 0])
   })
-
   it('tolerates an empty or headerless stream', () => {
-    assert.deepEqual(parseGlobRecords(Buffer.alloc(0)), { mode: 'plain', root: '', files: [] })
-    assert.deepEqual(parseGlobRecords(Buffer.from('G', 'utf8')), { mode: 'gnu', root: '', files: [] })
+    glob('', 'plain', '')
+    glob('G', 'gnu', '')
   })
 })
 
 describe('glob matching', () => {
+  function cases(matches: (pattern: string, path: string) => boolean, ...rows: [string, string, boolean][]) {
+    for (const [pattern, path, expected] of rows) assert.equal(matches(pattern, path), expected, pattern + ' on ' + path)
+  }
   it('expands brace alternations', () => {
     assert.deepEqual(expandBraces('*.{js,jsx}'), ['*.js', '*.jsx'])
     assert.deepEqual(expandBraces('src/*.{a,b}.{c,d}'), ['src/*.a.c', 'src/*.a.d', 'src/*.b.c', 'src/*.b.d'])
     assert.deepEqual(expandBraces('plain.ts'), ['plain.ts'])
   })
-
   it('translates star, globstar, question mark, classes and braces', () => {
-    assert.equal(globToRegExp('*').test('a/b'), false)
-    assert.equal(globToRegExp('src/*.ts').test('src/a.ts'), true)
-    assert.equal(globToRegExp('src/*.ts').test('src/deep/a.ts'), false)
-    assert.equal(globToRegExp('**/*.ts').test('a.ts'), true)
-    assert.equal(globToRegExp('**/*.ts').test('deep/nested/a.ts'), true)
-    assert.equal(globToRegExp('a?c').test('abc'), true)
-    assert.equal(globToRegExp('a?c').test('a/c'), false)
-    assert.equal(globToRegExp('file[0-9].txt').test('file7.txt'), true)
-    assert.equal(globToRegExp('file[!0-9].txt').test('filea.txt'), true)
-    assert.equal(globToRegExp('*.{js,jsx}').test('a.jsx'), true)
-    assert.equal(globToRegExp('a.b').test('axb'), false)
+    cases((pattern, path) => globToRegExp(pattern).test(path),
+      ['*', 'a/b', false], ['src/*.ts', 'src/a.ts', true], ['src/*.ts', 'src/deep/a.ts', false],
+      ['**/*.ts', 'a.ts', true], ['**/*.ts', 'deep/nested/a.ts', true],
+      ['a?c', 'abc', true], ['a?c', 'a/c', false],
+      ['file[0-9].txt', 'file7.txt', true], ['file[!0-9].txt', 'filea.txt', true],
+      ['*.{js,jsx}', 'a.jsx', true], ['a.b', 'axb', false])
   })
-
   it('matches a basename when the pattern carries no separator, a path otherwise', () => {
-    assert.equal(matchGlob('*.ts', 'src/deep/a.ts'), true)
-    assert.equal(matchGlob('src/*.ts', 'src/deep/a.ts'), false)
-    assert.equal(matchGlob('src/*.ts', 'src/a.ts'), true)
-    assert.equal(matchGlob('!*.md', 'src/a.ts'), true)
-    assert.equal(matchGlob('!*.md', 'src/a.md'), false)
+    cases(matchGlob, ['*.ts', 'src/deep/a.ts', true], ['src/*.ts', 'src/deep/a.ts', false],
+      ['src/*.ts', 'src/a.ts', true], ['!*.md', 'src/a.ts', true], ['!*.md', 'src/a.md', false])
   })
 })
 
@@ -173,64 +101,48 @@ describe('retention', () => {
   const matches = [1, 2, 3].map(index => ({ path: '/ws/a.txt', lineNumber: index, line: `line ${index}` }))
 
   it('matches the host suite\u2019s own ItemRetainer outcome', () => {
-    const reference = new ItemRetainer({ kind: 'head', maxItems: 2 })
-    for (const match of matches) reference.push(match)
-    const expected = reference.finish()
-    const actual = retainMatches(matches, 2, 2000)
-    assert.deepEqual(actual, expected)
-
-    const whole = new ItemRetainer({ kind: 'head', maxItems: 5 })
-    for (const match of matches) whole.push(match)
-    assert.deepEqual(retainMatches(matches, 5, 2000), whole.finish())
+    for (const maxItems of [2, 5]) {
+      const reference = new ItemRetainer({ kind: 'head', maxItems })
+      for (const item of matches) reference.push(item)
+      assert.deepEqual(retainMatches(matches, maxItems, 2000), reference.finish())
+    }
   })
-
   it('previews an over-long line inside the retention pass', () => {
-    const retained = retainMatches([{ path: '/ws/a.txt', lineNumber: 1, line: 'x'.repeat(30) }], 250, 10)
+    const retained = retainMatches([match('/ws/a.txt', 1, 'x'.repeat(30))], 250, 10)
     assert.equal(retained.items[0]?.line, 'xxxxxxxxxx (line truncated)')
   })
 
   it('caps a path list', () => {
     assert.deepEqual(retainPaths(['a', 'b', 'c'], 2), {
-      items: ['a', 'b'],
-      truncated: true,
-      seen: 3,
-      kept: 2,
-      omitted: { kind: 'exact', count: 1 },
+      items: ['a', 'b'], truncated: true, seen: 3, kept: 2, omitted: { kind: 'exact', count: 1 },
     })
     assert.deepEqual(retainPaths(['a'], 2).omitted, { kind: 'none' })
   })
 })
 
 describe('model-facing renderers', () => {
-  const matches = [
-    { path: 'src/a.ts', lineNumber: 3, line: 'one' },
-    { path: 'src/a.ts', lineNumber: 9, line: 'two' },
-    { path: 'lib/b.ts', lineNumber: 4, line: 'three' },
-  ]
-
+  function grep(maxMatches: number) {
+    const matches = sample()
+    const caps = { maxMatches, maxLineBytes: 2000 }
+    const text = () => renderGrepText(matches, caps)
+    assert.equal(text(), formatGrepOutput(retainMatches(matches, maxMatches, 2000), undefined))
+    return text
+  }
   it('renders grep exactly like the host suite when nothing is capped', () => {
-    const caps = { maxMatches: 250, maxLineBytes: 2000 }
-    assert.equal(renderGrepText(matches, caps), formatGrepOutput(retainMatches(matches, 250, 2000), undefined))
-    assert.equal(renderGrepText(matches, caps).startsWith('Found 3 matches'), true)
+    const render = grep(250)
+    assert.equal(render().startsWith('Found 3 matches'), true)
   })
-
   it('renders grep exactly like the host suite when capped', () => {
-    const caps = { maxMatches: 2, maxLineBytes: 2000 }
-    const reference = formatGrepOutput(retainMatches(matches, 2, 2000), undefined)
-    assert.equal(renderGrepText(matches, caps), reference)
-    assert.equal(renderGrepText(matches, caps).startsWith('Found 2 of 3 matches'), true)
-    assert.equal(renderGrepText(matches, caps).includes('The complete result could not be saved'), true)
+    const render = grep(2)
+    assert.equal(render().startsWith('Found 2 of 3 matches'), true)
+    assert.equal(render().includes('The complete result could not be saved'), true)
   })
-
   it('words an empty grep result like the host suite', () => {
     assert.equal(renderGrepText([], { maxMatches: 250, maxLineBytes: 2000 }), 'No matches found')
   })
 
   it('treats the inline cap as inclusive: exactly maxResults is not a capped page', () => {
-    // The boundary was never asserted: the uncapped case used 2 paths against a cap of 3, so flipping
-    // `<=` to `<` left every assertion green while a result of exactly the cap started rendering the
-    // "(Showing 3 of 3 paths … narrow your pattern)" footer. A mutation sweep planted that flip and the
-    // suite did not notice (scripts/mutation-sweep.mjs, 2026-10-20); this is the lock it earned.
+    // A <= to < mutation previously passed both sides while breaking equality.
     const head = { maxResults: 3, sampleOverCapGlobResults: false }
     assert.equal(renderGlobText(['a', 'b', 'c'], head, '.'), 'a\nb\nc',
       'exactly maxResults is the inline page, with no capped footer')
@@ -258,13 +170,8 @@ describe('model-facing renderers', () => {
 })
 
 describe('search-card metadata', () => {
-  const matches = [
-    { path: 'src/a.ts', lineNumber: 3, line: 'one' },
-    { path: 'src/a.ts', lineNumber: 9, line: 'two' },
-    { path: 'lib/b.ts', lineNumber: 4, line: 'three' },
-  ]
-
   it('narrows back into a search view through the host suite\u2019s own reader', () => {
+    const matches = sample()
     const meta = grepSearchMeta(retainMatches(matches, 250, 2000), 65536)
     const result = { content: [], isError: false, meta }
     const view = presentGrepResult({ pattern: 'x' }, result)
@@ -307,23 +214,14 @@ describe('target and argv resolution', () => {
   })
 
   it('refuses a cwd that names no world at all', () => {
-    // Issue #86: this cell used to also assert `resolveTarget('C:\\Users\\mille\\ws') === undefined`,
-    // which encoded the defect as the contract — a Windows-drive cwd is not "no world", it is the
-    // `/mnt/<drive>` workspace shape the file, shell and env providers already serve. What genuinely
-    // names no world is a missing, empty or relative cwd, and those stay refused.
+    // #86: an absolute drive path is a workspace. Missing and relative paths are not.
     assert.equal(resolveTarget(undefined, undefined), undefined)
     assert.equal(resolveTarget('', undefined), undefined)
     assert.equal(resolveTarget('home/mille/ws', undefined), undefined, 'a relative cwd names no world')
   })
 
   it('resolves a registered drive-letter workspace from its registration (issue #86)', t => {
-    // The reported shape: cwd `F:\TechEnergy\Code\Scanner`, registered because 9P cannot export
-    // drvfs. The generated `search-wsl` row carries no `config:` block, so `configured` is
-    // undefined here exactly as it is in a real session — the distribution can only come from the
-    // registration, and the Linux workdir only from the drive translation.
-    // The path is synthetic on purpose: this cell measures string derivation, and a fixture folder
-    // can only be created on the platform whose drive letters it names (the ubuntu runner has no
-    // `F:`), which would make the reading platform-shaped rather than code-shaped.
+    // A synthetic drive registration supplies both distro and username without 9P.
     workspaceStore(t, { 'f:\\techenergy\\code\\scanner': { distro: 'Ubuntu-24.04', username: 'linte' } })
     const target = resolveTarget('F:\\TechEnergy\\Code\\Scanner', undefined)
     assert.equal(target?.distro, 'Ubuntu-24.04', 'the registered distribution, not whatever the registry calls default')
@@ -355,14 +253,11 @@ describe('target and argv resolution', () => {
   })
 
   it('maps a Windows drive path to the /mnt form the file tools also open', () => {
-    assert.equal(linuxTarget('D:\\ProgramData\\proj'), '/mnt/d/ProgramData/proj')
-    assert.equal(linuxTarget('c:/Users/me'), '/mnt/c/Users/me')
-    assert.equal(linuxTarget('D:\\'), '/mnt/d')
-    assert.equal(linuxTarget('/already/linux'), '/already/linux')
-    // A bare `D:` is drive-relative rather than a path, and the shared helper's
-    // scope is a single-letter drive followed by a separator; it passes through
-    // and the distribution reports the missing path.
-    assert.equal(linuxTarget('D:'), 'D:')
+    // A bare drive letter is drive-relative and passes through unchanged.
+    for (const [path, expected] of [
+      ['D:\\ProgramData\\proj', '/mnt/d/ProgramData/proj'], ['c:/Users/me', '/mnt/c/Users/me'],
+      ['D:\\', '/mnt/d'], ['/already/linux', '/already/linux'], ['D:', 'D:'],
+    ] as const) assert.equal(linuxTarget(path), expected, path)
   })
 
   it('passes every model value as its own argv element after the fixed script', () => {
@@ -383,61 +278,40 @@ describe('target and argv resolution', () => {
 })
 
 describe('apply', () => {
-  /** One JSON-Schema node, read through what these tests assert on. */
   interface SchemaNode {
     type?: string
     additionalProperties?: boolean
-    required?: string[] | boolean
     properties?: Record<string, SchemaNode>
-    items?: SchemaNode
   }
-
-  /** A registered tool, read through what these tests assert on. */
   interface FakeTool {
     name: string
     description: string
     timeoutMs: number
     parameters: { required?: string[]; properties?: Record<string, { description?: string }> }
-    output: {
-      schema: SchemaNode
-      render(args: unknown, value: unknown): Array<{ type: string; text: string }>
-      presentationMeta?(args: unknown, value: unknown): unknown
-    }
+    output: { schema: SchemaNode; render(args: unknown, value: unknown): Array<{ text: string }> }
     presentCall(args: unknown): { title?: string }
     execute(args: unknown, exec: unknown): Promise<unknown>
   }
 
-  /** A registry stand-in: the tools it captured, and the `ctx` to hand `apply`. */
-  function registry() {
-    const tools = new Map<string, FakeTool>()
-    return {
-      tools,
-      ctx: fakeContext({
-        tools: { register: (tool: FakeTool) => tools.set(tool.name, tool) },
-        spillStore: undefined,
-      }),
-    }
-  }
-
-  /** The captured tool, named in the failure when a registration went missing. */
-  function mustGet(tools: Map<string, FakeTool>, name: string): FakeTool {
-    const tool = tools.get(name)
-    assert.ok(tool !== undefined, `${name} was not registered`)
-    return tool
+  // Pass undefined explicitly to test a world row with no config block.
+  function registry(config: Parameters<typeof apply>[1], checkDefaults = false) {
+    const { ctx, registered, get } = searchRegistry<FakeTool>()
+    if (checkDefaults) assert.doesNotThrow(() => apply(ctx, config))
+    else apply(ctx, config)
+    return { get, names: [...registered.keys()] }
   }
 
   it('registers exactly the grep and glob tools with WSL-honest descriptions', () => {
-    const { ctx, tools } = registry()
-    apply(ctx, CONFIG)
-    assert.deepEqual([...tools.keys()], ['grep', 'glob'])
-    const grep = mustGet(tools, 'grep')
+    const { names, get } = registry(CONFIG)
+    assert.deepEqual(names, ['grep', 'glob'])
+    const grep = get('grep')
     assert.deepEqual(grep.parameters.required, ['pattern'])
     assert.deepEqual(Object.keys(grep.parameters.properties ?? {}), ['pattern', 'path', 'include'])
     assert.equal(grep.parameters.properties?.pattern?.description?.includes('GNU grep -E'), true)
     assert.equal(grep.parameters.properties?.include?.description?.includes('relative to the search root'), true)
     assert.equal(grep.description.includes('GNU grep extended regular expression'), true)
     assert.equal(grep.timeoutMs, CONFIG.timeoutMs)
-    const glob = mustGet(tools, 'glob')
+    const glob = get('glob')
     assert.deepEqual(glob.parameters.required, ['pattern'])
     assert.equal(glob.description.includes('oldest first'), true)
     assert.equal(typeof grep.presentCall, 'function')
@@ -447,11 +321,10 @@ describe('apply', () => {
   })
 
   it('rejects cross-distribution grep and glob before starting the search', async () => {
-    const { ctx, tools } = registry()
-    apply(ctx, { ...CONFIG, wslPath: 'must-never-start' })
+    const { get } = registry({ ...CONFIG, wslPath: 'must-never-start' })
     const exec = { agent: { session: { header: { cwd: '//wsl$/Ubuntu/work' } } } }
     for (const name of ['grep', 'glob']) {
-      await assert.rejects(mustGet(tools, name).execute({ pattern: 'x', path: '//wsl$/Debian/work' }, exec), /Debian.*Ubuntu/)
+      await assert.rejects(get(name).execute({ pattern: 'x', path: '//wsl$/Debian/work' }, exec), /Debian.*Ubuntu/)
     }
   })
 
@@ -460,52 +333,33 @@ describe('apply', () => {
   })
 
   it('does not refuse a drive-letter session cwd (issue #86)', async t => {
-    // Where the defect actually surfaced: both tools threw `grep is only available in a WSL
-    // workspace session` for a `/mnt/<drive>` session while `bash`, `read`, `write` and `edit` in
-    // the same session worked. `wslPath` names a command that cannot start, so reaching the spawn
-    // is observable without a distribution — and the assertion is about the refusal sentence, not
-    // about search results.
+    // A deliberately missing executable distinguishes reaching spawn from
+    // incorrectly refusing a registered drive-letter workspace.
     workspaceStore(t, { 'f:\\techenergy\\code\\scanner': { distro: 'Ubuntu-24.04' } })
-    const { ctx, tools } = registry()
-    // A command that cannot start is the point: the tools must reach the spawn
-    // instead of refusing the session, so no distribution is needed here.
-    apply(ctx, { ...CONFIG, wslPath: 'dsh-issue-86-no-such-command' })
+    const { get } = registry({ ...CONFIG, wslPath: 'dsh-issue-86-no-such-command' })
     const exec = { agent: { session: { header: { cwd: 'F:\\TechEnergy\\Code\\Scanner' } } }, signal: undefined }
     for (const name of ['grep', 'glob']) {
-      let message = 'the call returned without reaching the spawn'
-      try {
-        await mustGet(tools, name).execute({ pattern: 'x' }, exec)
-        message = ''
-      } catch (error) {
-        message = (error as Error).message
-      }
+      let message = ''
+      try { await get(name).execute({ pattern: 'x' }, exec) }
+      catch (error) { message = (error as Error).message }
       assert.equal(message.includes('only available in a WSL workspace session'), false, `${name} refused a WSL drive workspace`)
       assert.equal(message.includes('dsh-issue-86-no-such-command'), true, `${name} never reached the distribution spawn: ${message}`)
     }
   })
 
   it('mounts with schema defaults when the row carries no config at all', () => {
-    // A world row with no `config:` block hands apply an undefined config; a real
-    // session failed the whole world on exactly that (`Cannot read properties of
-    // undefined (reading 'grepMaxMatches')`).
-    const { ctx, tools } = registry()
-    assert.doesNotThrow(() => apply(ctx, undefined))
-    assert.deepEqual([...tools.keys()], ['grep', 'glob'])
-    assert.equal(mustGet(tools, 'grep').timeoutMs, CONFIG.timeoutMs)
-    assert.deepEqual(mustGet(tools, 'grep').parameters.required, ['pattern'])
-    const run = registry()
-    apply(run.ctx, {})
-    assert.deepEqual([...run.tools.keys()], ['grep', 'glob'])
+    const { names, get } = registry(undefined, true)
+    assert.deepEqual(names, ['grep', 'glob'])
+    assert.equal(get('grep').timeoutMs, CONFIG.timeoutMs)
+    assert.deepEqual(get('grep').parameters.required, ['pattern'])
+    assert.deepEqual(registry({}).names, ['grep', 'glob'])
   })
 
   it('declares a spill schema a backend\u2019s own SpillRef satisfies', () => {
-    // The canonical value is validated against `output.schema`, and the spill
-    // backend's `SpillRef` is `{locator, bytes, retrievalHint}` — a closed object
-    // would fail the tool's own result.
-    const { ctx, tools } = registry()
-    apply(ctx, CONFIG)
+    // A closed schema would reject the backend's own bytes field.
+    const { get } = registry(CONFIG)
     for (const name of ['grep', 'glob']) {
-      const spill = mustGet(tools, name).output.schema.properties?.spill
+      const spill = get(name).output.schema.properties?.spill
       assert.ok(spill !== undefined, `${name} declares a spill field`)
       assert.equal(spill.type, 'object')
       assert.equal(spill.additionalProperties, true)
@@ -521,9 +375,8 @@ describe('apply', () => {
   })
 
   it('renders a capped result through a spill reference the backend supplied', () => {
-    const { ctx, tools } = registry()
-    apply(ctx, CONFIG)
-    const grep = mustGet(tools, 'grep')
+    const { get } = registry(CONFIG)
+    const grep = get('grep')
     const matches = Array.from({ length: 300 }, (_, index) => ({ path: 'a.ts', lineNumber: index + 1, line: 'x' }))
     const spill = { locator: 'spill://session/grep-results.txt', bytes: 10, retrievalHint: 'Read it with the read tool.' }
     const rendered = grep.output.render({ pattern: 'x' }, { matches, spill }).map(part => part.text).join('\n')
@@ -559,29 +412,20 @@ for (const [name, root, folder, ambient, configured] of [
 ] as const) {
   it('Git, persistent Bash and search agree on the checkout and user: ' + name, t => {
     workspaceStore(t, { [registered]: { username: 'daemon' } })
-    const saved = [process.env.DSH_WSL_DISTRO, process.env.DSH_WSL_USER]
-    try {
-      process.env.DSH_WSL_DISTRO = ambient
-      process.env.DSH_WSL_USER = ambient ? 'nobody' : ''
-      const tree = root + '/' + folder + '/topic'
-      const cwd = sessionDirectory(fakeContext({ workingDirectory: { get: () => tree } }), { header: { cwd: root } })
-      assert.equal(cwd, tree)
-      const git = worktreeCommand(tree, ['git', 'status'], {})
-      const bash = buildSessionSpec({ ...PROBE_CONFIG, distro: configured }, root, 'review', cwd)!
-      const search = resolveTarget(cwd, configured, root)!
-      const expected = ['ubuntu', 'daemon', '/home/Project/' + folder + '/topic']
-      for (const argv of [git, bash.argv]) {
-        const at = (flag: string) => argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined
-        assert.deepEqual([at('-d')?.toLowerCase(), at('-u'), at('--cd')], expected)
-      }
-      assert.deepEqual([search.distro.toLowerCase(), search.username, search.linuxCwd], expected)
-      assert.equal(bash.env.DSH_WSL_USER, 'daemon')
-    } finally {
-      for (const [i, key] of ['DSH_WSL_DISTRO', 'DSH_WSL_USER'].entries()) {
-        if (saved[i] === undefined) delete process.env[key]
-        else process.env[key] = saved[i]
-      }
+    testEnv(t, { DSH_WSL_DISTRO: ambient, DSH_WSL_USER: ambient ? 'nobody' : '' })
+    const tree = root + '/' + folder + '/topic'
+    const cwd = sessionDirectory(fakeContext({ workingDirectory: { get: () => tree } }), { header: { cwd: root } })
+    assert.equal(cwd, tree)
+    const git = worktreeCommand(tree, ['git', 'status'], {})
+    const bash = buildSessionSpec({ ...PROBE_CONFIG, distro: configured }, root, 'review', cwd)!
+    const search = resolveTarget(cwd, configured, root)!
+    const expected = ['ubuntu', 'daemon', '/home/Project/' + folder + '/topic']
+    for (const argv of [git, bash.argv]) {
+      const at = (flag: string) => argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined
+      assert.deepEqual([at('-d')?.toLowerCase(), at('-u'), at('--cd')], expected)
     }
+    assert.deepEqual([search.distro.toLowerCase(), search.username, search.linuxCwd], expected)
+    assert.equal(bash.env.DSH_WSL_USER, 'daemon')
   })
 }
 
@@ -595,18 +439,9 @@ it('refuses a foreign explicit UNC target before translation for search, jobs an
 
 it('does not import a foreign ambient user into an unregistered UNC, or fold Linux case', t => {
   workspaceStore(t, { [registered]: { username: 'daemon' } })
-  const saved = [process.env.DSH_WSL_DISTRO, process.env.DSH_WSL_USER]
-  try {
-    process.env.DSH_WSL_DISTRO = 'Debian'
-    process.env.DSH_WSL_USER = 'nobody'
-    const other = alias.toLowerCase()
-    assert.equal(worktreeCommand(other, ['git', 'status'], {}).includes('-u'), false)
-    assert.equal(buildSessionSpec({ ...PROBE_CONFIG, distro: '' }, other)!.argv.includes('-u'), false)
-    assert.equal(resolveTarget(other, undefined)?.username, undefined)
-  } finally {
-    for (const [i, key] of ['DSH_WSL_DISTRO', 'DSH_WSL_USER'].entries()) {
-      if (saved[i] === undefined) delete process.env[key]
-      else process.env[key] = saved[i]
-    }
-  }
+  testEnv(t, { DSH_WSL_DISTRO: 'Debian', DSH_WSL_USER: 'nobody' })
+  const other = alias.toLowerCase()
+  assert.equal(worktreeCommand(other, ['git', 'status'], {}).includes('-u'), false)
+  assert.equal(buildSessionSpec({ ...PROBE_CONFIG, distro: '' }, other)!.argv.includes('-u'), false)
+  assert.equal(resolveTarget(other, undefined)?.username, undefined)
 })

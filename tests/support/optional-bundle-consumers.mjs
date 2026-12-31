@@ -1,187 +1,30 @@
 // Exercise the stock optional bundles beside a generated WSL world. The separate
 // worktree-session probe runs the routed profile and verifies persisted sessions.
 // The Forge shell trigger is synthetic. No Relay is published by the liveshare arm.
-import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { repoRoot, hostFile, mountedRow, mountedPath, canonicalUrl, inactiveDetail } from './host-closure.mjs'
+import { mountedRow as row, mountedPath, inactiveDetail, hostFile } from './host-closure.mjs'
+import { consumerProbe, entryOf } from './consumer-probe.mjs'
+import { within, message } from './profile-fixture.mjs'
 import { finish } from './report.mjs'
 
-const row = mountedRow
-const unwrap = namespace => namespace.default ?? namespace
-const libPath = file => join(repoRoot, 'lib', file).replaceAll('\\', '/')
+const { add, agent, arm: run, control, checkCall, realmOf, report, scratch, scratchRepo } = await consumerProbe({
+  sessionId: 'agent-w138',
+  tag: 'w138', prefix: 'dsh-w138-bundles-', finish,
+  label: 'W138-OPTIONAL-BUNDLES',
+  summary: ' — opt-in-bundle consumers and their service providers',
+  skip: 'SKIP: optional-bundle-consumers — the realm question is about the Windows fs/sandbox providers beside a WSL isolate; the ubuntu runner cannot answer it',
+})
 
-const SCRATCH = mkdtempSync(join(tmpdir(), 'dsh-w138-bundles-'))
-const rows = []
-const add = (id, ok, detail) => rows.push({ id, ok, detail })
-let armsRun = 0
-let armsFiltered = 0
-
-const within = (promise, ms, label) => Promise.race([
-  Promise.resolve(promise),
-  new Promise((_, reject) => { setTimeout(() => reject(new Error(`${label} exceeded ${ms}ms`)), ms) }),
-])
-
-function report () {
-  const partial = armsFiltered > 0
-    ? `PARTIAL — W138_ONLY=${process.env.W138_ONLY} ran ${armsRun} of ${armsRun + armsFiltered} arms, not the gate's verdict`
-    : ''
-  finish(rows, {
-    label: 'W138-OPTIONAL-BUNDLES',
-    summary: ' — opt-in-bundle consumers and their service providers',
-    metrics: { armsRun, armsFiltered },
-    partial,
-  })
-}
-
-if (process.platform !== 'win32') {
-  console.error('SKIP: optional-bundle-consumers — the realm question is about the Windows fs/sandbox providers beside a WSL isolate; the ubuntu runner cannot answer it')
-  console.log('W138-OPTIONAL-BUNDLES PASSED (1 skipped — a skip is not a pass)')
-  process.exit(0)
-}
-
-const profileBoot = hostFile('@deepseek-ai/dsh', { subpath: ['lib', 'profile-boot.js'] })
-const presetFile = hostFile('@deepseek-ai/dsh-web-app', { subpath: ['presets', 'standard.patch.yml'] })
-if (profileBoot === null || presetFile === null) {
-  add('closure', false, 'the @deepseek-ai/dsh profile-boot entry or the shipped standard preset is absent — run `node ci/install-pinned.mjs`')
-  rmSync(SCRATCH, { recursive: true, force: true })
-  report()
-  process.exit(0)
-}
-
-const { runProfile } = await import(canonicalUrl(profileBoot))
-const { createLaunchEnvironmentSnapshot } = await import(canonicalUrl(hostFile('@deepseek-ai/dsh-launch-environment')))
-const { SESSION_FORMAT_VERSION } = await import(canonicalUrl(hostFile('@deepseek-ai/dsh-session')))
-const { Session } = await import(canonicalUrl(hostFile('@deepseek-ai/dsh-session-store')))
-const { ArraySessionData } = await import(canonicalUrl(hostFile('@deepseek-ai/dsh-session-data')))
-const { Context } = unwrap(await import(canonicalUrl(hostFile('@deepseek-ai/cordis'))))
-const ISOLATE = Context.isolate ?? Symbol.for('cordis.isolate')
-
-const { transformPresetForWsl } = await import(canonicalUrl(join(repoRoot, 'src', 'host', 'variants.ts')))
-const preset = readFileSync(presetFile, 'utf8').split('\n')
-const pluginsAt = preset.findIndex(line => /^ +plugins:\s*$/.test(line))
-if (pluginsAt < 0) throw new Error('the shipped standard preset carries no plugins: block')
-const indent = /^(\s*)/.exec(preset[pluginsAt + 1])[1].length
-let end = preset.length
-for (let i = pluginsAt + 1; i < preset.length; i += 1) if (/^[A-Za-z]/.test(preset[i])) { end = i; break }
-const source = preset.slice(pluginsAt + 1, end).map(line => line.replace(new RegExp(`^ {${indent}}`), '')).join('\n')
-const persistent = {
-  relayPath: libPath('wsl-relay.js'), nodePath: process.execPath.replaceAll('\\', '/'),
-  sandboxPath: libPath('wsl-sandbox.js'), bashPath: libPath('wsl-bash-tool.js'),
-  terminalTool: libPath('wsl-terminal-tool.js'), terminalService: libPath('wsl-terminal-service.js'), mode: 'session',
-}
-const generated = transformPresetForWsl(source, libPath('shell.js'), libPath('fs.js'), persistent,
-  libPath('wsl-search.js'), libPath('wsl-jobs.js'))
-const generatedLines = generated.split('\n')
-const worldAt = generatedLines.findIndex(line => line === '- id: wsl-world')
-if (worldAt < 0) throw new Error('the generator emitted no wsl-world group')
-const worldText = generatedLines.slice(worldAt).join('\n')
-const worldRows = () => worldText.split('\n').filter(line => line.trim() !== '').map(line => `    ${line}`)
-
-/** A scratch git repo with one empty commit and a second branch, on the Windows filesystem. */
-function scratchRepo (tag) {
-  const repo = mkdtempSync(join(SCRATCH, `gitrepo-${tag}-`))
-  const git = (...args) => spawnSync('git', args, {
-    cwd: repo, encoding: 'utf8', env: {
-      ...process.env,
-      GIT_AUTHOR_NAME: 'w138', GIT_AUTHOR_EMAIL: 'w138@local',
-      GIT_COMMITTER_NAME: 'w138', GIT_COMMITTER_EMAIL: 'w138@local',
-    },
-  })
-  const init = git('init', '-q')
-  git('commit', '-q', '--allow-empty', '-m', 'seed')
-  git('branch', 'w138-probe-branch')
-  if (init.status !== 0) throw new Error(`git init failed on this machine: ${String(init.stderr).slice(0, 120)}`)
-  return repo.replaceAll('\\', '/')
-}
-const FORGE_REPO = scratchRepo('forge')
+const FORGE_REPO = scratchRepo('forge', 'w138-probe-branch')
 const OFFICE_FILE = join(FORGE_REPO, 'probe.docx')
 writeFileSync(OFFICE_FILE, Buffer.from('PK\u0003\u0004office-consumer-probe'))
 
-/** The profile-level rows every arm shares, with the sandbox policy the arm needs. */
-function profileRows (mode, workspaceRoot) {
-  return [
-    ...row('system-prompt', '@deepseek-ai/dsh-system-prompt'),
-    ...row('tools', '@deepseek-ai/dsh-tools'),
-    ...row('tool-registry-native', '@deepseek-ai/dsh-tool-registry-native'),
-    ...row('session', '@deepseek-ai/dsh-session-store'),
-    ...row('session-data', '@deepseek-ai/dsh-session-data-persisted'),
-    ...row('subprocess-local', '@deepseek-ai/dsh-subprocess-local'),
-    ...row('fs-local', '@deepseek-ai/dsh-fs-local'),
-    ...row('session-projection', '@deepseek-ai/dsh-session-projection'),
-    `    - id: sandbox-policy`,
-    `      name: '${mountedPath('@deepseek-ai/dsh-sandbox-policy')}'`,
-    '      config:',
-    `        mode: ${mode}`,
-    `        workspaceRoot: "${workspaceRoot.replaceAll('\\', '\\\\')}"`,
-    ...row('sandbox', '@deepseek-ai/dsh-sandbox-local'),
-    '    - id: webserver',
-    `      name: '${mountedPath('@deepseek-ai/dsh-host-webserver')}'`,
-    '      config:',
-    '        host: 127.0.0.1',
-    '        port: 0',
-    '    - id: dsh-wsl-workspace',
-    `      name: '${libPath('index.js')}'`,
-  ]
-}
-
-async function arm (label, extraRows, measure, { mode = 'danger-full-access', workspaceRoot = FORGE_REPO } = {}) {
-  if (process.env.W138_ONLY !== undefined && process.env.W138_ONLY !== label) {
-    armsFiltered += 1
-    return
-  }
-  armsRun += 1
-  const home = mkdtempSync(join(SCRATCH, `home-${label}-`))
-  const profile = `w138${label.replace(/[^a-z0-9]/gi, '')}`
-  mkdirSync(join(home, 'profiles', profile), { recursive: true })
-  writeFileSync(join(home, 'profiles', profile, 'package.json'), `${JSON.stringify({
-    name: `dsh-profile-${profile}`, private: true, dependencies: {}, dsh: { profile: { bundles: label === 'forge' ? ['@deepseek-ai/dsh-experimental-forge-bundle'] : [] } },
-  }, null, 2)}\n`, 'utf8')
-  const overlay = join(home, 'overlay.yml')
-  const entries = typeof extraRows === 'function' ? extraRows() : extraRows
-  writeFileSync(overlay, ['- insert:', ...profileRows(mode, workspaceRoot), ...worldRows(), ...entries, ''].join('\n'), 'utf8')
-  process.env.DSH_HOME = home
-  const environment = createLaunchEnvironmentSnapshot([{ source: 'process', values: { ...process.env } }])
-  let handle
-  try {
-    handle = await within(runProfile({ environment, profile, patchFiles: [overlay], args: [] }), 150_000, `${label} profile boot`)
-    const loader = handle.ctx.get('loader')
-    if (loader === undefined) throw new Error('no loader service on the booted context')
-    await within(loader.await(), 90_000, `${label} loader settle`)
-    const header = { version: SESSION_FORMAT_VERSION, id: 'agent-w138', createdAt: Date.now(), isSeeded: false, cwd: FORGE_REPO }
-    const data = new ArraySessionData({ header, events: [], inheritedEventCount: 0 }, handle.ctx.sessionData)
-    agent.session = Session.fromData(data, { mode: 'create' })
-    await measure(handle.ctx, loader, home)
-  } catch (error) {
-    add(`arm:${label}`, false, `did not settle: ${String(error?.message ?? error).slice(0, 220)}`)
-  } finally {
-    try { if (handle?.shutdown !== undefined) await within(handle.shutdown.shutdown(0), 20_000, `${label} shutdown`) } catch { /* reported by the arm that hit it */ }
-  }
-}
-
-const entryOf = (loader, id) => [...loader.entries()].find(entry => entry.options.id === id)
-function realmOf (loader, id, service = 'fs') {
-  const entry = entryOf(loader, id)
-  if (entry === undefined) return '(not mounted)'
-  const ectx = entry.ctx
-  const key = ectx?.[ISOLATE]?.[service]
-  const impl = key === undefined ? undefined : ectx?.reflect?.store?.[key]
-  return { realm: key === undefined ? 'root' : String(key), provider: impl?.value?.constructor?.name ?? '(no provider yet)' }
-}
+const arm = (name, rows, measure, options) => run(name, rows, measure, { workspaceRoot: FORGE_REPO, ...options })
 // The profile level reads as the root service symbol (Symbol(fs)), not 'root' — measured 2026-11-07.
 // The signal that a consumer holds the HOST's provider rather than ours is the absence of the
 // '#wsl-world' realm suffix our isolate stamps, plus the host provider's constructor name.
 const holdsHost = realm => typeof realm === 'object' && !String(realm.realm).includes('#wsl-world')
-
-const agent = {
-  id: 'agent-w138',
-  ctx: {
-    fiber: { assertActive: () => {} },
-    on: () => () => {},
-    effect: fn => { try { fn?.() } catch { /* no lifecycle here */ } return () => {} },
-  },
-}
 
 // Let runProfile load the pinned Forge bundle itself. Its rc.5 panel and
 // tool share one worktree service at the profile level.
@@ -201,10 +44,7 @@ await arm('forge', FORGE_SUPPORT_ROWS, async (ctx, loader) => {
     && entryOf(loader, 'forge-session')?.options.name === '@deepseek-ai/dsh-experimental-forge-session'
     && entryOf(loader, 'forge-panel')?.fiber?.state === 2 && entryOf(loader, 'forge-session')?.fiber?.state === 2,
     'stock Forge bundle and worktree service at profile scope')
-  const control = { webserver: realmOf(loader, 'webserver'), 'fs-wsl': realmOf(loader, 'fs-wsl') }
-  const distinguishes = typeof control.webserver === 'object' && typeof control['fs-wsl'] === 'object'
-    && control.webserver.provider !== control['fs-wsl'].provider
-  add('realm:instrument-control', distinguishes, `${JSON.stringify(control)}${distinguishes ? '' : ' — the reader cannot separate root from isolate; no realm row below is a reading'}`)
+  control(loader, ' — the reader cannot separate root from isolate; no realm row below is a reading')
   const panelFs = realmOf(loader, 'forge-panel', 'fs')
   const panelSandbox = realmOf(loader, 'forge-panel', 'sandbox')
   const sessionShell = realmOf(loader, 'forge-session', 'shell')
@@ -231,7 +71,7 @@ await arm('forge', FORGE_SUPPORT_ROWS, async (ctx, loader) => {
         `diffBases() returned ${JSON.stringify(branches).slice(0, 200)} · root sandbox.confine ran ${confineCalls.length} time(s)`
         + `${confineCalls.length > 0 ? ` (first argv: ${JSON.stringify(confineCalls[0]).slice(0, 120)})` : ' — read-only did not reach confine; the sandbox pair is not answered by this call'}`)
     } catch (error) {
-      add('forge-panel-branches', false, `diffBases() threw: ${String(error?.message ?? error).slice(0, 240)} · confine ran ${confineCalls.length} time(s)`)
+      add('forge-panel-branches', false, `diffBases() threw: ${message(error).slice(0, 240)} · confine ran ${confineCalls.length} time(s)`)
     }
   }
 
@@ -276,12 +116,12 @@ await arm('forge', FORGE_SUPPORT_ROWS, async (ctx, loader) => {
     try {
       const value = await within((await call.started).result(), 30_000, 'gh lookup result')
       outcome = `exitCode=${value?.exitCode}`
-    } catch (error) { outcome = `threw: ${String(error?.message ?? error).slice(0, 140)}` }
+    } catch (error) { outcome = `threw: ${message(error).slice(0, 140)}` }
     add('forge-session-lookup', resolved && /gh pr view 1/.test(call.command) && call.workdir === FORGE_REPO,
       `listener ran the lookup through the ROOT shell: command=${JSON.stringify(call.command)} workdir=${JSON.stringify(call.workdir)} · ${outcome}`
       + ' · trigger was a synthetic tools/result; the listener/resolve/execute are the real package code')
   }
-}, { mode: 'read-only', workspaceRoot: FORGE_REPO })
+}, { mode: 'read-only', bundles: ['@deepseek-ai/dsh-experimental-forge-bundle'] })
 
 // ── arm 2: liveshare, at the profile level its own patch mounts it in ──
 await arm('liveshare', () => [
@@ -292,7 +132,7 @@ await arm('liveshare', () => [
   '    - id: liveshare-share-host',
   `      name: '${mountedPath('@deepseek-ai/dsh-experimental-liveshare')}'`,
   '      config:',
-  `        ownerStateFile: "${join(SCRATCH, 'liveshare-owner-state.json').replaceAll('\\', '/')}"`,
+  `        ownerStateFile: "${join(scratch, 'liveshare-owner-state.json').replaceAll('\\', '/')}"`,
 ], async (ctx, loader) => {
   const shareFs = realmOf(loader, 'liveshare-share-host', 'fs')
   add('realm:liveshare-fs', holdsHost(shareFs) && shareFs.provider === 'LocalFileSystem',
@@ -301,12 +141,10 @@ await arm('liveshare', () => [
   if (shares === undefined) {
     add('liveshare-list', false, `no liveshareShares service — entries not activated: ${await inactiveDetail(ctx, loader) || '(all report state 2)'}`)
   } else {
-    try {
+    await checkCall('liveshare-list', async () => {
       const listed = await within(shares.list(), 20_000, 'liveshareShares.list')
-      add('liveshare-list', true, `list() returned ${JSON.stringify(listed).slice(0, 160)} — a real service call, but not the fs consumer`)
-    } catch (error) {
-      add('liveshare-list', false, `list() threw: ${String(error?.message ?? error).slice(0, 180)}`)
-    }
+      return [true, `list() returned ${JSON.stringify(listed).slice(0, 160)} — a real service call, but not the fs consumer`]
+    }, 'list()', 180)
   }
   add('liveshare-fs-site', true,
     'the fs consumer is applySourceAccess (lib/index.js:4096 get("fs"), :4110 fs.resolve), reached only after a share publishes to a live Relay (:1195) or on a mode change of a published share (:1306/:1344). '
@@ -338,14 +176,12 @@ await arm('terminal-panel', () => [
     add('terminal-panel-backend', false, `no terminals service in the bundle isolate — the optional bundle did not activate: ${await inactiveDetail(ctx, loader) || '(all entries report active)'}`)
     return
   }
-  try {
+  await checkCall('terminal-panel-backend', async () => {
     const backends = await within(Promise.resolve(terminals.listBackends()), 10_000, 'terminals.listBackends')
     const names = backends.map(backend => typeof backend === 'string' ? backend : backend?.name)
-    add('terminal-panel-backend', names.includes('shell'),
-      `the panel registered its backend at boot: ${JSON.stringify(backends)}`)
-  } catch (error) {
-    add('terminal-panel-backend', false, `listBackends threw: ${String(error?.message ?? error).slice(0, 180)}`)
-  }
+    return [names.includes('shell'),
+      `the panel registered its backend at boot: ${JSON.stringify(backends)}`]
+  }, 'listBackends', 180)
 })
 
 // ── arm 4: Office kit and tool, with only the converter boundary substituted ──
@@ -355,7 +191,7 @@ await arm('office', () => [
   ...row('working-directory', '@deepseek-ai/dsh-working-directory'),
   ...row('office-kit', '@deepseek-ai/dsh-office-kit'),
   '      config:',
-  `        outputDirectory: "${join(SCRATCH, 'office-output').replaceAll('\\', '/')}"`,
+  `        outputDirectory: "${join(scratch, 'office-output').replaceAll('\\', '/')}"`,
   ...(hostFile('@deepseek-ai/dsh-tool-document')
     ? row('tool-document', '@deepseek-ai/dsh-tool-document')
     : row('tool-office', '@deepseek-ai/dsh-tool-office')),
@@ -410,5 +246,4 @@ await arm('office', () => [
     `${tool.name} consumed ${toolBytes} source byte(s) through resolve/stat/readByteRange/readBytes; converter boundary was substituted`)
 })
 
-rmSync(SCRATCH, { recursive: true, force: true })
 report()

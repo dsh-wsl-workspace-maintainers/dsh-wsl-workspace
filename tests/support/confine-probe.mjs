@@ -1,81 +1,17 @@
-/**
- * Whose `confine()` does `run_code` reach? (issue #78)
- *
- * #78's symptom is one line: in a `wsl-*` variant session the host's `run_code` (PTC) tool fails at
- * worker start with `GetNamedSecurityInfoW failed (Win32 1): \\wsl.localhost\…` under
- * `workspace-write`. This repository owns a no-op sandbox provider (`src/host/wsl-sandbox.ts:27-44`)
- * whose header already explains why the Windows runner cannot describe a Linux path — and already
- * admits that "this plugin's bash tool has never gone through" that seam. No gate here ever calls
- * `confine()`: the only `confine` hits under `tests/` live inside a string-level assertion in
- * `tests/variants.test.ts`. So the fix hangs on a fact nobody had measured: **which provider does
- * `sandbox` resolve to inside the PTC provider's own scope?** Plain scope resolution, not a registry —
- * which means it can be read off a real host boot.
- *
- * What this probe does, in ONE real host profile boot (`runProfile`, the only harness that boots a
- * real host profile — see `tests/support/host-probe.mjs`):
- *
- *   · mounts the host's own sandbox armature with the row names the shipped roster uses
- *     (`@deepseek-ai/dsh-base/cordis.patch.yml:226-230` provides `sandbox` and `sandbox-policy`,
- *     `:390-391` mounts `ptc-runtime` at the SAME top level), and reads which module answers
- *     `this.ctx.sandbox` at the scope the `ptc-runtime` entry occupies — the exact expression at
- *     `@deepseek-ai/dsh-ptc-runtime-node/lib/index.js:950-953`;
- *   · mounts THIS plugin through the Loader (an overlay row naming `<repoRoot>/lib/index.js`) and
- *     re-reads it, then calls `confine()` for real on our own provider;
- *   · mounts the `wsl-ptc` world our own generator emitted — text produced by
- *     `transformPresetForWsl(...)` from the release's shipped `ptc` preset composition, written to a
- *     scratch file and loaded from there, never hand-written — and compares realm symbols;
- *   · walks the Windows ACL arm with a UNC policy root and reports the exact error text;
- *   · flips the single token that makes our world isolate `sandbox` and re-reads, so the realm row is
- *     an instrument rather than a description.
- *
- * Deliberately NOT done here, because it would be a guess printed as a reading: no distribution is
- * started, nothing is spawned (`confine` only wraps argv, and the wrapped argv is never executed), no
- * Windows process is created. Rows that cannot be observed without a running instance say
- * `not observed — needs …` and the verdict carries that.
- *
- * One harness seam is declared rather than hidden: this plugin's `apply()` injects `webServer`
- * (`src/index.ts:1011`), so a 2-line stub is provided to let it construct. Its variant-generation
- * branch — the only branch in this plugin that can reach `wsl.exe` — runs only when a preset roster
- * service is present (`src/index.ts:1050`), and row 1 asserts that it was not.
- *
- *   node tests/support/confine-probe.mjs
- *
- * @module tests/support/confine-probe
- */
-
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
-import { hostFile, canonicalUrl, mountedPath } from './host-closure.mjs'
-import { finish } from './report.mjs'
+// #78. Which sandbox does run_code reach? Compare PTC's own scope with
+// the generated group's scope in one live profile. Call both providers,
+// then flip isolate.sandbox and read again. Never execute the wrapped argv.
+// Without live 9P we can measure ownership, but not the exact Win32 1 error.
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { join } from 'node:path'
+import { hostFile, canonicalUrl, mountedRow, repoRoot } from './host-closure.mjs'
+import {
+  bounded as within, composition, entryOf, libPath, message, overlay, pluginRow,
+  profileDir, sandboxRows, sessionWorld, snapshot,
+} from './profile-fixture.mjs'
+import { finish } from './report.mjs'
 
-const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
-// `at` is host-closure's canonicalUrl: Node's ESM cache keys on the URL, so the same file imported as
-// `file:///D:/…` and `file:///d:/…` would yield two class objects and `instanceof` would be false across
-// them (measured 2026-10-19; that was one of the two reds this probe carried).
-
-// Resolution, the version assertion and the canonical module URL live in host-closure.mjs. A bare import of
-// a host package resolves against the importing module's real path, which on this repository is a junction
-// into `ci/deps`; path resolution is what this probe needs (it mounts its rows by the same path it imports
-// the class from — see the overlay below).
-const host = (name, file = 'lib/index.js') => hostFile(name, file === 'lib/index.js' ? {} : { subpath: file.split('/') })
-const at = canonicalUrl
-const hostModule = (m) => m.default ?? m
-
-/** A promise that is not allowed to hang the gate (the `tests/support/host-probe.mjs` pattern). */
-const within = (promise, ms, label) => {
-  let timer
-  const budget = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${label} did not answer within ${ms}ms`)), ms)
-    timer.unref?.()
-  })
-  return Promise.race([promise, budget]).finally(() => clearTimeout(timer))
-}
-
-// The verdict in prose the seam runner can actually read: `run-seams` builds its line out of
-// `PASSED` / `FAILED (N failing)`, and a probe whose answer nobody can parse looks exactly like a probe
-// that passed. finish() prints the rows, that line, and exits without waiting on the event loop.
 const report = (rows, verdict) => finish(rows, {
   label: 'W78-CONFINE-PROBE',
   summary: " — #78's ownership reading",
@@ -83,94 +19,63 @@ const report = (rows, verdict) => finish(rows, {
 })
 
 if (process.platform !== 'win32') {
-  // Every row below reads a win32-only seam (the ACL runner chain, the UNC form). Anywhere else the
-  // honest answer is that the instrument does not run, not that it passed — and it is said in the one
-  // vocabulary this repository's seam ledger reads. Exiting non-zero with no line to register used to
-  // look like a pass to `run-seams` (frame 38350052793 was green over exactly that); a `SKIP:` is
-  // counted and reported, which is the difference between "not measured here" and "not measured".
   console.error(`SKIP: confine-probe — platform cannot answer it here (${process.platform} has no `
     + 'Windows ACL runner, no `SetNamedSecurityInfoW` chain, and no `\\\\wsl.localhost\\…` spelling to feed it)')
   console.log('W78-CONFINE-PROBE PASSED (1 skipped — a skip is not a pass): the #78 ownership reading is a win32 measurement')
   process.exit(0)
 }
 
-// Scratch lives outside the worktree, always: the generated composition, the profile home the boot
-// writes into, and the overlay are artifacts of a measurement, not files anybody should find in `lib/`.
-// It is `node:os`'s temp dir rather than a Windows literal because the ubuntu runner has no `D:` — a
-// literal there is not an error, it is a directory named `D:` created inside the checkout.
 const scratchRoot = process.env.W78_SCRATCH_DIR ?? join(tmpdir(), 'dsh-confine-probe')
 mkdirSync(scratchRoot, { recursive: true })
 const scratch = mkdtempSync(join(scratchRoot, 'confine-probe-'))
 
-// A ref'd watchdog: every await below is bounded by an unref'd timer, which is exactly what lets the
-// loop drain while a promise is still pending — and a drained loop exits 0 silently. That is a probe
-// reporting success about nothing, so this one timer keeps the process alive and forces a loud code.
+// An unref'd per-call timeout cannot prevent a silently drained event loop.
 const watchdog = setTimeout(() => {
   console.log(JSON.stringify({ verdict: 'NOT-MEASURED — watchdog fired before the probe reached its report' }))
   process.exit(3)
 }, 240_000)
 
-/** The distribution spelled into the UNC policy root. Never queried: `wsl.exe -l` is a spawn. */
 const DISTRO = process.env.DSH_WSL_DISTRO ?? 'Ubuntu'
 const UNC_ROOT = `\\\\wsl.localhost\\${DISTRO}\\home\\coder\\repo`
 const HARMLESS_ARGV = ['cmd.exe', '/c', 'whoami']
 
 const missing = name => `${name}: not present in either node_modules root`
 
-try {
-  const profileBootPath = host('@deepseek-ai/dsh', 'lib/profile-boot.js')
-  const launchEnvPath = host('@deepseek-ai/dsh-launch-environment')
-  const cordisPath = host('@deepseek-ai/cordis')
-  const sandboxLocalPath = host('@deepseek-ai/dsh-sandbox-local')
-  const sandboxBasePath = host('@deepseek-ai/dsh-sandbox')
-  const jsYamlPath = host('js-yaml', 'dist/js-yaml.mjs')
-  const ptcPresetPatchPath = host('@deepseek-ai/dsh-web-app', 'presets/ptc.patch.yml')
-  for (const [label, value] of [['@deepseek-ai/dsh profile-boot', profileBootPath],
-    ['@deepseek-ai/dsh-launch-environment', launchEnvPath], ['@deepseek-ai/cordis', cordisPath],
-    ['@deepseek-ai/dsh-sandbox-local', sandboxLocalPath], ['@deepseek-ai/dsh-sandbox', sandboxBasePath],
-    ['js-yaml', jsYamlPath], ['@deepseek-ai/dsh-web-app preset patch', ptcPresetPatchPath]]) {
-    if (value === null) throw new Error(`${missing(label)}`)
-  }
+function required(name, path, label = name) {
+  const file = hostFile(name, path && { subpath: path.split('/') })
+  if (file === null) throw new Error(missing(label))
+  return file
+}
 
-  const { runProfile } = await import(at(profileBootPath))
-  const { createLaunchEnvironmentSnapshot } = await import(at(launchEnvPath))
-  const { Context } = hostModule(await import(at(cordisPath)))
-  const LocalSandboxProvider = hostModule(await import(at(sandboxLocalPath)))
-  const SandboxProvider = hostModule(await import(at(sandboxBasePath)))
-  const jsYaml = hostModule(await import(at(jsYamlPath)))
-  const ourSandboxPath = join(repoRoot, 'lib', 'wsl-sandbox.js').replace(/\\/g, '/')
-  const WslSandboxProvider = hostModule(await import(at(ourSandboxPath)))
+async function load(file) {
+  const mod = await import(canonicalUrl(file))
+  return mod.default ?? mod
+}
+
+try {
+  const profileBootPath = required('@deepseek-ai/dsh', 'lib/profile-boot.js', '@deepseek-ai/dsh profile-boot')
+  const launchEnvPath = required('@deepseek-ai/dsh-launch-environment')
+  const cordisPath = required('@deepseek-ai/cordis')
+  const sandboxLocalPath = required('@deepseek-ai/dsh-sandbox-local')
+  const sandboxBasePath = required('@deepseek-ai/dsh-sandbox')
+  const jsYamlPath = required('js-yaml', 'dist/js-yaml.mjs')
+  const preset = required('@deepseek-ai/dsh-web-app', 'presets/ptc.patch.yml', '@deepseek-ai/dsh-web-app preset patch')
+  const { runProfile } = await import(canonicalUrl(profileBootPath))
+  const { createLaunchEnvironmentSnapshot } = await import(canonicalUrl(launchEnvPath))
+  const { Context } = await load(cordisPath)
+  const LocalSandboxProvider = await load(sandboxLocalPath)
+  const SandboxProvider = await load(sandboxBasePath)
+  const jsYaml = await load(jsYamlPath)
+  const WslSandboxProvider = await load(libPath('wsl-sandbox.js'))
   const ISOLATE = Context.isolate ?? Symbol.for('cordis.isolate')
 
   const rows = []
   const add = (id, ok, detail, extra) => rows.push({ id, ok, detail, ...extra })
 
-  // ── the generated `wsl-ptc` composition: OUR generator, the release's own preset as input ──
-  // `src/index.ts:936` feeds `transformPresetForWsl` the composition the roster reads back for one
-  // preset. The roster needs a full app boot, so the input here is the release's shipped preset
-  // document (`<dsh-web-app>/presets/ptc.patch.yml`), whose `config.plugins:` block IS that
-  // composition; it is dedented by a constant amount and otherwise kept line-for-line.
-  const patchLines = readFileSync(ptcPresetPatchPath, 'utf8').split('\n')
-  const pluginsAt = patchLines.findIndex(l => /^ +plugins:\s*$/.test(l))
-  if (pluginsAt < 0) throw new Error(`${ptcPresetPatchPath}: no plugins: block`)
-  const pluginsIndent = /^(\s*)/.exec(patchLines[pluginsAt + 1])[1].length
-  let pluginsEnd = patchLines.length
-  for (let i = pluginsAt + 1; i < patchLines.length; i++) if (/^[A-Za-z]/.test(patchLines[i])) { pluginsEnd = i; break }
-  const sourceComposition = patchLines.slice(pluginsAt + 1, pluginsEnd)
-    .map(l => l.replace(new RegExp(`^ {${pluginsIndent}}`), '')).join('\n').replace(/\n+$/, '\n')
-  const { transformPresetForWsl } = await import(at(join(repoRoot, 'src', 'host', 'variants.ts')))
-  const libPath = f => join(repoRoot, 'lib', f).replace(/\\/g, '/')
-  // The session tier, which is what `src/index.ts:1084` picks unless DSH_WSL_PTY_SHELL=1: the
-  // persistent shell is the only reason the world claims the `sandbox` capability at all
-  // (`src/host/variants.ts:225`). Whether a real host gets a persistent shell at all is decided by a
-  // probe that needs a running distribution, so both arms of that choice are reported, not assumed.
-  const persistent = {
-    relayPath: libPath('wsl-relay.js'), nodePath: process.execPath.replace(/\\/g, '/'),
-    sandboxPath: ourSandboxPath, bashPath: libPath('wsl-bash-tool.js'),
-    terminalTool: libPath('wsl-terminal-tool.js'), terminalService: libPath('wsl-terminal-service.js'), mode: 'session',
-  }
-  const generated = transformPresetForWsl(sourceComposition, libPath('shell.js'), libPath('fs.js'),
-    persistent, libPath('wsl-search.js'), libPath('wsl-jobs.js'))
+  // Only the persistent world claims sandbox. Generate from the shipped PTC
+  // composition, then parse the exact group read back from disk for the mutation.
+  const source = composition(preset, preset + ': no plugins: block').replace(/\n+$/, '\n')
+  const generated = await sessionWorld(source)
   const generatedFile = join(scratch, 'wsl-ptc.composition.yml')
   writeFileSync(generatedFile, generated, 'utf8')
   const generatedLines = readFileSync(generatedFile, 'utf8').split('\n')
@@ -180,77 +85,40 @@ try {
   // The Loader's own row objects, parsed back out of the emitted text rather than re-typed here.
   const worldGroupOptions = jsYaml.load(worldGroupText)[0]
 
-  // ── the boot: the roster's own row names for the sandbox armature, plus our plugin and world ──
   const home = mkdtempSync(join(scratch, 'home-'))
   const profile = 'w78confine'
-  mkdirSync(join(home, 'profiles', profile), { recursive: true })
-  writeFileSync(join(home, 'profiles', profile, 'package.json'), `${JSON.stringify({
-    name: 'dsh-profile-w78confine', private: true, dependencies: {}, dsh: { profile: { bundles: [] } },
-  }, null, 2)}\n`, 'utf8')
-  const overlay = join(home, 'overlay.yml')
-  // Rows are mounted by the absolute path this probe already imported the class from, not by package name.
-  // Mounted by name, the Loader resolves its own copy of the same file, Node's ESM cache keys on the URL,
-  // and `provider instanceof LocalSandboxProvider` is then false for the release's own provider — measured
-  // here 2026-10-19: rows 0 and 4 reddened while every realm and constructor-name reading stayed put, and
-  // canonicalising the drive letter in `at()` did not change it. One file has to mean one class, or the
-  // strongest claim in this probe measures the harness.
-  const pathRow = (id, name, configLines = []) => [`    - id: ${id}`, `      name: '${mountedPath(name)}'`, ...configLines]
-  writeFileSync(overlay, [
-    '- insert:',
-    ...pathRow('subprocess-local', '@deepseek-ai/dsh-subprocess-local'),
-    ...pathRow('fs-local', '@deepseek-ai/dsh-fs-local'),
-    ...pathRow('session-projection', '@deepseek-ai/dsh-session-projection'),
-    ...pathRow('sandbox-policy', '@deepseek-ai/dsh-sandbox-policy', [
-      '      config:',
-      '        mode: workspace-write',
-      `        workspaceRoot: "${repoRoot.replaceAll('\\', '\\\\')}"`,
-    ]),
-    ...pathRow('sandbox', '@deepseek-ai/dsh-sandbox-local'),
-    ...pathRow('ptc-runtime', '@deepseek-ai/dsh-ptc-runtime-node'),
-    '    - id: dsh-wsl-workspace',
-    `      name: '${libPath('index.js')}'`,
-    ...worldGroupText.split('\n').map(l => (l === '' ? '' : `    ${l}`)),
-    '',
-  ].join('\n'), 'utf8')
-
-  process.env.DSH_HOME = home
-  const environment = createLaunchEnvironmentSnapshot([{ source: 'process', values: { ...process.env } }])
-  const { ctx, shutdown } = await within(runProfile({ environment, profile, patchFiles: [overlay], args: [] }),
+  profileDir(home, profile)
+  const patch = overlay(home, [
+    ...sandboxRows('workspace-write', repoRoot),
+    ...mountedRow('ptc-runtime', '@deepseek-ai/dsh-ptc-runtime-node'),
+    ...pluginRow,
+    ...worldGroupText.split('\n').map(line => line && '    ' + line),
+  ])
+  const environment = snapshot(home, createLaunchEnvironmentSnapshot)
+  const { ctx, shutdown } = await within(runProfile({ environment, profile, patchFiles: [patch], args: [] }),
     150_000, 'profile boot')
   const loader = ctx.get('loader')
   await within(loader.await(), 60_000, 'loader settle')
 
-  const entries = () => [...loader.entries()]
-  const entryOf = (id, parent) => entries().find(e => e.options.id === id
-    && (parent === undefined || (e.parent?.ctx?.fiber?.entry?.options?.id ?? 'root') === parent))  /** Read the provider one scope resolves for `sandbox`, the way cordis itself does it. */
   const resolveSandbox = (ectx) => {
     const key = ectx?.[ISOLATE]?.sandbox
     const impl = key === undefined ? undefined : ectx.reflect.store[key]
-    return { realm: key === undefined ? 'none' : String(key), provider: impl?.value, state: impl?.fiber?.state }
+    return { realm: key === undefined ? 'none' : String(key), provider: impl?.value, fiber: impl?.fiber }
   }
-  const identity = (provider) => provider === undefined ? {
-    constructor: 'none',
-    instanceofLocalSandboxProvider: false,
-    instanceofWslSandboxProvider: false,
-    instanceofSandboxProvider: false,
-  } : {
-    constructor: provider.constructor?.name,
+  const identity = provider => ({
+    constructor: provider === undefined ? 'none' : provider.constructor?.name,
     instanceofLocalSandboxProvider: provider instanceof LocalSandboxProvider,
     instanceofWslSandboxProvider: provider instanceof WslSandboxProvider,
     instanceofSandboxProvider: provider instanceof SandboxProvider,
-  }
+  })
 
-  // ── (0) the plain host boot ────────────────────────────────────────────────────────────────
-  // The PTC provider cannot be constructed in THIS closure: `@deepseek-ai/dsh-ptc-runtime` is a declared
-  // peer of `dsh-ptc-runtime-node` (`<…>/dsh-ptc-runtime-node/package.json → peerDependencies`) and is
-  // in neither node_modules root, so the Loader reports the row as `failed to import`. The reading
-  // therefore comes from the scope that row occupies — `entry.ctx` is the context the runtime would be
-  // constructed in, and `this.ctx.sandbox` at index.js:950 dereferences exactly this store slot.
+  // A missing dsh-ptc-runtime peer can block class import. Report that
+  // separately and still query the slot the Loader gave the runtime entry.
   let ptcClassError = null
-  const ptcPath = host('@deepseek-ai/dsh-ptc-runtime-node')
+  const ptcPath = hostFile('@deepseek-ai/dsh-ptc-runtime-node')
   if (ptcPath === null) ptcClassError = missing('@deepseek-ai/dsh-ptc-runtime-node')
-  else try { await import(at(ptcPath)) } catch (error) { ptcClassError = String(error?.message ?? error) }
-  const ptcEntry = entryOf('ptc-runtime')
+  else try { await import(canonicalUrl(ptcPath)) } catch (error) { ptcClassError = message(error) }
+  const ptcEntry = entryOf(loader, 'ptc-runtime')
   const ptcScope = ptcEntry === undefined ? { realm: 'no entry', provider: undefined } : resolveSandbox(ptcEntry.ctx)
   const ptcIdentity = identity(ptcScope.provider)
   add('0-provider-in-plain-host-boot', ptcIdentity.constructor === 'LocalSandboxProvider'
@@ -266,31 +134,24 @@ try {
       ptcRuntimeClassBlocker: ptcClassError,
     })
 
-  // ── (1) with this plugin mounted through the Loader ────────────────────────────────────────
-  // `apply()` injects `webServer` (src/index.ts:1011), which the host half of the app provides; a stub
-  // stands in so the plugin can construct. `agentPresets` is deliberately NOT mounted: the branch that
-  // would generate variants — this plugin's only path to `wsl.exe` (src/index.ts:1050, 1071-1147) — is
-  // behind that service, so its absence is asserted below rather than assumed.
+  // Supply only the webServer seam needed to activate the plugin. Assert
+  // that no preset roster can start the variant generation branch.
   const rosterBefore = ctx.get('agentPresets') ?? ctx.get('agent-preset')
   let routeRegistrations = 0
   ctx.provide('webServer', {
     register: () => { routeRegistrations += 1; return () => {} },
   }, () => true)
   await within(loader.await(), 30_000, 'loader settle after webServer seam')
-  const ourEntry = entryOf('dsh-wsl-workspace')
+  const ourEntry = entryOf(loader, 'dsh-wsl-workspace')
   const scopeAfterPlugin = resolveSandbox(ptcEntry.ctx)
   const identityAfterPlugin = identity(scopeAfterPlugin.provider)
-  const rootStillOurs = (() => {
-    // Did mounting the plugin install a provider for the root realm? Read who owns the store slot and
-    // compare with the fiber of the overlay row that names the host package — fiber identity, not name.
-    const key = ctx[ISOLATE]?.sandbox
-    const impl = key === undefined ? undefined : ctx.reflect.store[key]
-    const hostRow = entryOf('sandbox')
-    return {
-      fiberUid: impl?.fiber?.uid ?? null,
-      ownedByHostSandboxRow: !!hostRow && impl?.fiber === hostRow.fiber,
-    }
-  })()
+  // Ownership is fiber identity. Equal constructor names alone are insufficient.
+  const { fiber } = resolveSandbox(ctx)
+  const hostRow = entryOf(loader, 'sandbox')
+  const rootStillOurs = {
+    fiberUid: fiber?.uid ?? null,
+    ownedByHostSandboxRow: !!hostRow && fiber === hostRow.fiber,
+  }
   add('1-provider-with-our-plugin-mounted',
     identityAfterPlugin.constructor === ptcIdentity.constructor && ourEntry !== undefined
       && rosterBefore === undefined && rootStillOurs.ownedByHostSandboxRow === true,
@@ -308,18 +169,16 @@ try {
       presetRosterPresent: rosterBefore !== undefined,
     })
 
-  // ── (1b) confine() called for real, on the provider our world mounted ──────────────────────
-  // The row that replaces `tests/variants.test.ts`'s string assertion: not "the source says partial",
-  // but "the object the realm hands a consumer returns this". No process is spawned: confine wraps argv.
-  const worldEntry = entryOf('wsl-world')
-  const inGroupConsumer = entryOf('fs-wsl', 'wsl-world')
+  // Inspect our live provider's returned argv and enforcement metadata.
+  const worldEntry = entryOf(loader, 'wsl-world')
+  const inGroupConsumer = entryOf(loader, 'fs-wsl', 'wsl-world')
   const realmProvider = inGroupConsumer === undefined ? undefined : inGroupConsumer.ctx.get('sandbox')
   let ourConfined = null
   let ourConfineError = null
   try {
     ourConfined = await within(Promise.resolve(realmProvider.confine(HARMLESS_ARGV,
       { mode: 'workspace-write', workspaceRoot: UNC_ROOT })), 20_000, 'our confine')
-  } catch (error) { ourConfineError = String(error?.message ?? error) }
+  } catch (error) { ourConfineError = message(error) }
   add('1b-our-confine-called-for-real', ourConfined !== null && ourConfined.enforcement === 'partial'
     && Array.isArray(ourConfined.denialSignatures) && ourConfined.denialSignatures.length === 0
     && Array.isArray(ourConfined.runnerFailureRules) && ourConfined.runnerFailureRules.length === 0
@@ -333,9 +192,7 @@ try {
         + ` runnerFailureRules=${JSON.stringify(ourConfined.runnerFailureRules)} (argv never executed)`,
     { returned: ourConfined, threw: ourConfineError })
 
-  // ── (2) the realm row our generator emits, and who stands on which side of it ──────────────
-  // The emitted lines this row reports are contiguous slices of the generated file: the group's header
-  // through its `isolate:` block, and the `sandbox-wsl` row with its name line.
+  // Print verbatim slices so the membership claim can be checked against the file.
   const headerEnd = generatedLines.findIndex((l, i) => i > worldAt && l === '  config:')
   const sandboxRowAt = generatedLines.findIndex((l, i) => i > worldAt && l === '    - id: sandbox-wsl')
   const emitted = [
@@ -364,7 +221,6 @@ try {
       ptcRowEmittedByOurGenerator: ptcRowInGenerated,
     })
 
-  // ── (3) the UNC arm, walked by the provider run_code actually holds ────────────────────────
   const arms = []
   for (const arm of [
     ['agentless (no sessionId)', { mode: 'workspace-write', workspaceRoot: UNC_ROOT }],
@@ -382,7 +238,7 @@ try {
     } catch (error) {
       outcome = {
         threw: true, name: String(error?.name), code: String(error?.code),
-        message: String(error?.message ?? error).split('\n')[0].slice(0, 200),
+        message: message(error).split('\n')[0].slice(0, 200),
       }
     }
     arms.push({ arm: label, policyMode: policy.mode, ...outcome })
@@ -390,10 +246,8 @@ try {
   const uncSessionArm = arms.find(a => a.arm === 'session (sessionId set)')
   const controlArm = arms.find(a => a.arm.endsWith('(control)'))
   const win32One = arms.some(a => a.threw && /GetNamedSecurityInfoW failed \(Win32 1\)/i.test(a.message ?? ''))
-  // What this row declares: the provider on run_code's own scope must fail on a UNC policy root (or
-  // hand back an argv that confines nothing) rather than silently claim full enforcement — and if the
-  // exact Win32 text did not appear, the control arm has to prove the ACL chain is live on this
-  // machine, or a broken substrate would read as a green row.
+  // If the exact ACL error is missing, require a failure on the plain Windows
+  // control too. Keep this distinct from reproducing the issue text.
   add('3-unc-arm', win32One ? uncSessionArm?.threw === true
     : uncSessionArm?.threw === true && controlArm?.threw === true,
     `the provider on run_code's own scope, given a \\wsl.localhost policy root: `
@@ -412,10 +266,7 @@ try {
       controlArmError: controlArm?.message,
     })
 
-  // ── (4) mutation control: flip the one token, re-read row 2 ─────────────────────────────────
-  // The single token is the `sandbox: true` line inside the generated group's `isolate:` block
-  // (src/host/variants.ts:225). It is flipped in memory on the live entry — the generated file on disk
-  // is not touched — and the same reads are taken again.
+  // Update the live entry only. Leave the generated file untouched.
   const mutated = structuredClone(worldGroupOptions)
   mutated.isolate.sandbox = false
   let realmAfter = { realm: 'not reached', provider: undefined }
@@ -425,10 +276,10 @@ try {
   else try {
     await within(worldEntry.update(mutated, false, true), 60_000, 'group update')
     await within(loader.await(), 60_000, 'loader settle after mutation')
-    const consumerAfter = entryOf('fs-wsl', 'wsl-world')
+    const consumerAfter = entryOf(loader, 'fs-wsl', 'wsl-world')
     realmAfter = resolveSandbox(consumerAfter?.ctx)
     rootAfter = resolveSandbox(ctx)
-  } catch (error) { mutationError = String(error?.message ?? error).split('\n')[0] }
+  } catch (error) { mutationError = message(error).split('\n')[0] }
   const identityAfter = identity(realmAfter.provider)
   const rootIdentityAfter = identity(rootAfter.provider)
   add('4-mutation-control', mutationError === null

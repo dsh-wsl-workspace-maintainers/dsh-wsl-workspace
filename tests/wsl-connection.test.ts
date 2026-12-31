@@ -1,3 +1,4 @@
+import { testEnv } from './support/scratch.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { checkWslConnection } from '../src/host/wsl-connection.ts'
@@ -46,20 +47,14 @@ test('invalid distribution and user input never reaches a process', async () => 
   await assert.rejects(checkWslConnection('Ubuntu', 'ray;id', options), /username/)
 })
 
-test('missing PATH executable falls back to the absolute Windows executable', async () => {
-  const previous = process.env.SystemRoot
-  process.env.SystemRoot = 'C:\\Windows'
-  try {
-    const files: string[] = []
-    const result = await checkWslConnection('Ubuntu', '', { run: async file => {
-      files.push(file)
-      if (files.length === 1) throw Object.assign(new Error('not on PATH'), { code: 'ENOENT' })
-      return { stdout: 'dsh-wsl-connection-ok\n', stderr: '' }
-    } })
-    assert.deepEqual(files, ['wsl.exe', 'C:\\Windows\\System32\\wsl.exe'])
-    assert.equal(result.status, 'connected')
-  } finally {
-    if (previous === undefined) delete process.env.SystemRoot
-    else process.env.SystemRoot = previous
-  }
+test('missing PATH executable falls back to the absolute Windows executable', async t => {
+  testEnv(t, { SystemRoot: 'C:\\Windows' })
+  const files: string[] = []
+  const result = await checkWslConnection('Ubuntu', '', { run: async file => {
+    files.push(file)
+    if (files.length === 1) throw Object.assign(new Error('not on PATH'), { code: 'ENOENT' })
+    return { stdout: 'dsh-wsl-connection-ok\n', stderr: '' }
+  } })
+  assert.deepEqual(files, ['wsl.exe', 'C:\\Windows\\System32\\wsl.exe'])
+  assert.equal(result.status, 'connected')
 })

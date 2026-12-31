@@ -1,16 +1,6 @@
-/**
- * Unit tests for the WSL filesystem's two host-parity seams: the file-effect
- * policy fence on writes, and the Linux symlink fallback in `resolve`.
- *
- * The fence is exercised against real Windows paths (a drive path travels
- * through `translate` untouched), with the policy injected through the
- * protected `sandboxPolicy` seam, so these run without a live distro. The
- * symlink half needs the real 9P share and lives in
- * `scripts/compatibility/fs-real.mjs`.
- *
- * Run with `node --test tests/fs-policy.test.ts`.
- */
-
+// Exercise the policy seam with real writes. Keep the workspace and its
+// sibling outside tmpdir: the host always allows its temp area. Real 9P
+// symlink behavior belongs to scripts/compatibility/fs-real.mjs.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
@@ -19,36 +9,11 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { WslFileSystem, type SandboxPolicyLike } from '../src/fs.ts'
 
-/** The provider with an injected policy, so no host service is needed. */
 class PolicyFileSystem extends WslFileSystem {
-  policy: SandboxPolicyLike | undefined
-
-  protected override sandboxPolicy(): SandboxPolicyLike | undefined {
-    return this.policy
-  }
-
-  constructor(ctx: Context, cwd: string, policy: SandboxPolicyLike | undefined) {
-    super(ctx, { cwd, diffBasisMaxBytes: 1024 * 1024 })
-    this.policy = policy
-  }
+  policy?: SandboxPolicyLike
+  protected override sandboxPolicy() { return this.policy }
 }
 
-/**
- * A workspace plus a sibling directory that is inside NO writable root: the
- * fixture is created under the process cwd, because the policy also allows the
- * platform temp area (`os.tmpdir()`), and a `mkdtemp` fixture would therefore
- * be writable by design.
- */
-async function workspace(): Promise<{ root: string; outside: string; cleanup: () => Promise<void> }> {
-  const base = await mkdtemp(join(process.cwd(), '.fs-policy-'))
-  const root = join(base, 'workspace')
-  const outside = join(base, 'outside')
-  await mkdir(root, { recursive: true })
-  await mkdir(outside, { recursive: true })
-  return { root, outside, cleanup: () => rm(base, { recursive: true, force: true }) }
-}
-
-/** The error code a rejection carries, or a marker when it did not reject. */
 async function codeOf(promise: Promise<unknown>): Promise<string> {
   try {
     await promise
@@ -58,87 +23,44 @@ async function codeOf(promise: Promise<unknown>): Promise<string> {
   }
 }
 
-test('workspace-write allows a write inside the workspace', async () => {
-  const { root, cleanup } = await workspace()
-  try {
-    const fs = new PolicyFileSystem(new Context(), root, { mode: 'workspace-write', workspaceRoot: root })
-    const target = await fs.resolve(join(root, 'notes.txt'))
-    await fs.writeText(target, 'inside\n')
-    assert.equal(await readFile(join(root, 'notes.txt'), 'utf8'), 'inside\n')
-  } finally {
-    await cleanup()
-  }
-})
+type Area = 'workspace' | 'outside' | 'temp'
+type Expectation = { write: string } | { deny: 'edit' | 'write' }
+function check(title: string, mode: string | undefined, area: Area, name: string, expected: Expectation) {
+  test(title, async t => {
+    const base = await mkdtemp(join(process.cwd(), '.fs-policy-'))
+    t.after(() => rm(base, { recursive: true, force: true }))
+    const dirs = { workspace: join(base, 'workspace'), outside: join(base, 'outside'), temp: tmpdir() }
+    await mkdir(dirs.workspace)
+    await mkdir(dirs.outside)
+    const fs = new PolicyFileSystem(new Context(), { cwd: dirs.workspace, diffBasisMaxBytes: 1024 * 1024 })
+    if (mode) fs.policy = { mode, workspaceRoot: dirs.workspace }
+    const file = join(dirs[area], name)
+    if (area === 'temp') t.after(() => rm(file, { force: true }))
 
-test('workspace-write denies a write outside the workspace', async () => {
-  const { root, outside, cleanup } = await workspace()
-  try {
-    const fs = new PolicyFileSystem(new Context(), root, { mode: 'workspace-write', workspaceRoot: root })
-    const target = await fs.resolve(join(outside, 'escape.txt'))
-    assert.equal(await codeOf(fs.writeText(target, 'nope\n')), 'FS_SANDBOX_DENIED')
-  } finally {
-    await cleanup()
-  }
-})
+    const target = await fs.resolve(file)
+    if ('write' in expected) {
+      await fs.writeText(target, expected.write)
+      assert.equal(await readFile(file, 'utf8'), expected.write)
+    } else {
+      const action = expected.deny === 'edit'
+        ? fs.editText(target, { oldText: 'a', newText: 'b' } as never)
+        : fs.writeText(target, 'nope\n')
+      assert.equal(await codeOf(action), 'FS_SANDBOX_DENIED')
+    }
+  })
+}
 
-test('read-only denies writes inside the workspace too', async () => {
-  const { root, cleanup } = await workspace()
-  try {
-    const fs = new PolicyFileSystem(new Context(), root, { mode: 'read-only', workspaceRoot: root })
-    const target = await fs.resolve(join(root, 'notes.txt'))
-    assert.equal(await codeOf(fs.writeText(target, 'nope\n')), 'FS_SANDBOX_DENIED')
-  } finally {
-    await cleanup()
-  }
-})
-
-test('danger-full-access allows a write outside the workspace', async () => {
-  const { root, outside, cleanup } = await workspace()
-  try {
-    const fs = new PolicyFileSystem(new Context(), root, { mode: 'danger-full-access', workspaceRoot: root })
-    const target = await fs.resolve(join(outside, 'allowed.txt'))
-    await fs.writeText(target, 'outside\n')
-    assert.equal(await readFile(join(outside, 'allowed.txt'), 'utf8'), 'outside\n')
-  } finally {
-    await cleanup()
-  }
-})
-
-test('a deployment without a policy service fences nothing', async () => {
-  const { root, outside, cleanup } = await workspace()
-  try {
-    const fs = new PolicyFileSystem(new Context(), root, undefined)
-    const target = await fs.resolve(join(outside, 'unfenced.txt'))
-    await fs.writeText(target, 'unfenced\n')
-    assert.equal(await readFile(join(outside, 'unfenced.txt'), 'utf8'), 'unfenced\n')
-  } finally {
-    await cleanup()
-  }
-})
-
-test('an edit outside the workspace is denied as well', async () => {
-  const { root, outside, cleanup } = await workspace()
-  try {
-    const fs = new PolicyFileSystem(new Context(), root, { mode: 'workspace-write', workspaceRoot: root })
-    const target = await fs.resolve(join(outside, 'escape.txt'))
-    assert.equal(
-      await codeOf(fs.editText(target, { oldText: 'a', newText: 'b' } as never)),
-      'FS_SANDBOX_DENIED',
-    )
-  } finally {
-    await cleanup()
-  }
-})
-
-test('the platform temp area stays writable, as the host policy promises', async () => {
-  const { root, cleanup } = await workspace()
-  try {
-    const fs = new PolicyFileSystem(new Context(), root, { mode: 'workspace-write', workspaceRoot: root })
-    const target = await fs.resolve(join(tmpdir(), `dsh-wsl-temp-${process.pid}.txt`))
-    await fs.writeText(target, 'temp\n')
-    assert.equal(await readFile(join(tmpdir(), `dsh-wsl-temp-${process.pid}.txt`), 'utf8'), 'temp\n')
-    await rm(join(tmpdir(), `dsh-wsl-temp-${process.pid}.txt`), { force: true })
-  } finally {
-    await cleanup()
-  }
-})
+check('workspace-write allows a write inside the workspace',
+  'workspace-write', 'workspace', 'notes.txt', { write: 'inside\n' })
+check('workspace-write denies a write outside the workspace',
+  'workspace-write', 'outside', 'escape.txt', { deny: 'write' })
+check('read-only denies writes inside the workspace too',
+  'read-only', 'workspace', 'notes.txt', { deny: 'write' })
+check('danger-full-access allows a write outside the workspace',
+  'danger-full-access', 'outside', 'allowed.txt', { write: 'outside\n' })
+check('a deployment without a policy service fences nothing',
+  undefined, 'outside', 'unfenced.txt', { write: 'unfenced\n' })
+check('an edit outside the workspace is denied as well',
+  'workspace-write', 'outside', 'escape.txt', { deny: 'edit' })
+check('the platform temp area stays writable, as the host policy promises',
+  'workspace-write', 'temp', `dsh-wsl-temp-${process.pid}.txt`, { write: 'temp\n' })

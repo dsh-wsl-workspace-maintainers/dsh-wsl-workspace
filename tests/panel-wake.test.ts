@@ -15,15 +15,21 @@ class Events extends EventTarget {
   fire(type: string, isTrusted = true, target: EventTarget = this) {
     for (const listener of this.listeners.get(type) ?? []) {
       assert.equal(typeof listener, 'function')
-      const event = { target, type, isTrusted } as Event
-      if (typeof listener === 'function') listener.call(this, event)
+      if (typeof listener === 'function') listener.call(this, { target, type, isTrusted } as Event)
     }
   }
 }
 
+// Cordis shadows inherit the provider getters but carry their own caller context.
+const shadow = <T extends object>(api: T, ctx: object) => Object.assign(Object.create(api) as T, { ctx })
+
 const fixture = () => {
   const events = new Events()
   const calls: [string, unknown, object][] = []
+  const query = <T>(op: string, owner: object) => async (input: T, _signal?: AbortSignal) => {
+    calls.push([op, input, owner])
+    return input
+  }
   const api = {
     ctx: {},
     get follow() {
@@ -36,32 +42,25 @@ const fixture = () => {
         })
       }
     },
-    get revisit() {
-      const owner = this.ctx
-      return async (id: string, _signal?: AbortSignal) => { calls.push(['revisit', id, owner]); return id }
-    },
-    get checkResources() {
-      const owner = this.ctx
-      return async (input: unknown) => { calls.push(['check', input, owner]); return input }
-    },
+    get revisit() { return query<string>('revisit', this.ctx) },
+    get checkResources() { return query('check', this.ctx) },
     refresh(id: string) { calls.push(['refresh', id, this.ctx]) },
     requestWorktree(id: string) { calls.push(['create', id, this.ctx]) },
   }
   const options = { events, session: (id: string) => ['ubuntu', 'debian'].includes(id), path: isWslUnc }
   const original = Object.getOwnPropertyDescriptor(api, 'follow')
-  const stopForge = panelWake(api, 'forge', options)
-  const stopWorkspace = panelWake(api, 'workspace', options)
-  const dispose = () => { stopForge(); stopWorkspace() }
+  const stops = [panelWake(api, 'forge', options), panelWake(api, 'workspace', options)]
+  const dispose = () => stops.forEach(stop => stop())
   return { events, api, options, original, calls, dispose }
 }
 
 test('focus suspends WSL reads only, forwarding native returns and the original Cordis caller on input', async () => {
   const { events, calls, api, dispose } = fixture()
-  const request = { resources: [{ kind: 'dir', path: '\\\\wsl.localhost\\Ubuntu\\project' }] }
-  const legacy = { resources: [{ kind: 'dir', path: '//wsl$/Debian/project' }] }
-  const local = { resources: [{ kind: 'dir', path: 'D:\\project' }] }
-  const other = Object.create(api) as typeof api
-  other.ctx = {}
+  const dir = (path: string) => ({ resources: [{ kind: 'dir', path }] })
+  const request = dir('\\\\wsl.localhost\\Ubuntu\\project')
+  const legacy = dir('//wsl$/Debian/project')
+  const local = dir('D:\\project')
+  const other = shadow(api, {})
   events.fire('focus', true, new EventTarget())
   assert.equal(await api.revisit('ubuntu'), 'ubuntu')
   calls.length = 0
@@ -154,17 +153,17 @@ test('unload or cancellation releases pending queries, leaving later providers a
 test('Cordis shadow contexts for the same fiber share passive reads only while pending', async () => {
   const { api, events, calls, dispose } = fixture()
   const fiber = {}
-  const shadow = () => Object.assign(Object.create(api) as typeof api, { ctx: { fiber } })
+  const revisit = (id: string) => shadow(api, { fiber }).revisit(id)
   events.fire('focus')
-  const one = shadow().revisit('ubuntu')
-  assert.equal(one, shadow().revisit('ubuntu'))
-  const other = shadow().revisit('debian')
+  const one = revisit('ubuntu')
+  assert.equal(one, revisit('ubuntu'))
+  const other = revisit('debian')
   assert.notEqual(other, one)
   events.fire('keydown')
   assert.deepEqual(await Promise.all([one, other]), ['ubuntu', 'debian'])
   assert.equal(calls.length, 2)
   events.fire('focus')
-  const next = shadow().revisit('ubuntu')
+  const next = revisit('ubuntu')
   assert.notEqual(next, one)
   events.fire('pointerdown')
   await next

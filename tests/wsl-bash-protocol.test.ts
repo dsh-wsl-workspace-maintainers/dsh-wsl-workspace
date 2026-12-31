@@ -1,15 +1,5 @@
-/**
- * The record protocol, offline.
- *
- * issue #51 point 3 hung 300 s per call because the host decides completion by matching bytes in a
- * terminal that is allowed to repaint. This protocol's whole claim is that completion is a record
- * carrying a per-command nonce, so the tests below are mostly about what must NOT settle: a forged
- * tag, a wrong nonce, a half-arrived record. Each of those is a red the moment the corresponding
- * check is removed, which is the point — a matcher that accepts anything is how we got here.
- *
- * @module dsh-wsl-workspace/tests/wsl-bash-protocol
- */
-
+// #51 A repaintable prompt cannot prove completion. Compose records
+// independently of the encoder and exercise both sides of every boundary.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
@@ -25,6 +15,12 @@ const one = (tag: string, nonce: string, value: string | number): Buffer =>
 /** The two records a frame writes, completion first. */
 const frameRecords = (nonce: string, status: string | number, state = 'enYxZGVzdGF0ZQ=='): Buffer =>
   Buffer.concat([one(RECORD_TAG, nonce, status), one(STATE_TAG, nonce, state)])
+
+// A missing first marker has index -1, which also sorts before a real marker.
+function before(text: string, first: string, second: string) {
+  const pos = text.indexOf(first)
+  return pos >= 0 && pos < text.indexOf(second)
+}
 
 test('a frame is one line and its payload decodes back to the command', () => {
   const command = `echo 中文\nprintf '%s\\n' "a'b$c"!\nls -la /tmp`
@@ -53,18 +49,19 @@ test('a complete frame settles with the exit code and the shell state', () => {
     'the reader knows exactly where the next command’s window begins')
 })
 
-test('a completion record without its state record does not settle', () => {
-  const frame = encodeFrame('true')
-  assert.equal(readFrame(one(RECORD_TAG, frame.nonce, 0), frame.nonce), undefined,
-    'a restart without the state would silently lose the user cwd, so the frame is not done')
-})
+function unsettled(title: string, input: (nonce: string) => Buffer, reason: string) {
+  test(title, () => {
+    const { nonce } = encodeFrame('true')
+    assert.equal(readFrame(input(nonce), nonce), undefined, reason)
+  })
+}
 
-test('a record for a different nonce never settles — a forged sentinel cannot end the call', () => {
-  const mine = encodeFrame('true')
-  const attacker = frameRecords(newNonce(), 0)
-  assert.equal(readFrame(Buffer.concat([attacker, attacker]), mine.nonce), undefined,
-    'the host bug was a sentinel matched by text; ours is matched by an unguessable nonce')
-})
+unsettled('a completion record without its state record does not settle',
+  nonce => one(RECORD_TAG, nonce, 0), 'completion without state would lose the user cwd')
+unsettled('a record for a different nonce never settles — a forged sentinel cannot end the call', () => {
+  const other = frameRecords(newNonce(), 0)
+  return Buffer.concat([other, other])
+}, 'completion requires this call’s nonce even if another record repeats')
 
 test('a frame that has not fully arrived does not settle', () => {
   const frame = encodeFrame('true')
@@ -76,10 +73,8 @@ test('a frame that has not fully arrived does not settle', () => {
   assert.notEqual(readFrame(whole, frame.nonce), undefined, 'the complete frame does settle')
 })
 
-test('a non-numeric status is treated as no record at all', () => {
-  const frame = encodeFrame('true')
-  assert.equal(readFrame(frameRecords(frame.nonce, 'x7'), frame.nonce), undefined)
-})
+unsettled('a non-numeric status is treated as no record at all',
+  nonce => frameRecords(nonce, 'x7'), 'do not parse a number from a malformed status')
 
 test('two frames on one stream are read in order', () => {
   const first = encodeFrame('echo one')
@@ -171,10 +166,7 @@ test('an input over the frame ceiling is refused by name, never truncated', () =
 })
 
 test('every tail the line editor could deliver is recognised as protocol', () => {
-  // Recorded from this machine: bash writes the echo of a frame to stderr as `\r` plus the **last 79
-  // bytes** of the line, terminated by a newline — the head, with the payload and both record tags,
-  // never arrives. So the invariant is not "the tail happens to contain something", it is that the
-  // frame ends with its own signature. Every cut point is tried, not one recorded string.
+  // Bash can echo only the last 79 bytes. Exercise every cut, including tails missing the payload.
   const frame = encodeFrame('echo PROBE_$((2*3)); pwd; whoami')
   for (let start = 0; start < frame.line.length; start += 1) {
     const tail = frame.line.slice(start)
@@ -186,17 +178,19 @@ test('every tail the line editor could deliver is recognised as protocol', () =>
     'the frame ends with its own tag, which is what makes the above true')
 })
 
+// Preserve section insertion order. Restoring must reorder them so that
+// options apply before the next chunk of functions is parsed.
+function snapshot(sections: Record<string, string>) {
+  return Object.entries(sections).map(([name, body]) => `#dsh-section ${name}\n${body}`).join('\n')
+}
+
 test('the state record is sections, and the replay orders them and drops what is absent', () => {
-  const state = [
-    '#dsh-section exports', 'declare -x FOO="bar"',
-    '#dsh-section pwd', 'PWD=/tmp',
-    '#dsh-section aliases', "alias ll='ls -l'",
-    '#dsh-section options', 'set -o emacs',
-    '#dsh-section shopt', 'shopt -s autocd',
-    '#dsh-section functions-count', '3',
-  ].join('\n')
+  const state = snapshot({
+    exports: 'declare -x FOO="bar"', pwd: 'PWD=/tmp', aliases: "alias ll='ls -l'",
+    options: 'set -o emacs', shopt: 'shopt -s autocd', 'functions-count': '3',
+  })
   const plan = restoreScript(state)
-  assert.ok(plan.script.indexOf('set -o emacs') < plan.script.indexOf('declare -x FOO'),
+  assert.ok(before(plan.script, 'set -o emacs', 'declare -x FOO'),
     'options are replayed before anything that parses under them')
   assert.ok(plan.script.includes("alias ll='ls -l'"), 'aliases come back')
   assert.ok(plan.script.trimEnd().endsWith('cd "/tmp" 2>/dev/null || true'), 'the cd goes last, after the state it depends on')
@@ -229,14 +223,10 @@ test('a state record without a working directory says so instead of quietly goin
 })
 
 test('the restore is chunked so a shell option is live before the parse that needs it', () => {
-  const state = [
-    '#dsh-section options', 'set -o emacs',
-    '#dsh-section shopt', 'shopt -s extglob',
-    '#dsh-section exports', 'declare -x A="1"',
-    '#dsh-section aliases', "alias ll='ls -l'",
-    '#dsh-section functions', 'dshf () ', '{ ', '    echo x', '}',
-    '#dsh-section pwd', 'PWD=/tmp',
-  ].join('\n')
+  const state = snapshot({
+    options: 'set -o emacs', shopt: 'shopt -s extglob', exports: 'declare -x A="1"',
+    aliases: "alias ll='ls -l'", functions: 'dshf () \n{ \n    echo x\n}', pwd: 'PWD=/tmp',
+  })
   const { chunks } = restoreChunks(state)
   assert.ok((chunks[0] ?? '').includes('set +H'), 'the bootstrap goes first: the user state sits on top of rc, not under it')
   const extglob = chunks.findIndex(chunk => chunk.includes('shopt -s extglob'))
@@ -266,7 +256,7 @@ test('the snapshot helper expands its own marker, and its baseline is taken afte
   // The helper is a function of the shell's own, so it must be part of the baseline it compares
   // against — otherwise the first frame after the bootstrap would report it as a user function.
   assert.ok(BOOTSTRAP_COMMAND.includes('for f in /etc/profile'), 'the rc files come first')
-  assert.ok(BOOTSTRAP_COMMAND.indexOf('__dsh_snapshot()') < BOOTSTRAP_COMMAND.indexOf('__dsh_rcf=$(compgen'),
+  assert.ok(before(BOOTSTRAP_COMMAND, '__dsh_snapshot()', '__dsh_rcf=$(compgen'),
     'the helper is defined before the baseline names are taken')
 })
 

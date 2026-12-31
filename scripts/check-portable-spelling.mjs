@@ -1,34 +1,8 @@
-/**
- * Portability spellings: the shapes that only work by accident of one platform.
- *
- * Why a rule list rather than more tests: the ruling for this round was that the cheap fix is
- * the wrong one — "正确方法不是给涉及 cmd.exe 的代码加好几个测试, 是直接禁止写 cmd.exe, 转头去直接
- * 调用 node.exe". A test over a fragile spelling moves the cost to whoever debugs it next;
- * refusing the spelling moves it to the author, once. So every rule below is a SHAPE, and each
- * names the spelling it wants instead.
- *
- * Tiers, because this branch may not touch `src/`:
- *   - report (the default): every rule prints its hits with file:line and the run exits 0.
- *   - strict: only `abs-posix-path-in-windows-bash-step` may fail the run, and only outside
- *     `src/`. It is the one shape with no legitimate hit in the tooling tree and a known
- *     repair (leaf names, or MSYS_NO_PATHCONV=1 on the same line). The other rules become
- *     strict in the round that changes the product; marking them strict now would only teach
- *     the next person to add an exemption.
- *   - `lib/` is skipped entirely: it is the committed build output of `src/`, so a hit there
- *     is the same defect counted twice, and the src line is the one that owes the fix.
- *
- *   node scripts/check-portable-spelling.mjs                 # report
- *   node scripts/check-portable-spelling.mjs --strict        # gate the enforceable tier
- *   node --test scripts/check-portable-spelling.test.mjs     # the controls
- *
- * @module dsh-wsl-workspace/scripts/check-portable-spelling
- */
+// The workflow path rule is enforced outside src. All other hits form
+// the portability worklist. Exclude lib so a generated copy never counts twice.
+import { relative } from 'node:path'
+import { around, files, flag, numbered, read, root as repo } from './gate-files.mjs'
 
-import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { dirname, join, relative, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
-
-const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const isProduct = (relPath) => relPath.startsWith('src/')
 const isTooling = (relPath) => !isProduct(relPath)
 
@@ -140,49 +114,26 @@ export const RULES = [
   },
 ]
 
-function listFiles(dir, out) {
-  for (const name of readdirSync(dir)) {
-    if (name === 'node_modules' || name === '.git') continue
-    const full = join(dir, name)
-    if (statSync(full).isDirectory()) {
-      if (name.startsWith('.') && name !== '.github') continue
-      listFiles(full, out)
-    } else if (/\.(ts|tsx|mjs|cjs|js|yml|yaml|sh)$/.test(name)) {
-      out.push(full)
-    }
-  }
-  return out
-}
-
-/**
- * Scan every rule's shape over the tree.
- * @param root - repository root, or the directory a control hands in.
- * @returns findings as `{ ruleId, path, line, text }` in file order.
- */
+// Allow .github, skip installed and hidden trees, follow directory links as before.
 export function scan(root = repo) {
-  const files = listFiles(root, [])
-    .map((full) => ({ full, rel: relative(root, full).replace(/\\/g, '/') }))
-    .filter(({ rel }) => !rel.startsWith('lib/')
-      && !rel.startsWith('scripts/check-portable-spelling'))
   const findings = []
-  for (const { full, rel } of files) {
+  const skip = /^(?:node_modules$|\.(?!github$))/
+  for (const file of files(root, { skip, follow: true })) {
+    if (!/\.(ts|tsx|mjs|cjs|js|yml|yaml|sh)$/.test(file)) continue
+    const rel = relative(root, file).replaceAll('\\', '/')
+    if (rel.startsWith('lib/') || rel.startsWith('scripts/check-portable-spelling')) continue
     let lines
-    try {
-      lines = readFileSync(full, 'utf8').split('\n')
-    } catch {
-      continue // an unreadable entry is not a portability finding
-    }
-    lines.forEach((text, index) => {
-      // A six-line look-back, because an option object is written below the call that owns it:
-      // `encoding:'utf8'` on its own line is also what fs uses innocently, and the rule wants
-      // the child-process call, not the word.
-      const window = lines.slice(Math.max(0, index - 6), index + 1).join('\n')
+    try { lines = read(file).split('\n') }
+    catch { continue } // Unreadable entries are outside this report.
+    for (const { line, text } of numbered(lines)) {
+      // A child-process option can be six lines below the call that owns it.
+      const window = around(lines, line, 6, 0, '\n')
       for (const rule of RULES) {
         if (rule.match(rel, text, window)) {
-          findings.push({ ruleId: rule.id, path: rel, line: index + 1, text: text.trim().slice(0, 160) })
+          findings.push({ ruleId: rule.id, path: rel, line, text: text.trim().slice(0, 160) })
         }
       }
-    })
+    }
   }
   return findings
 }
@@ -198,14 +149,10 @@ export function productWorklist(findings) {
   return findings.filter((f) => isProduct(f.path))
 }
 
-if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const strict = process.argv.includes('--strict')
+if (import.meta.main) {
   const findings = scan()
-  const byRule = new Map()
-  for (const finding of findings) {
-    if (!byRule.has(finding.ruleId)) byRule.set(finding.ruleId, [])
-    byRule.get(finding.ruleId).push(finding)
-  }
+  const blocking = enforceable(findings)
+  const byRule = Map.groupBy(findings, finding => finding.ruleId)
   for (const rule of RULES) {
     const hits = byRule.get(rule.id) ?? []
     console.log(`[${rule.id}] ${hits.length} hit(s) — ${rule.enforceable === 'outside-src'
@@ -215,14 +162,10 @@ if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(
     for (const hit of hits) console.log(`      ${hit.path}:${hit.line}  ${hit.text}`)
   }
   console.log(`check-portable-spelling: ${findings.length} finding(s), `
-    + `${enforceable(findings).length} enforceable, ${productWorklist(findings).length} under src/`)
-  if (strict) {
-    const blocking = enforceable(findings)
-    if (blocking.length > 0) {
-      console.error(`check-portable-spelling: RED — ${blocking.length} enforceable finding(s)`)
-      for (const hit of blocking) console.error(`  ${hit.path}:${hit.line} ${hit.text}`)
-      process.exit(1)
-    }
+    + `${blocking.length} enforceable, ${productWorklist(findings).length} under src/`)
+  if (flag('--strict') && blocking.length) {
+    console.error(`check-portable-spelling: RED — ${blocking.length} enforceable finding(s)`)
+    for (const hit of blocking) console.error(`  ${hit.path}:${hit.line} ${hit.text}`)
+    process.exit(1)
   }
-  process.exit(0)
 }
