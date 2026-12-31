@@ -30,17 +30,17 @@ export interface AddWslWorkspaceInjected {
    * Confirm the deployment exposes a healthy `wsl` preset.
    * @returns undefined when healthy, else a Chinese/English message to show.
    */
-  checkPreset(): Promise<string | undefined>
+  checkPreset(signal?: AbortSignal): Promise<string | undefined>
   /**
    * Read this build's version and its declared DSH compatibility matrix,
    * for the help panel. A host that cannot answer resolves to a fallback
    * description rather than failing the dialog.
    */
-  describe(): Promise<WslSelfDescription>
+  describe(signal?: AbortSignal): Promise<WslSelfDescription>
   /** List the WSL distros installed on the host. */
-  listDistros(): Promise<string[]>
+  listDistros(signal?: AbortSignal): Promise<string[]>
   /** List one Linux directory level inside a distro. */
-  listDir(distro: string, path: string): Promise<WslDirListing>
+  listDir(distro: string, path: string, signal?: AbortSignal): Promise<WslDirListing>
   /** Check a Linux path's existence/directory facts. */
   check(distro: string, path: string): Promise<WslPathCheck>
   /**
@@ -98,6 +98,8 @@ function WslGlyph({ size = 16 }: { size?: number }): React.ReactElement {
 export function AddWslWorkspace({ wide, t, describe, checkPreset, listDistros, listDir, check, createWorkspace, sessionSwitchable }: AddWslWorkspaceProps): React.ReactElement | null {
   const [open, setOpen] = useState(false)
   const [opening, setOpening] = useState(false)
+  const [presetError, setPresetError] = useState<string | null>(null)
+  const [ready, setReady] = useState(false)
   const [distros, setDistros] = useState<string[]>([])
   const [distro, setDistro] = useState('')
   const [pathInput, setPathInput] = useState('/home/')
@@ -146,12 +148,12 @@ export function AddWslWorkspace({ wide, t, describe, checkPreset, listDistros, l
     untrim: () => switchableRef.current(),
   }), [])
 
-  const refreshBrowse = async (root: string, targetDistro: string): Promise<void> => {
+  const refreshBrowse = async (root: string, targetDistro: string, signal?: AbortSignal): Promise<void> => {
     const seq = ++browseSeq.current
     setBrowsing(true)
     setBrowsePath(root)
     try {
-      const value = await listDir(targetDistro, root)
+      const value = await listDir(targetDistro, root, signal)
       if (seq === browseSeq.current) {
         setListing(value)
         // A successful browse retires the browse failure it replaces, and only that one: a preset or
@@ -182,64 +184,56 @@ export function AddWslWorkspace({ wide, t, describe, checkPreset, listDistros, l
    * it had just been asked to re-check. A Retry that does not retry is worse than no button, because
    * it looks like the answer was refreshed.
    *
-   * @param cancelled - reads `true` once the effect that owns this pass has been torn down, so a
-   *   late answer cannot set state on an unmounted dialog.
+   * @param signal - cancels requests and ignores late responses on retry or close.
    */
-  const runOpenPass = (cancelled: () => boolean): void => {
+  const runOpenPass = (signal: AbortSignal): void => {
     // Advisory data for the help panel: never fatal, never blocking the form.
-    void describe().then(value => { if (!cancelled()) setSelfDescription(value) }).catch(() => { if (!cancelled()) setSelfDescription(null) })
+    void describe(signal).then(value => { if (!signal.aborted) setSelfDescription(value) }).catch(() => { if (!signal.aborted) setSelfDescription(null) })
     setOpening(true)
+    setReady(false)
+    setPresetError(null)
     void (async () => {
       let presetIssue: string | undefined
       try {
-        presetIssue = await checkPreset()
-      } catch {
-        presetIssue = t('error.loadDistros')
+        presetIssue = await checkPreset(signal)
+      } catch (error) {
+        presetIssue = error instanceof Error ? error.message : t('error.presetMissing')
       }
+      if (signal.aborted) return
+      setPresetError(presetIssue || null)
       let names: string[]
       try {
-        names = await listDistros()
+        names = await listDistros(signal)
       } catch {
-        if (cancelled()) return
+        if (signal.aborted) return
         setOpening(false)
         setError(t('error.loadDistros'))
         return
       }
-      if (cancelled()) return
+      if (signal.aborted) return
       setDistros(names)
-      const first = names[0] ?? ''
+      const first = names.includes(distro) ? distro : names[0] ?? ''
       setDistro(first)
-      // The default browse root walks from `/`; the input defaults to `/home/`.
-      setBrowsing(true)
       setOpening(false)
-      // `undefined` (all variants healthy) is not `null`, so the strip used to render empty.
-      setError(presetIssue ?? null)
-      if (first !== '') void refreshBrowse('/', first)
+      setReady(first !== '' && !presetIssue)
+      setBrowsing(first !== '')
+      if (first !== '') void refreshBrowse(first === distro ? browsePath : '/', first, signal)
     })()
   }
 
-  /**
-   * Retry: re-run the open pass, keeping the dialog open. A separate sequence number guards it the
-   * way `browseSeq` guards browsing — a Retry clicked three times must not leave three passes racing
-   * to write the same state, and the last one to answer is not necessarily the last one asked.
-   */
-  const [retrySeq, setRetrySeq] = useState<number>(0)
-  useEffect(() => {
-    if (!open || retrySeq === 0) return
-    let cancelled = false
-    runOpenPass(() => cancelled)
-    return () => { cancelled = true }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- one pass per retry, against current t.
-  }, [open, retrySeq])
-
+  // An open or a retry starts exactly one pass. Retire pending directory reads too.
+  const [retrySeq, setRetrySeq] = useState(0)
   useEffect(() => {
     if (!open) return
-    let cancelled = false
+    const controller = new AbortController()
     setError(null)
-    runOpenPass(() => cancelled)
-    return () => { cancelled = true }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- run once per open against current t.
-  }, [open])
+    runOpenPass(controller.signal)
+    return () => {
+      controller.abort()
+      browseSeq.current++
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- one pass per open or retry.
+  }, [open, retrySeq])
 
   useEffect(() => {
     if (!open) return
@@ -312,6 +306,7 @@ export function AddWslWorkspace({ wide, t, describe, checkPreset, listDistros, l
   }
 
   const onConfirm = async (): Promise<void> => {
+    if (!ready || busy || opening) return
     const path = normalizeLinuxPath(pathInput)
     setError(null)
     if (!isAbsoluteLinuxPath(path) || path === '/') {
@@ -379,9 +374,9 @@ export function AddWslWorkspace({ wide, t, describe, checkPreset, listDistros, l
             <WslHelp t={t} description={selfDescription} />
           ) : (<>
           {/* Text, not merely non-null: a blank message drew an empty bordered row. */}
-          {error ? (
+          {presetError || error ? (
             <div className="dww-error">
-              {error}
+              {presetError || error}
               <button type="button" className="dww-retry" onClick={() => setRetrySeq((sequence: number) => sequence + 1)}>{t('dialog.retry')}</button>
             </div>
           ) : null}
@@ -455,7 +450,7 @@ export function AddWslWorkspace({ wide, t, describe, checkPreset, listDistros, l
         </div>
         <div className="dww-actions">
           <button type="button" className="dww-btn" disabled={busy} onClick={maskClick}>{t('dialog.cancel')}</button>
-          <button type="button" className="dww-btn dww-btn--primary" disabled={busy || opening} onClick={() => void onConfirm()}>
+          <button type="button" className="dww-btn dww-btn--primary" disabled={busy || opening || !ready} onClick={() => void onConfirm()}>
             {busy ? t('dialog.loading') : t('dialog.confirm')}
           </button>
         </div>

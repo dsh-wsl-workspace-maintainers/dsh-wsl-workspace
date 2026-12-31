@@ -974,7 +974,10 @@ export class WslSkillsProvider {
         return
       }
       if (signature === detector.signature) return
-      detector.signature = signature
+      // Only published entries need a watcher. Retire it before notifying a registry
+      // that can immediately request a new list and start a fresh detector.
+      clearInterval(detector.timer)
+      this.detectors.delete(cacheKey)
       this.cache.delete(cacheKey)
       this.control.invalidate()
     } finally {

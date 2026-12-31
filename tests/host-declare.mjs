@@ -14,7 +14,7 @@
  * Run from the plugin directory: `node tests/host-declare.mjs`
  */
 
-import { mkdirSync, mkdtempSync, existsSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -173,9 +173,7 @@ const fakeCtx = {
   },
 }
 
-// Legacy leftovers of the retired directory mechanism: both must go, because
-// nothing scans that root on this release and a stale `wsl-standard/` beside
-// the registered `wsl-standard` declaration would only mislead.
+// A declaration must never remove an unmarked preset, even with the same id.
 mkdirSync(join(home, '.agent-presets', 'wsl-standard'), { recursive: true })
 writeFileSync(join(home, '.agent-presets', 'wsl-standard', 'agent.cordis.yml'), '# stale\n', 'utf8')
 mkdirSync(join(home, '.agent-presets', 'wsl'), { recursive: true })
@@ -354,9 +352,9 @@ assert(standardPersona.config.suffix.includes('inside a WSL'), 'the persona is a
 const skillRow = standard.plugins.find(row => row.id === 'skill-filesystem')
 assert(skillRow.config.watch === false, 'the skill watcher is pinned off for the UNC share')
 
-// ── nothing is written to the retired root, and its leftovers are cleared ──
-assert(!existsSync(join(home, '.agent-presets', 'wsl-standard')), 'the retired per-variant directory is not rewritten')
-assert(!existsSync(join(home, '.agent-presets', 'wsl')), 'the legacy standalone wsl directory is removed')
+for (const [id, contents] of [['wsl-standard', '# stale\n'], ['wsl', '# legacy\n']]) {
+  assert(readFileSync(join(home, '.agent-presets', id, 'agent.cordis.yml'), 'utf8') === contents, 'unmarked ' + id + ' is untouched')
+}
 
 // ── the effect owns the registrations ─────────────────────────────────────
 // apply() installs more than one effect (the variant publisher and the dialog

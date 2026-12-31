@@ -203,6 +203,8 @@ const COPIED_VARIANT_SRC = `# user preset copied from a generated WSL variant
 `
 
 const sources = {
+  ghost: { path: join(home, 'src-standard', 'agent.cordis.yml'), text: STANDARD_SRC },
+  edited: { path: join(home, 'src-standard', 'agent.cordis.yml'), text: STANDARD_SRC },
   standard: { path: join(home, 'src-standard', 'agent.cordis.yml'), text: STANDARD_SRC },
   ptc: { path: join(home, 'src-ptc', 'agent.cordis.yml'), text: STANDARD_SRC },
   minimal: { path: join(home, 'src-minimal', 'agent.cordis.yml'), text: MINIMAL_SRC },
@@ -254,8 +256,7 @@ const fakeCtx = {
   effect: (fn) => { fn(); return () => {} },
 }
 
-// The legacy standalone `wsl` preset dir from an earlier plugin version must
-// be removed: the execution world now folds into the mode variants.
+// A standalone directory with no ownership record must survive.
 mkdirSync(join(home, '.agent-presets', 'wsl'), { recursive: true })
 writeFileSync(join(home, '.agent-presets', 'wsl', 'agent.cordis.yml'), '# legacy\n', 'utf8')
 
@@ -293,7 +294,7 @@ while (!existsSync(join(home, '.agent-presets', 'wsl-standard', 'agent.cordis.ym
 }
 assert(existsSync(join(home, '.agent-presets', 'wsl-standard', 'agent.cordis.yml')), 'variant generation settles')
 
-assert(!existsSync(join(home, '.agent-presets', 'wsl')), 'legacy standalone wsl preset removed')
+assert(readFileSync(join(home, '.agent-presets', 'wsl', 'agent.cordis.yml'), 'utf8') === '# legacy\n', 'unmarked standalone preset preserved')
 
 const stdVariant = join(home, '.agent-presets', 'wsl-standard')
 const stdYaml = readFileSync(join(stdVariant, 'agent.cordis.yml'), 'utf8')
@@ -521,9 +522,13 @@ assert(copiedYaml.includes('- id: data-export'), 'the user row survives')
 const copiedParsed = yaml.load(copiedMeta)
 assert(copiedParsed.name === 'WSL · Data mode（数据模式）', 'a quoted source display name loses its quotes')
 
-// Stale variant cleanup: a wsl-ghost dir whose source vanished must go.
-mkdirSync(join(home, '.agent-presets', 'wsl-ghost'), { recursive: true })
-writeFileSync(join(home, '.agent-presets', 'wsl-ghost', 'agent.cordis.yml'), '- id: x\n', 'utf8')
+// Retire two real outputs and edit one. Only the untouched one may be swept.
+const editedFile = join(home, '.agent-presets', 'wsl-edited', 'agent.cordis.yml')
+assert(existsSync(join(home, '.agent-presets', 'wsl-ghost', 'agent.cordis.yml')), 'stale control was generated')
+assert(existsSync(editedFile), 'edited control was generated')
+writeFileSync(editedFile, 'personal edits\n')
+delete sources.ghost
+delete sources.edited
 // Rerun apply to exercise cleanup.
 rmSync(join(home, 'src-third-party', 'plugin-data', 'trajectory.bin'))
 apply(fakeCtx, { route: '/wsl-workspace/api' })
@@ -534,6 +539,7 @@ while (existsSync(join(home, '.agent-presets', 'wsl-ghost')) && Date.now() < cle
   await new Promise(resolve => setTimeout(resolve, 50))
 }
 assert(!existsSync(join(home, '.agent-presets', 'wsl-ghost')), 'stale variant cleaned up')
+assert(readFileSync(editedFile, 'utf8') === 'personal edits\n', 'modified output survives cleanup')
 assert(existsSync(join(home, '.agent-presets', 'wsl-standard')), 'kept variant survives rerun')
 assert(!existsSync(join(prefabVariant, 'plugin-data', 'trajectory.bin')), 'removed source asset does not survive regeneration')
 

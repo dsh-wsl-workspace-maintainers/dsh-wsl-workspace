@@ -11,8 +11,7 @@
  *   · one command round-trips, and the shell's echo of the frame never reaches the answer;
  *   · a command that wedges runs exactly once — the deadline rebuilds the session and does not
  *     re-execute a live command (`git commit`, `rm`) a second time;
- *   · a shell that dies mid-call is rebuilt and the command DOES re-run there — a dead child
- *     cannot still hold the shell, and the difference between these two is the whole contract;
+ *   · a dead shell is rebuilt for the next call without replaying a submitted command;
  *   · a caller abort reports itself as the caller's action, not a timeout, and does not re-run;
  *   · two concurrent calls serialise on the one-frame-in-flight protocol;
  *   · a disposed session refuses further work.
@@ -25,6 +24,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { EventEmitter } from 'node:events'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { workspaceStore } from './support/workspace-store.ts'
+import { listWorkspaceKeys, listWorkspaceRecords, registerWindowsWorkspace, setWorkspaceUsername, unregisterWorkspace } from '../src/shared/wsl-credentials.ts'
 
 import type { SubprocessHandle } from '@deepseek-ai/dsh-subprocess'
 import { BOOTSTRAP_COMMAND, RECORD_TAG, STATE_TAG } from '../src/host/wsl-bash-protocol.ts'
@@ -36,6 +38,7 @@ import { WslBashSession, type WslBashSpawnHost, type WslBashSessionSpec } from '
 interface Answer {
   stdout?: string
   stderr?: string
+  stderrChunks?: Buffer[]
   status?: number
   /** Never write the completion record: the frame wedges until its deadline. */
   silent?: boolean
@@ -81,11 +84,13 @@ class FakeShell {
         if (answer.silent === true) return
         if (answer.exit !== undefined) {
           this.stdout.emit('data', Buffer.from(answer.stdout ?? '', 'utf8'))
+          if (answer.stderr) this.stderr.emit('data', Buffer.from(answer.stderr))
           this.settle({ exitCode: answer.exit })
           return
         }
         this.stderr.emit('data', Buffer.from(`\r${frame.slice(-70).trimEnd()}\n`, 'utf8'))
         if (answer.stderr !== undefined) this.stderr.emit('data', Buffer.from(answer.stderr, 'utf8'))
+        for (const chunk of answer.stderrChunks ?? []) this.stderr.emit('data', chunk)
         this.stderr.emit('data', Buffer.from([0]))
         if (answer.stdout !== undefined) this.stdout.emit('data', Buffer.from(answer.stdout, 'utf8'))
         this.stdout.emit('data', Buffer.from(`\0${RECORD_TAG}\0${nonce}\0${answer.status ?? 0}\0`, 'latin1'))
@@ -257,24 +262,134 @@ test('a wedged command runs exactly once: the deadline rebuilds without re-execu
   await session.dispose()
 })
 
-test('a shell that dies mid-call is rebuilt and the command re-runs there', async () => {
-  // The scripted death happens once: on the replacement shell the same command answers normally,
-  // which is what makes this the mirror of the wedged case (a dead child cannot still hold the shell).
-  let deaths = 0
-  const { host, shells } = fakeHost(command =>
-    command === BOOTSTRAP_COMMAND ? BOOT
-      : command === 'echo out; exit 3' ? (deaths++ === 0 ? { stdout: 'out\n', exit: 3 } : { stdout: 'out\n', status: 0 })
-        : { status: 0 })
+test('a shell exit after a write preserves the first result and rebuilds for the next command', async () => {
+  const effects: string[] = []
+  const { host, shells } = fakeHost(command => {
+    if (command === 'independent') return { stdout: 'ready' }
+    if (command !== 'append; exit 3') return BOOT
+    effects.push('write')
+    return effects.length === 1 ? { stdout: 'out', stderr: 'err', exit: 3 } : { status: 0 }
+  })
   const session = new WslBashSession(host, spec())
-  await session.start()
-  const run = await session.run('echo out; exit 3', 2_000)
-  assert.equal(run.restarted, true)
-  assert.equal(run.exitCode, 0, 'the re-run on the replacement shell is what the caller reads')
-  assert.equal(shells[0]!.terminated, true, 'the dead shell was taken down')
-  assert.equal(shells[0]!.frames.filter(frame => commandOf(frame) === 'echo out; exit 3').length, 1)
-  assert.equal(shells[1]!.frames.filter(frame => commandOf(frame) === 'echo out; exit 3').length, 1,
-    'a dead child cannot still hold the shell, so replaying there is safe — the opposite of the wedged case')
-  await session.dispose()
+  try {
+    const run = await session.run('append; exit 3', 2_000)
+    assert.equal(run.restarted, true)
+    assert.equal(run.shellExited, true)
+    assert.equal(run.exitCode, 3)
+    assert.equal(run.stdout, 'out')
+    assert.equal(run.stderr, 'err')
+    assert.equal(shells[0]!.terminated, true)
+    assert.equal((await session.run('independent', 2_000)).stdout, 'ready')
+    assert.equal(shells[1]!.frames.map(commandOf).at(-1), 'independent')
+    assert.deepEqual(effects, ['write'])
+  } finally { await session.dispose() }
+})
+
+test('a completed command keeps its status when the shell exits between requests', async () => {
+  const { host, shells } = fakeHost(command => command === 'append'
+    ? { stdout: 'written', status: 4 } : command === 'next' ? { stdout: 'ready' } : BOOT)
+  const session = new WslBashSession(host, spec())
+  try {
+    const first = await session.run('append', 2_000)
+    assert.equal(first.exitCode, 4)
+    assert.equal(first.stdout, 'written')
+    shells[0]!.terminate()
+    await new Promise<void>(resolve => setImmediate(resolve))
+    const [next, last] = await Promise.all([session.run('next', 2_000), session.run('last', 2_000)])
+    assert.equal(next.stdout, 'ready')
+    assert.equal(next.restarted, true)
+    assert.equal(last.restarted, false)
+    assert.equal(shells.length, 2)
+    assert.deepEqual(shells[0]!.frames.map(commandOf), [BOOTSTRAP_COMMAND, 'append'])
+    const replacement = shells[1]!.frames.map(commandOf)
+    assert.equal(replacement[0], BOOTSTRAP_COMMAND)
+    assert.ok(replacement.some(frame => frame.includes('/tmp/ws')))
+    assert.deepEqual(replacement.filter(frame => ['append', 'next', 'last'].includes(frame)), ['next', 'last'])
+  } finally { await session.dispose() }
+})
+
+test('a failed idle restart leaves the new command unsent and another call can start fresh', async () => {
+  const { host, shells } = fakeHost(() => BOOT)
+  const spawn = host.subprocess.spawn
+  let starts = 0
+  host.subprocess.spawn = request => {
+    if (++starts === 2) throw new Error('idle restart failed')
+    return spawn(request)
+  }
+  const session = new WslBashSession(host, spec())
+  try {
+    await session.start()
+    shells[0]!.terminate()
+    await assert.rejects(session.run('unsent', 2_000), /idle restart failed/)
+    assert.equal((await session.run('fresh', 2_000)).exitCode, 0)
+    assert.deepEqual(shells.flatMap(shell => shell.frames.map(commandOf)),
+      [BOOTSTRAP_COMMAND, BOOTSTRAP_COMMAND, 'fresh'])
+  } finally { await session.dispose() }
+})
+
+test('stderr marker closes an unterminated UTF-8 tail even across chunks', async () => {
+  const tail = Buffer.from('诊断')
+  const { host } = fakeHost(command => command === 'first'
+    ? { stderr: 'one\n', stderrChunks: [tail.subarray(0, 2), tail.subarray(2)] }
+    : command === 'second' ? { stderr: 'second' } : BOOT)
+  const session = new WslBashSession(host, spec())
+  try {
+    assert.equal((await session.run('first', 2_000)).stderr, 'one\n诊断')
+    assert.equal((await session.run('second', 2_000)).stderr, 'second')
+  } finally { await session.dispose() }
+})
+
+test('failure to spawn the replacement shell cannot mask the submitted command result', async () => {
+  const { host } = fakeHost(command => command === 'exit 4' ? { stdout: 'first', exit: 4 } : BOOT)
+  const spawn = host.subprocess.spawn
+  let starts = 0
+  host.subprocess.spawn = request => {
+    if (++starts === 2) throw new Error('replacement unavailable')
+    return spawn(request)
+  }
+  const session = new WslBashSession(host, spec())
+  try {
+    const run = await session.run('exit 4', 2_000)
+    assert.equal(run.recoveryFailed, true)
+    assert.equal(run.exitCode, 4)
+    assert.equal(run.stdout, 'first')
+    assert.equal((await session.run('next', 2_000)).exitCode, 0)
+    assert.equal(starts, 3)
+  } finally { await session.dispose() }
+})
+
+test('damaged session registrations reject reads and writes without losing the original bytes', t => {
+  const file = workspaceStore(t)
+  const cwd = '//wsl$/Debian/tmp'
+  setWorkspaceUsername(cwd, 'first')
+  const saved = readFileSync(file)
+  for (const invalid of [saved.subarray(0, -2), Buffer.from('[]'), Buffer.from('{"D:/work":null}'),
+    Buffer.from('{"D:/work":{"distro":42}}'), Buffer.from([0xff])]) {
+    writeFileSync(file, invalid)
+    assert.throws(listWorkspaceKeys, /repair/)
+    assert.throws(() => setWorkspaceUsername(cwd, 'second'), /repair/)
+    assert.throws(() => registerWindowsWorkspace('D:/work', 'Debian', undefined), /repair/)
+    assert.throws(() => unregisterWorkspace(cwd), /repair/)
+    assert.deepEqual(readFileSync(file), invalid)
+  }
+  writeFileSync(file, saved)
+  setWorkspaceUsername(cwd, 'second')
+  assert.equal(listWorkspaceRecords()[0]?.username, 'second')
+})
+
+test('UNC exit persists across user aliases and default-user sessions until explicit re-entry', t => {
+  workspaceStore(t)
+  for (const user of [undefined, 'dev']) {
+    const cwd = '//wsl$/Debian/Repo'
+    setWorkspaceUsername(cwd, user)
+    const path = unregisterWorkspace('//wsl.localhost/debian/Repo', true)
+    assert.ok(path)
+    assert.deepEqual(listWorkspaceRecords(true), [{ path, autoBind: false }])
+    assert.deepEqual(listWorkspaceKeys(), [])
+    setWorkspaceUsername(cwd, user)
+    assert.equal(listWorkspaceRecords(true).length, user ? 1 : 0)
+    assert.equal(listWorkspaceRecords(true)[0]?.username, user)
+  }
 })
 
 test('a caller abort is the caller\'s action, never a timeout, and the command is not re-run', async () => {
