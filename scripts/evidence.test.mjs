@@ -47,8 +47,10 @@ test('only the assigned assertion, observed value, exit and recovery can qualify
   assert.equal(parseReading('{}\n{}'), null)
   const baseline = { id: 'P16-CLIENT-E2E', code: 0, ok: true, reading: { healthyErrors: 0, matched: 3, sawMarker: true } }
   const mutated = { ...baseline, ok: false, code: 1, assertion: 'healthy-strip', reading: { healthyErrors: 1, matched: 3, sawMarker: true } }
-  const arm = { id: 'D8', verdict: 'CAUGHT', baseline, mutated, restored: baseline }
+  const arm = { id: 'D8', verdict: 'CAUGHT', copyRemoved: true, baseline, mutated, restored: baseline }
   assert.equal(hostVerdict(arm, 0), 'CAUGHT')
+  assert.equal(hostVerdict({ ...arm, copyRemoved: false }, 0), 'HARNESS_ERROR')
+  assert.equal(hostVerdict({ ...arm, copyRemoved: undefined }, 0), 'HARNESS_ERROR')
   assert.equal(hostVerdict(arm, 1), 'HARNESS_ERROR')
   assert.equal(hostVerdict({ ...arm, mutated: { ...mutated, assertion: 'unrelated' } }, 0), 'HARNESS_ERROR')
   for (const stage of ['baseline', 'restored']) {
@@ -111,13 +113,17 @@ test('both drill CLIs restore real mutations and reject unrelated red or green p
 })
 
 test('L4 records launcher multiplicity only for the selected interactive workspace', t => {
-  const { root, read } = fixture(t, ['acceptance/lib/observe-bash.cjs'])
+  const { root, read, write } = fixture(t, [])
+  const file = 'with spaces/observe-bash.cjs'
+  write(file, get(join(repo, 'acceptance/lib/observe-bash.cjs')))
+  const observer = join(root, file).replaceAll('\\', '/')
+  const options = [process.env.NODE_OPTIONS, '--require="' + observer + '"'].filter(Boolean).join(' ')
   const trace = join(root, 'launches.jsonl')
   const workspace = 'dsh-l4-ws-0123456789abcdef'
   // Only node runs. The dummy arguments exercise the real child_process event.
   for (const isolated of [false, true]) {
-    const env = { ...process.env, DSH_DRILL_LAUNCHES: trace, DSH_WSL_SUBPROCESS: isolated ? '1' : '0' }
-    execFileSync(process.execPath, ['--require', './acceptance/lib/observe-bash.cjs', '-e', `
+    const env = { ...process.env, NODE_OPTIONS: options, DSH_DRILL_LAUNCHES: trace, DSH_WSL_SUBPROCESS: isolated ? '1' : '0' }
+    execFileSync(process.execPath, ['-e', `
       const run = (...args) => {
         const child = require('node:child_process').spawn(process.execPath,
           ['-e', '', '--', ...args], { stdio: 'inherit', windowsHide: true })

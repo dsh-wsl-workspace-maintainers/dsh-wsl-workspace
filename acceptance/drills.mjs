@@ -110,7 +110,7 @@ for (const drill of DRILLS) {
       row.readings.mutated = arm.mutated ?? null
       row.readings.restored = arm.restored ?? null
       row.verdict = hostVerdict(arm, arm.code)
-      row.copyRestored = true
+      row.copyRestored = arm.copyRemoved === true
       results.push(row)
       console.log(`${row.verdict} | ${row.id} ${row.name}`)
       continue
@@ -143,7 +143,7 @@ for (const drill of DRILLS) {
     row.readings.mutated = arm.json?.mutated ?? null
     row.readings.restored = arm.json?.restored ?? null
     row.verdict = hostVerdict(arm.json, arm.code)
-    row.copyRestored = true
+    row.copyRestored = arm.json?.copyRemoved === true
     if (!arm.json) row.reason = `arm did not return JSON (code=${arm.code})`
     results.push(row)
     console.log(`${row.verdict} | ${row.id} ${row.name}`)

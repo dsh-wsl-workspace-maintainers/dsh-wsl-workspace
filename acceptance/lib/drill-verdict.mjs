@@ -42,7 +42,7 @@ export function parseReading(text) {
 export function hostVerdict(arm, code) {
   const observed = reading => reading?.sawMarker === true && Number.isInteger(reading.matched)
     && reading.matched > 0 && reading.healthyErrors === 0
-  if (arm?.id !== 'D8' || !observed(arm.baseline?.reading) || !observed(arm.restored?.reading)
+  if (arm?.id !== 'D8' || arm.copyRemoved !== true || !observed(arm.baseline?.reading) || !observed(arm.restored?.reading)
       || classify('D8', { code: arm.baseline.code, reading: arm.baseline }) !== 'GREEN') return 'HARNESS_ERROR'
   const actual = verdict(...[arm.mutated, arm.restored].map(reading => classify('D8', { code: reading?.code, reading })))
   return arm.verdict === actual && code === (actual === 'CAUGHT' ? 0 : 1) ? actual : 'HARNESS_ERROR'

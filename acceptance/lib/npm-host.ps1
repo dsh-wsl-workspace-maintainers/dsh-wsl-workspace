@@ -124,7 +124,8 @@ function Start-AcceptanceWebHost([string]$NodeExe, [string]$CliPath, [string]$Ar
     [Environment]::SetEnvironmentVariable('NODE_OPTIONS', $null, 'Process')
     if ($LaunchTrace) {
       $env:DSH_DRILL_LAUNCHES = $LaunchTrace
-      $observer = Join-Path $PSScriptRoot 'observe-bash.cjs'
+      # Node treats backslashes in double-quoted NODE_OPTIONS as escapes.
+      $observer = (Join-Path $PSScriptRoot 'observe-bash.cjs').Replace('\', '/')
       $env:NODE_OPTIONS = '--require="' + $observer + '"'
     }
     $env:DSH_HOME = $ArmHome; $env:APPDATA = $AppData
