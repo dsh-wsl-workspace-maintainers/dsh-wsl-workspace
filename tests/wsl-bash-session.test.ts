@@ -285,6 +285,48 @@ test('a shell exit after a write preserves the first result and rebuilds for the
   } finally { await session.dispose() }
 })
 
+test('a completed command keeps its status when the shell exits between requests', async () => {
+  const { host, shells } = fakeHost(command => command === 'append'
+    ? { stdout: 'written', status: 4 } : command === 'next' ? { stdout: 'ready' } : BOOT)
+  const session = new WslBashSession(host, spec())
+  try {
+    const first = await session.run('append', 2_000)
+    assert.equal(first.exitCode, 4)
+    assert.equal(first.stdout, 'written')
+    shells[0]!.terminate()
+    await new Promise<void>(resolve => setImmediate(resolve))
+    const [next, last] = await Promise.all([session.run('next', 2_000), session.run('last', 2_000)])
+    assert.equal(next.stdout, 'ready')
+    assert.equal(next.restarted, true)
+    assert.equal(last.restarted, false)
+    assert.equal(shells.length, 2)
+    assert.deepEqual(shells[0]!.frames.map(commandOf), [BOOTSTRAP_COMMAND, 'append'])
+    const replacement = shells[1]!.frames.map(commandOf)
+    assert.equal(replacement[0], BOOTSTRAP_COMMAND)
+    assert.ok(replacement.some(frame => frame.includes('/tmp/ws')))
+    assert.deepEqual(replacement.filter(frame => ['append', 'next', 'last'].includes(frame)), ['next', 'last'])
+  } finally { await session.dispose() }
+})
+
+test('a failed idle restart leaves the new command unsent and another call can start fresh', async () => {
+  const { host, shells } = fakeHost(() => BOOT)
+  const spawn = host.subprocess.spawn
+  let starts = 0
+  host.subprocess.spawn = request => {
+    if (++starts === 2) throw new Error('idle restart failed')
+    return spawn(request)
+  }
+  const session = new WslBashSession(host, spec())
+  try {
+    await session.start()
+    shells[0]!.terminate()
+    await assert.rejects(session.run('unsent', 2_000), /idle restart failed/)
+    assert.equal((await session.run('fresh', 2_000)).exitCode, 0)
+    assert.deepEqual(shells.flatMap(shell => shell.frames.map(commandOf)),
+      [BOOTSTRAP_COMMAND, BOOTSTRAP_COMMAND, 'fresh'])
+  } finally { await session.dispose() }
+})
+
 test('stderr marker closes an unterminated UTF-8 tail even across chunks', async () => {
   const tail = Buffer.from('诊断')
   const { host } = fakeHost(command => command === 'first'

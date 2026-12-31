@@ -144,7 +144,7 @@ export interface WslBashRun {
    * `Error: tool call aborted`, with the restart note landing on the *next* call instead).
    */
   shellExited: boolean
-  /** True when the session had to be rebuilt to recover from this call. */
+  /** True when the session was rebuilt before or after this command. */
   restarted: boolean
   /** The submitted command still has an outcome even when restoring the shell fails. */
   recoveryFailed?: boolean
@@ -368,24 +368,26 @@ export class WslBashSession {
       }
       this.ensureOpen()
       if (!signal?.aborted) await (this.ready ?? this.start())
+      // A completion record can precede the exit of an otherwise idle shell.
+      // Only the caller holding the queue slot may replace it. This command
+      // has not been sent yet, so a failed restart can safely reject the call.
+      const before = this.exited && !signal?.aborted ? await this.recover() : undefined
+      this.ensureOpen()
       if (signal?.aborted) return {
         stdout: '', stderr: '', exitCode: 1, timedOut: false, aborted: true, shellExited: false,
         restarted: false, truncated: false, stderrTruncated: false,
       }
       const first = await this.execute(command, timeoutMs, signal, DEFINITION.test(command), ownTerminal, stdin)
       this.ensureOpen()
-      if (first.settled) return first.run
+      if (first.settled) return before ? { ...first.run, ...before, restarted: true } : first.run
       // Once submitted, a command can have committed side effects even if the child died
       // before sending the completion record. Restore state for the next call only.
       if (!this.exited && first.run.aborted && signal?.aborted === true) await this.stopCancelledShell()
       try {
-        const recovery = await this.rebuild()
-        this.ensureOpen()
+        const recovery = await this.recover()
         return { ...first.run, restarted: true, ...recovery }
       } catch {
         this.ensureOpen()
-        await this.kill().catch(() => undefined)
-        this.ready = undefined
         return { ...first.run, recoveryFailed: true }
       }
     } finally {
@@ -722,13 +724,13 @@ export class WslBashSession {
   /**
    * Wait for a previous frame's state record before the next one is written.
    *
-   * Bounded: a state record that never arrives means the shell died between the two, which the next
-   * frame's own timeout reports. The journal simply keeps what it had.
+   * Keep the last complete journal if the shell exits before its state record arrives.
    */
   private async settleTail(): Promise<void> {
     if (this.pendingState === undefined) return
     const until = Date.now() + 1_000
-    while (!this.closing && this.pendingState !== undefined && Date.now() < until) {
+    this.drainState()
+    while (!this.closing && !this.exited && this.pendingState !== undefined && Date.now() < until) {
       await this.waitForOutput(20)
       this.drainState()
     }
@@ -963,8 +965,22 @@ export class WslBashSession {
     return dropProtocolEcho(window, payload, stdinPayload)
   }
 
+  /** Leave the session able to bootstrap again even if replacement fails mid-restore. */
+  private async recover() {
+    try {
+      const recovery = await this.rebuild()
+      this.ensureOpen()
+      if (this.exited) throw new Error('wsl-bash: the replacement shell exited during recovery')
+      return recovery
+    } catch (error) {
+      await this.kill().catch(() => undefined)
+      this.ready = undefined
+      throw error
+    }
+  }
+
   /**
-   * Kill the wedged child and bring back one that knows where we left off.
+   * Replace a stopped or wedged child and restore the last complete journal.
    * @returns what the replay could not restore, and how many detached processes were reaped.
    */
   private async rebuild(): Promise<{ skipped?: string[] | undefined, reaped?: number | undefined }> {
@@ -985,6 +1001,7 @@ export class WslBashSession {
     this.functionCount = undefined
     // Each chunk is its own frame, and only the last one pays for a function snapshot.
     for (const [index, chunk] of restore.chunks.entries()) {
+      if (this.exited) throw new Error('wsl-bash: the replacement shell exited during recovery')
       const restored = await this.execute(chunk, this.spec.bootTimeoutMs, undefined, index === restore.chunks.length - 1)
       if (!restored.settled) throw new Error('wsl-bash: the replacement shell did not answer')
     }
