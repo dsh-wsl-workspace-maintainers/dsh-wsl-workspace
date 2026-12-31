@@ -70,7 +70,7 @@
  *   node tests/support/realm-probe.mjs
  */
 
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { hostRoots as sharedHostRoots, canonicalUrl, inactiveDetail } from './host-closure.mjs'
 import { finish } from './report.mjs'
 import { tmpdir } from 'node:os'
@@ -302,7 +302,9 @@ mkdirSync(SCRATCH, { recursive: true })
 const home = join(SCRATCH, 'w54-probe-home')
 rmSync(home, { recursive: true, force: true })
 mkdirSync(home, { recursive: true })
-const png = join(SCRATCH, 'w54-probe.png')
+// A Windows runner can expose TEMP via an 8.3 alias or a junction. Hand
+// the host the canonical spelling so the exact returned-path check holds.
+const png = join(realpathSync.native(SCRATCH), 'w54-probe.png')
 writeFileSync(png, PNG_BYTES)
 
 const rows = []
@@ -462,8 +464,8 @@ try {
     const started = Date.now()
     try {
       const value = await within(tool.execute({ file_path: filePath }, execution(ctx)), 30_000, 'read_image.execute')
-      const text = JSON.stringify(value)
-      return { ms: Date.now() - started, isError: false, value, message: `kind=${value?.image?.mediaType ?? '?'}, ${text.slice(0, 110)}`, frame: '' }
+      const message = `kind=${value?.image?.mediaType ?? '?'}, bytes=${value?.image?.bytes}, samePath=${value?.path === filePath}`
+      return { ms: Date.now() - started, isError: false, value, message, frame: '' }
     } catch (error) {
       // The throwing frame is part of the reading: a red that cannot say where it landed cannot tell
       // "the fs seam threw" from "the schema validation threw".

@@ -1,7 +1,7 @@
 /** L4 S1: GUI prompt -> deterministic model tool call -> real WSL execution -> side-channel proof. */
 import { existsSync, readFileSync } from 'node:fs'
 import { expect, emit, nonce, readBytes, wsl } from '../lib/oracle.mjs'
-import { connectCdp, createAndSelectWorkspace, dismissDialogs, sendPrompt, sleep } from '../lib/l4-gui.mjs'
+import { connectCdp, createAndSelectWorkspace, dismissDialogs, sendPrompt, sleep, waitForVariants } from '../lib/l4-gui.mjs'
 
 const HOST_URL = process.env.DSH_DRILL_HOST_URL
 const CDP = process.env.DSH_DRILL_CDP ?? 'http://127.0.0.1:9241'
@@ -39,6 +39,7 @@ async function main() {
   const gui = await connectCdp(CDP, HOST_URL)
   try {
     await dismissDialogs(gui)
+    await waitForVariants(gui)
     const ws = await createAndSelectWorkspace(gui, wsUnc, wsName)
     expect(ws.selected, ws, 'workspace not selected / composer disabled')
     const sent = await sendPrompt(gui, `run the S1 WSL check ${key}`)

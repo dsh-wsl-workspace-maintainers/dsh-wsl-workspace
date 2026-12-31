@@ -1,6 +1,6 @@
 /** D8 / P16-L4: real browser GUI -> real host -> real WSL, with side-channel verification. */
 import { expect, emit, nonce, reference } from '../lib/oracle.mjs'
-import { connectCdp, dismissDialogs, sleep } from '../lib/l4-gui.mjs'
+import { connectCdp, dismissDialogs, sleep, waitForVariants } from '../lib/l4-gui.mjs'
 
 const HOST_URL = process.env.DSH_DRILL_HOST_URL
 const CDP = process.env.DSH_DRILL_CDP ?? 'http://127.0.0.1:9229'
@@ -14,12 +14,7 @@ async function main() {
   gui = await connectCdp(CDP, HOST_URL)
   const { evaluate } = gui
   await dismissDialogs(gui)
-  let ready = false
-  for (let i = 0; i < 40 && !ready; i += 1) {
-    await sleep(250)
-    ready = await evaluate(`Boolean(document.querySelector('.dww-action'))`)
-  }
-  expect(ready, { ready }, 'W entry button never rendered')
+  await waitForVariants(gui)
 
   await evaluate(`document.querySelector('.dww-action').click()`)
   let hasPath = false
@@ -36,17 +31,30 @@ async function main() {
   // disabled button is silently ignored by the browser, and setting input value while disabled can
   // be overwritten by the next controlled render — which previously left both arms on the initial
   // `/` listing. Wait for controls to settle before driving them.
-  let enabled = false
+  let enabled = false, pendingRetries = 0
   // The host runs preset, distro and initial browse requests serially on cold start.
   for (let i = 0; i < 225 && !enabled; i += 1) {
     await sleep(200)
-    enabled = await evaluate(`(() => {
+    const state = await evaluate(`(() => {
       const input = document.querySelector('#dww-path')
       const btn = document.querySelector('#dww-path + .dww-check-btn')
-      return Boolean(input && btn && !input.disabled && !btn.disabled)
+      if (!input || !btn || input.disabled || btn.disabled) return 'busy'
+      // checkPreset can report an in-progress generation on the first
+      // cold open. Only that message permits a real UI retry. In particular
+      // never dismiss the empty error strip planted by D8.
+      const strip = document.querySelector('.dww-error')
+      const message = strip?.firstChild?.nodeType === Node.TEXT_NODE ? strip.firstChild.textContent.trim() : ''
+      if (/^(?:wsl 变体还在生成中|The wsl variants are still being generated)/.test(message)) {
+        const retry = strip.querySelector('.dww-retry')
+        if (retry && !retry.disabled) { retry.click(); return 'pending' }
+        return 'busy'
+      }
+      return 'ready'
     })()`)
+    if (state === 'pending') { pendingRetries += 1; await sleep(500) }
+    enabled = state === 'ready'
   }
-  expect(enabled, { enabled }, 'dialog browse controls never left their disabled initial-open state')
+  expect(enabled, { enabled, pendingRetries }, 'dialog browse controls or preset generation never became ready')
 
   await evaluate(`(() => {
     const input = document.querySelector('#dww-path');
@@ -85,14 +93,19 @@ async function main() {
     if (rows.some(row => row.includes(markerDir))) break
   }
   // Sample the error strip AFTER the browse pass settled, not during initial-open state.
-  const healthyErrors = await evaluate(`document.querySelectorAll('.dww-error').length`)
+  const { healthyErrors, messages } = await evaluate(`(() => {
+    const strips = [...document.querySelectorAll('.dww-error')]
+    return { healthyErrors: strips.length, messages: strips.filter(strip =>
+      [...strip.childNodes].some(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim())).length }
+  })()`)
   const oracle = await reference('ls -1 /tmp')
   const oracleNames = oracle.text.trim().split('\n').map(s => s.trim()).filter(Boolean)
   const sawMarker = rows.some(row => row.includes(markerDir))
   const matched = rows.filter(row => oracleNames.some(name => name && row.includes(name)))
-  const reading = { healthyErrors, sawMarker, rowCount: rows.length, matched: matched.length }
+  const reading = { healthyErrors, messages, pendingRetries, sawMarker, rowCount: rows.length, matched: matched.length }
   expect(sawMarker, reading, 'GUI directory listing never showed this round random /tmp entry (stale initial listing)')
   expect(matched.length > 0, reading, 'GUI directory listing did not match the real /tmp observed from a separate WSL process')
+  expect(messages === 0, reading, 'client reported a real error during the healthy browse', 'client-error')
   expect(healthyErrors === 0, reading, `healthy client rendered ${healthyErrors} error strip(s)`, 'healthy-strip')
   emit('P16-CLIENT-E2E', { ok: true, reading })
 }

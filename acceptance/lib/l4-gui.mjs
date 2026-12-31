@@ -146,6 +146,27 @@ export async function dismissDialogs(gui) {
   }
 }
 
+// Rendering the sidebar and enabling the composer can both precede the
+// host's first generation of the WSL presets. Wait for the actual outcome
+// before creating the first workspace or opening the healthy D8 dialog.
+export async function waitForVariants(gui) {
+  const result = await gui.until(`(async () => {
+    if (!document.querySelector('.dww-action')) return false
+    const response = await fetch('/wsl-workspace/api', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ method: 'variantStatus', params: {} })
+    })
+    if (!response.ok) return { state: 'http-' + response.status }
+    const { ok, value } = await response.json()
+    if (!ok || !value) return { state: 'unavailable' }
+    if (value.state === 'pending') return false
+    return { state: value.state, produced: value.produced }
+  })()`, 45000)
+  if (result?.state !== 'ok' || !(result.produced > 0)) {
+    throw new Error('WSL preset generation not ready: ' + (result?.state || 'timeout'))
+  }
+}
+
 export async function createAndSelectWorkspace(gui, path, wsName) {
   const created = await gui.evaluate(`(async () => {
     const r = await fetch('/api/workspace/create', {
