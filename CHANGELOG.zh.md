@@ -6,41 +6,56 @@
 
 ## 0.7.15 — 2026-12-31
 
-这次更新让 Forge 能直接管理 WSL 共享目录中的 Git 工作树。切换工作树后，会话里的命令、文件和搜索会跟着切换。另一个重要变化是 Bash 意外退出时，插件会保留第一次执行的结果，避免把有副作用的命令自动再执行一遍。
+现在可以在 Forge 里直接为 WSL 仓库创建工作树。切到评审分支后，当前会话的命令、搜索和文件操作会跟着过去。另一个重要变化是 **Bash 在确认完成前意外退出时，不再自动重发已经交给它的命令**。如果命令会写文件、提交代码或发布内容，请先核对结果再决定是否重试。
 
-### 升级前后
+### 升级与首次使用
 
-- 更新插件后重启使用它的 DSH Web 或 Desktop 配置。已启用原生 Forge 的配置会自动接入工作树支持，无需手改 YAML。没有 Forge 的配置不会多出工作树命令。
-- 发行版需要 `/usr/bin/git`、POSIX shell 和 GNU coreutils。部分宿主的目录分配脚本还需要 Linux Node，可用 `DSH_WSL_WORKTREE_NODE` 指定绝对路径。受限模式要求 Landlock 完整生效，包内附 x64 和 arm64 启动器。权限或可写目录校验失败时，操作会停止。
-- `0.7.14` 引入的 `DSH_WSL_SUBPROCESS=1` 仍为可选项。原生工作树无需开启它。它只对调用该服务的组件生效，无法单独让 PTC 的 `run_code` 在 WSL 共享目录中运行。
+1. 更新插件并重启使用它的 DSH Web 或 Desktop 配置。已启用原生 Forge 的配置会自动接入，无需改 YAML。未安装 Forge 的配置不会新增工作树命令。
+2. 在目标发行版中确认有 `/usr/bin/git`、POSIX shell 和 GNU coreutils。部分宿主的目录分配脚本还需要 Linux Node，可用 `DSH_WSL_WORKTREE_NODE` 指定绝对路径。受限模式要求 Landlock 完整生效，包内附 x64 和 arm64 启动器。权限或可写路径不符合要求时操作会停止。
+3. 打开评审时选好远程跟踪分支，并核对检出的提交。打开 PR 只会关联评审信息，未选来源时工作树从本地 `HEAD` 创建。如果宿主无法接入适配，工具会拒绝在 WSL 共享目录创建工作树，请改在发行版内运行 `git worktree add`。
 
-### 工作树与会话目录
+### 工作树、目录和账号
 
-- Forge 面板和原生工具按工作区选择发行版与登记账号。Git 在 Linux 内写入工作树元数据，宿主用 UNC 路径保存和重开会话。多个发行版可以同时使用，Windows 仓库仍由宿主管理。若宿主未接入适配，工具会拒绝在 WSL 共享目录创建工作树，可在发行版中使用 `git worktree add`。
-- 打开 PR 会关联评审信息。要检出对应代码，请在 Forge 选择远程跟踪分支并核对提交。没有选择来源时从本地 `HEAD` 开始。支持的客户端复用空白评审会话时会保留已选 WSL 模式，也可以手动改选。
-- 进入或退出工作树后，后续 Bash、grep、glob、相对路径文件操作、图片读取和新任务使用当前目录。下次 Bash 调用会启动新 shell，请重新设置所需的环境变量和别名。已运行的任务和终端保留原目录。
-- Bash、搜索和新终端会拒绝指向其他发行版的 UNC 路径。终端即使指定其他目录也沿用所属会话的账号。切换工作树时遇到发行版或账号不一致会报错。
+- 过去 Windows Git 可能把共享地址写进工作树元数据，Linux Git 随后无法识别。现在 Forge 面板和原生工具按工作区选择发行版与登记账号，在 Linux 内操作 Git，用 UNC 路径保存和重开会话。可以同时使用多个发行版，Windows 仓库仍交给宿主管理。
+- 进入或退出工作树后，Bash、grep、glob、相对路径文件操作、图片读取和新任务都使用切换后的目录。下次 Bash 调用会启动新 shell，需重新设置所需的环境变量和别名。已经运行的任务和终端留在原目录。支持的客户端复用空白评审会话时会保留已选 WSL 模式。
+- 两种 WSL 共享地址和盘符别名现在能对应到同一登记记录。发行版名忽略大小写，Linux 目录名仍区分大小写。工作树切换遇到发行版或账号不匹配会报错。Bash、搜索和新终端会拒绝指向其他发行版的 UNC 路径。指定不同目录也不会改变终端所属会话的账号。
+- 原生工作树无需开启 `DSH_WSL_SUBPROCESS=1`。这个可选服务按登记账号启动程序，只影响实际调用它的组件，单独开启仍不能让 PTC 的 `run_code` 在 WSL 共享目录运行。交互终端继续由宿主分配。
 
-### 命令输出、取消与恢复
+### 命令中断后如何判断结果
 
-- 命令已经提交、shell 却在确认完成前退出时，结果会带上已捕获的输出、可用的退出状态和未确认提示。插件会尝试恢复已记录的目录、导出变量、选项和别名。**再次执行前先检查文件、提交等副作用。**
-- 检测到等待键盘输入时，仍可能使用伪终端重试一次。这次重试与首次执行共用超时预算，之前的操作可能重复。传入 `tty: false` 可关闭自动重试，明确需要终端时用 `tty: true`。
-- 修复了并发启动、排队取消、进程退出和清理之间的时序问题。WSL 子进程服务按登记账号启动程序，交互终端仍由宿主分配。修复含 NUL 的奇数长度 UTF-8 输出丢掉尾字节的问题，例如 `61 00 62` 现在能完整保留。
+- 如果 Bash 在命令交付后、完成确认前退出，插件会返回首次捕获的输出、能取得的退出状态及未确认提示。它会尝试为下一次请求恢复已记录的目录、导出变量、选项和别名。**未确认不代表命令没有生效。**
+- 检测到等待键盘输入时，仍可能改用伪终端重试一次。这会共用原来的超时预算，也可能重复之前的操作。用 `tty: false` 禁止这次自动重试，明确需要终端时用 `tty: true`。
+- 同一会话的并发请求不再抢着启动 shell。修复了排队期间取消、进程先退出和清理同时发生时的结果误判。含 NUL 的奇数长度 UTF-8 输出也不会再因被当成 UTF-16LE 而丢失尾字节，例如 `61 00 62` 会完整保留。
 
-### 工作区、文件与技能
+### 预设、搜索与空闲唤醒
 
-- 退出 WSL 工作区后，即使未指定用户名，新会话也会记住停用选择。通过 WSL 对话框重新添加同一路径即可恢复。默认预设不可用时保留输入，允许重试。旧预设目录只有在生成清单和内容都匹配时才会自动替换或清理。
-- 统一识别两种 WSL 共享地址和盘符别名。发行版名称忽略大小写，Linux 目录名保留大小写。账号冲突时请先清理重复登记。登记文件 `wsl-workspaces.json` 无法读取时会停止更新，请先备份并修复或恢复文件。检查遗留锁目录前请关闭所有宿主。
-- 修复工作树切换后的文件预览地址、包含目录的搜索过滤条件和 grep 无匹配时的处理。遇到 Windows 共享无法准确表示的 Linux 文件名会明确提示，可改用 Bash 读取。
-- 后台预览和技能检查只查询已运行的实例。监听程序在 WSL1 上使用管道，在 WSL2 上使用套接字。支持的 Desktop 会把重新获得焦点时的 Forge 和目录检查推迟到下一次操作。面板可能暂时显示旧值，主动打开面板、读取文件或搜索技能仍可能启动 WSL。
-- 文件预览默认每 5 秒检查一次。技能目录每 3 秒检查变化，每 30 秒重新发现目录，工作区失效后会回收定时器。在支持的 Desktop 上，重新打开或搜索 `/` 菜单即可获取最新技能。自动观察仅适用于已适配的 WSL 版本，需要 Windows .NET Framework 4 编译器和发行版中的 Bash、GNU coreutils。条件不足时可重开预览或主动查询技能。
+- 即使没有登记用户名，退出 WSL 工作区后，新会话也会记住停用选择。通过 WSL 对话框重新添加同一路径即可恢复。默认预设不可用时保留输入，可以重试。旧预设只有在生成清单和内容都匹配时才会被自动替换或清理。
+- 同一路径的账号登记冲突时，请先清理重复记录。无法读取 `wsl-workspaces.json` 时插件会停止更新，请先备份并修复或恢复文件。检查遗留锁目录前请关闭所有宿主。
+- 工作树切换后，文件预览链接仍指向正确的绝对地址。包含目录的搜索过滤条件按相对路径匹配，grep 没有命中时返回空结果。Windows 共享无法准确表示的 Linux 文件名会得到明确提示，可改用 Bash 读取。
+- 后台预览和技能检查只查询已运行的实例。预览默认每 5 秒检查一次，技能目录每 3 秒检查变化、每 30 秒重新发现，工作区失效后会回收定时器。监听程序在 WSL1 上走管道，在 WSL2 上走套接字。自动观察需要已适配的 WSL 版本、Windows .NET Framework 4 编译器，以及发行版内的 Bash 和 GNU coreutils。
+- 在支持的 Desktop 上，重新获得焦点时的 Forge 和目录检查推迟到下一次操作，面板可能短暂显示旧值。重新打开预览或在 `/` 菜单里再次搜索可以刷新内容。主动打开面板、读取文件或查询技能仍可能启动 WSL。
 
-### 宿主与验证范围
+### 宿主兼容性与发布验证
 
-- 浏览器验收把命令绑定到指定会话，避免其他请求抢先消耗测试指令。启动计数探针只加载到网页宿主中，防止干扰 WSL 终端启动。故障注入会分别记录正常、故障和恢复阶段，并在浏览器通信超时时清理进程。
-- 修复 DSH 0.3 宿主本机对话框请求可能返回 503 的问题。宿主缺少 `webServer` 时会给出告警并跳过对话框数据路由，保留已注册的其他服务。
-- 集成测试固定使用 DSH `0.3.0-rc.5`，兼容性抽样另测三个滚动版本和三个历史代表。包内声明的 12 个版本未变。在[本次发布区间的抽样](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/actions/runs/52923404505)中，五项通过，`0.1.1-rc.2` 未等到 Web 服务就绪，此版本的本轮兼容性尚未确认。
-- 新增打包与重建一致性检查、真实 WSL 和宿主探测、浏览器端到端验收及八组故障注入。缺陷回放绑定输入内容，Desktop 报告单独核对版本、提交和文件摘要。Windows 检查并行准备依赖与镜像，并行运行 WSL 边界和宿主测试。两次主线 Windows 作业分别用时 [436 秒](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/actions/runs/52923404469)和 [177 秒](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/actions/runs/52925697592)，均保留双发行版工作树检查。
+- 修复 DSH 0.3 宿主的本机对话框请求可能返回 503 的问题。宿主缺少 `webServer` 时会告警并跳过对话框数据路由，保留其他已注册服务。
+- 集成测试固定使用 DSH `0.3.0-rc.5`，包内声明的 12 个版本未变。[兼容性抽样](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/actions/runs/52923404505)覆盖三个滚动版本和三个历史代表，其中五项通过。`0.1.1-rc.2` 未等到 Web 服务就绪，本轮兼容性尚未确认。
+- 验证流程新增打包与重建一致性、真实 WSL 和宿主探测、浏览器 S1–S7 及八组故障注入。缺陷回放核对输入内容，Desktop 证据单独核对版本、提交和文件摘要。Windows 作业并行准备依赖与镜像，并行运行 WSL 边界与宿主测试。保留双发行版工作树检查的两次主线作业分别用时 [436 秒](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/actions/runs/52923404469)和 [177 秒](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/actions/runs/52925697592)，[最终候选](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/actions/runs/52961832846)用时 194 秒。
+- [主线合并后至发布的 8 笔提交](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/compare/a269b490c0acebdf4ac02f2fe956889d3f7143d1...f328d62c77b2d87eda27cd5564a0643f0a802368)补齐版本记录、Desktop 证据和 Windows 回放，并修正验收环境。浏览器指令只由指定会话消费，首个 Bash 用例会核对实际工作区，独立进程在测试期间维持实例。测试还覆盖空发行版列表、WSL1 观察管道和已配置宿主上的子进程，故障注入分别记录正常、故障及恢复阶段。
+
+### 主线合并索引
+
+| 主题 | 拉取请求 |
+| --- | --- |
+| 跨系统验收、输出解码与检查分层 | [#157](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/pull/157)、[#158](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/pull/158) |
+| 缺陷目录与漂移检查、依赖更新、宿主调用方覆盖 | [#159](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/pull/159)、[#160](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/pull/160)、[#161](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/pull/161) |
+| 交互终端、空闲轮询与工作树保护 | [#162](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/pull/162)、[#163](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/pull/163)、[#165](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/pull/165) |
+| 宿主版本更新与对话框路由 | [#164](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/pull/164)、[#166](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/pull/166)、[#167](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/pull/167) |
+| 共享路径与技能契约、回放超时和输入清理 | [#168](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/pull/168)、[#169](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/pull/169) |
+| Forge 和会话路由、Windows 验证、预设与 shell 生命周期 | [#172](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/pull/172)、[#173](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/pull/173)、[#174](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/pull/174) |
+| 维护文档与上游版本跟踪 | [#176](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/pull/176) |
+| 命令与工作区可靠性、验收证据、Windows 检查提速 | [#179](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/pull/179)、[#180](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/pull/180)、[#181](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/pull/181) |
+
+[查看 v0.7.14 到 v0.7.15 的完整差异](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/compare/v0.7.14...v0.7.15)
 
 ## 0.7.14 — 2026-12-10
 
