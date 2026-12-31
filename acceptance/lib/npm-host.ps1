@@ -32,6 +32,13 @@ function Install-AcceptancePnpmWrapper([string]$BinDir) {
   return $target
 }
 
+function Test-AcceptanceHostPty([string]$RuntimeRoot) {
+  $details = & $script:RuntimeNode (Join-Path $PSScriptRoot 'check-host-pty.mjs') $RuntimeRoot 2>&1
+  if ($LASTEXITCODE -eq 0) { return $true }
+  Write-Warning "Host PTY unavailable: $(($details | Select-Object -First 6) -join ' ')"
+  return $false
+}
+
 function Get-AcceptanceNpmHost([string]$Root) {
   $pin = (Get-Content (Join-Path $Root 'ci\pinned-deps.json') -Raw | ConvertFrom-Json).deps.'@deepseek-ai/dsh'
   $cacheBase = $env:DSH_HOST_CACHE_ROOT ?? (Join-Path ($env:HOME ?? $script:ScratchRoot) '.dsh-acceptance-host-cache')
@@ -40,7 +47,8 @@ function Get-AcceptanceNpmHost([string]$Root) {
   $manifest = Join-Path $runtimeRoot 'node_modules\@deepseek-ai\dsh\package.json'
   $readyFile = Join-Path $runtimeRoot '.acceptance-ready'
   $ready = (Test-Path $cli) -and (Test-Path $manifest) -and (Test-Path $readyFile) -and
-    ((Get-Content $manifest -Raw | ConvertFrom-Json).version -eq $pin)
+    ((Get-Content $manifest -Raw | ConvertFrom-Json).version -eq $pin) -and
+    (([string](Get-Content $readyFile -Raw)).Trim() -eq $pin) -and (Test-AcceptanceHostPty $runtimeRoot)
 
   if (-not $ready) {
     if (Test-Path $runtimeRoot) { Remove-Item -LiteralPath $runtimeRoot -Recurse -Force }
@@ -70,17 +78,18 @@ allowBuilds:
     $installExit = $LASTEXITCODE
     $text = ($out | Out-String)
     $ignoredBuilds = ($installExit -ne 0 -and $text -match 'ERR_PNPM_IGNORED_BUILDS')
-    $ptyNative = Get-ChildItem (Join-Path $runtimeRoot 'node_modules\.pnpm') -Recurse -Filter 'pty.node' -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($installExit -ne 0 -and -not $ignoredBuilds) {
       throw "npm host install failed (exit $installExit), see $log"
     }
-    if ($ignoredBuilds -or -not $ptyNative) {
+    $ptyNative = -not $ignoredBuilds -and (Test-AcceptanceHostPty $runtimeRoot)
+    if (-not $ptyNative) {
+      Write-Warning 'Retrying host install after ignored builds or an unloadable native PTY'
       $approve = Invoke-AcceptancePnpm @('--dir', $runtimeRoot, '--store-dir', $storeDir, 'approve-builds', '--all') $runtimeRoot
       $approve | Add-Content $log -Encoding utf8
       $out = Invoke-AcceptancePnpm @('--dir', $runtimeRoot, '--store-dir', $storeDir, '--force', 'add', "@deepseek-ai/dsh@$pin") $runtimeRoot
       $out | Add-Content $log -Encoding utf8
       if ($LASTEXITCODE -ne 0) { throw "npm host reinstall failed (exit $LASTEXITCODE), see $log" }
-      $ptyNative = Get-ChildItem (Join-Path $runtimeRoot 'node_modules\.pnpm') -Recurse -Filter 'pty.node' -ErrorAction SilentlyContinue | Select-Object -First 1
+      $ptyNative = Test-AcceptanceHostPty $runtimeRoot
     }
     if (-not $ptyNative -or -not (Test-Path $cli) -or -not (Test-Path $manifest) -or
         (Get-Content $manifest -Raw | ConvertFrom-Json).version -ne $pin) {
