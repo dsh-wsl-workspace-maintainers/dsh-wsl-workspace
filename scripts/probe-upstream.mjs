@@ -43,7 +43,9 @@ export async function metadata(name) {
   return res.json()
 }
 
-// Query each sibling once per batch, even when consecutive releases share one side.
+class UnsupportedDependency extends Error {}
+
+// Share sibling lookups, but keep a bad manifest local to the pairs that use it.
 export async function missingPackages(pairs, meta, lookup = metadata) {
   const targets = new Set(pairs.flatMap(p => [p.previous, p.target]))
   const missing = new Map([...targets].map(v => [v, []]))
@@ -55,7 +57,14 @@ export async function missingPackages(pairs, meta, lookup = metadata) {
       missing.get(target).push(umbrella)
       continue
     }
-    const deps = comparisonPins(target, manifest)
+    let deps
+    try {
+      deps = comparisonPins(target, manifest)
+    } catch (error) {
+      if (!(error instanceof UnsupportedDependency)) throw error
+      missing.get(target).push(error.message)
+      continue
+    }
     for (const [name, expected] of Object.entries(deps)) {
       if (name === umbrella || (!family.includes(name) && expected === pins.deps[name])) continue
       if (!requests.has(name)) requests.set(name, [])
@@ -75,17 +84,24 @@ export async function missingPackages(pairs, meta, lookup = metadata) {
 // Use the umbrella's published dependency versions, including Cordis. A stale
 // peer in the root would shadow the target installed under ci/deps.
 export function comparisonPins(version, manifest) {
+  const { dependencies } = manifest
+  if (!dependencies || typeof dependencies !== 'object' || Array.isArray(dependencies))
+    throw new UnsupportedDependency('Invalid host dependencies')
   const deps = { ...pins.deps }
   for (const name of family) deps[name] = version
   for (const name of ['cordis', 'schemastery', 'cordis-plugin-loader', 'cordis-plugin-include', 'cordis-plugin-group']) {
     const key = '@deepseek-ai/' + name
     // The group plugin is released alongside the loader, but is not always
     // a direct dependency of dsh. Prefer its declared version when present.
-    const range = manifest.dependencies[key] ?? (name === 'cordis-plugin-group'
-      ? manifest.dependencies['@deepseek-ai/cordis-plugin-loader'] : undefined)
+    const range = name === 'cordis-plugin-group' && !Object.hasOwn(dependencies, key)
+      ? dependencies['@deepseek-ai/cordis-plugin-loader'] : dependencies[key]
     if (range === undefined) continue
-    const exact = range.replace(/^~/, '')
-    if (!publicVersion(exact)) throw Error('Unsupported host dependency ' + key + ' ' + range)
+    const exact = typeof range === 'string' && range.replace(/^~/, '')
+    if (!publicVersion(exact)) {
+      // Only echo simple ranges in bot-authored Markdown. Never paste arbitrary registry text.
+      const detail = typeof range === 'string' && /^[\w.^~ |*+-]{1,80}$/.test(range) ? ' ' + range : ''
+      throw new UnsupportedDependency('Unsupported host dependency ' + key + detail)
+    }
     deps[key] = exact
   }
   return deps

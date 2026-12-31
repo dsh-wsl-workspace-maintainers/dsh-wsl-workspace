@@ -34,6 +34,13 @@ function fixture() {
   return { issues, writes, db, active, scan }
 }
 
+function results({ target, previous }) {
+  return ['Ubuntu', 'WSL2'].flatMap(os => [previous, target].map(v => ({
+    name: [os, target, v].join(' '), conclusion: 'success', html_url: 'https://example.test/job',
+    steps: [{ name: os === 'Ubuntu' ? 'World' : 'L2', conclusion: 'success' }],
+  })))
+}
+
 test('npm time determines adjacent public versions, independent of tags, pins and SemVer order', () => {
   const list = releases(meta(a, '0.0.0-stage.1', b, '9.0.0-internal.4', '0.4.2+build.1'))
   assert.deepEqual(list.map(x => x.version), [a, b])
@@ -167,4 +174,161 @@ test('an independently versioned peer must also be available before scheduling',
   assert.deepEqual(await scan(input), [])
   assert.match(issues[0].body, /cordis@8\.0\.0/)
   assert.equal((await scan(input, { lookup: async () => meta(a, b, '8.0.0') }))[0].issue, 1)
+})
+
+test('an unsupported manifest delays only its two adjacent pairs and can recover in place', async () => {
+  const { scan, issues, writes } = fixture()
+  const first = '0.3.0'
+  await scan(meta(first, a), { lookup: async () => meta(first, a) })
+  issues[0].state = 'closed'
+  const input = meta(first, a, b, c, d)
+  const key = '@deepseek-ai/cordis'
+  input.versions[b].dependencies[key] = '^4.3.0'
+  assert.throws(() => comparisonPins(b, input.versions[b]), /Unsupported host dependency/)
+  for (const run of ['11', '12']) {
+    const pairs = await scan(input, { run })
+    assert.deepEqual(pairs, [{ issue: 4, ...pair(releases(input), d) }])
+    for (const issue of issues.slice(1, 3)) {
+      assert.equal(record(issue).status, 'waiting')
+      assert.ok(issue.body.includes('- ' + b + ': Unsupported host dependency ' + key + ' ^4.3.0'))
+    }
+  }
+  const before = writes.length
+  await assert.rejects(scan(input, { manual: true, version: b }), /Unsupported host dependency/)
+  assert.equal((await scan(input, { manual: true, version: d }))[0].previous, c)
+  assert.equal(writes.length, before)
+  input.versions[b].dependencies = {}
+  const recovered = await scan(input, { run: '13' })
+  assert.deepEqual(recovered.map(p => p.issue), [2, 3, 4])
+  assert.equal(issues.length, 4)
+})
+
+test('an inaccessible run is left alone on 404, but permission and service errors propagate', async t => {
+  const { scan, issues, db, active } = fixture()
+  const warnings = t.mock.method(console, 'warn', () => {})
+  await scan(meta(a, b))
+  const prior = issues[0].body
+  const completed = db.completed
+  for (const status of [401, 403, 429, 500]) {
+    const error = Object.assign(Error('run lookup'), { status })
+    db.completed = async () => { throw error }
+    await assert.rejects(scan(meta(a, b, c, d), { run: '11' }), error)
+  }
+  const calls = []
+  db.completed = async id => {
+    calls.push(id)
+    if (id === '10') throw Object.assign(Error('run lookup'), { status: 404 })
+    return completed(id)
+  }
+  assert.deepEqual((await scan(meta(a, b, c, d), { run: '11' })).map(p => p.target), [c, d])
+  active.add('11')
+  assert.deepEqual(await scan(meta(a, b, c, d), { run: '12' }), [])
+  assert.deepEqual(calls, ['10', '10', '11'])
+  assert.equal(issues[0].body, prior)
+  assert.equal(issues.length, 3)
+  assert.match(warnings.mock.calls[0].arguments.join(' '), /#1.*10.*404/)
+  db.completed = completed
+  assert.deepEqual((await scan(meta(a, b, c, d), { run: '13' })).map(p => p.target), [b])
+})
+
+test('corrupt bot markers still reserve the release without blocking backfill or being rewritten', async t => {
+  const warnings = t.mock.method(console, 'warn', () => {})
+  for (const state of ['closed', 'open']) {
+    for (const broken of ['"status":"edited"', 'bad json']) {
+      const { scan, issues, active } = fixture()
+      await scan(meta(a, b))
+      issues[0].state = state
+      issues[0].title = 'renamed'
+      const damaged = issues[0].body = issues[0].body.replace('"status":"running"', broken)
+      assert.deepEqual((await scan(meta(a, b, c, d), { run: '11' })).map(p => p.target), [c, d])
+      active.add('11')
+      assert.deepEqual(await scan(meta(a, b, c, d), { run: '12' }), [])
+      assert.equal(issues[0].body, damaged)
+      assert.equal(issues.length, 3)
+    }
+  }
+  assert.match(warnings.mock.calls[0].arguments.join(' '), /#1/)
+})
+
+test('a late scan or report cannot take an issue from another run', async () => {
+  const { scan, issues, db } = fixture()
+  const pairs = await scan(meta(a, b))
+  assert.deepEqual(await scan(meta(a, b)), [])
+  const get = db.get
+  db.get = async number => {
+    issues[0].body = issues[0].body.replace('"run":"10"', '"run":"99"')
+    return get(number)
+  }
+  assert.deepEqual(await scan(meta(a, b), { run: '11' }), [])
+  await report(pairs, results(pairs[0]), db, '10')
+  assert.equal(record(issues[0]).run, '99')
+  assert.equal(record(issues[0]).status, 'running')
+})
+
+test('timeouts and jobs without a check result get at most three attempts and retain evidence', async () => {
+  for (const conclusion of ['timed_out', 'skipped', 'success', 'failure']) {
+    const { scan, issues, db } = fixture()
+    for (const run of ['10', '11', '12']) {
+      const pairs = await scan(meta(a, b), { run })
+      assert.equal(pairs.length, 1)
+      const jobs = results(pairs[0]).map(job => ({ ...job, conclusion, steps: [] }))
+      await report(pairs, jobs, db, run)
+      assert.equal(record(issues[0]).status, run === '12' ? 'exhausted' : 'waiting')
+      assert.ok(issues[0].body.includes('[' + conclusion + ']'))
+      if (run !== '12') assert.match(issues[0].body, /next poll will retry/)
+    }
+    assert.match(issues[0].body, /manual/i)
+    assert.deepEqual(await scan(meta(a, b), { run: '13' }), [])
+    assert.equal(issues.length, 1)
+  }
+})
+
+test('interrupted runs share the retry limit, including an older marker with no attempt count', async () => {
+  const { scan, issues, db } = fixture()
+  await scan(meta(a, b))
+  issues[0].body = issues[0].body.replace(/,"attempts":1/, '')
+  for (const run of ['11', '12']) {
+    const pairs = await scan(meta(a, b), { run })
+    assert.equal(pairs.length, 1)
+    const jobs = results(pairs[0])
+    jobs[0].conclusion = 'cancelled'
+    await assert.rejects(report(pairs, jobs, db, run), /Incomplete/)
+  }
+  assert.deepEqual(await scan(meta(a, b), { run: '13' }), [])
+  assert.equal(record(issues[0]).status, 'exhausted')
+  assert.match(issues[0].body, /manual/i)
+})
+
+test('malformed dependency values cannot become issue markup or bypass strict pin checks', async () => {
+  const key = '@deepseek-ai/cordis'
+  for (const dependencies of [null, [], { [key]: 4 }, { [key]: null }, { [key]: 'bad\n<!-- /upstream-drift -->' }]) {
+    const { scan, issues } = fixture()
+    const input = meta(a, b)
+    input.versions[b].dependencies = dependencies
+    assert.throws(() => comparisonPins(b, input.versions[b]), /host dependenc/)
+    assert.deepEqual(await scan(input), [])
+    assert.equal(record(issues[0]).status, 'waiting')
+    assert.equal(issues[0].body.match(/<!-- \/upstream-drift -->/g).length, 1)
+  }
+})
+
+test('a timed-out arm retries independently and a real install failure is a final result', async () => {
+  const { scan, issues, db } = fixture()
+  await scan(meta(a, b))
+  issues[0].state = 'closed'
+  const input = meta(a, b, c, d)
+  const pairs = await scan(input, { run: '11' })
+  const jobs = pairs.flatMap(results)
+  jobs[0].conclusion = 'timed_out'
+  jobs[4].conclusion = 'failure'
+  jobs[4].steps = [{ name: 'Install host', conclusion: 'failure' }]
+  await report(pairs, jobs, db, '11')
+  assert.equal(record(issues[1]).status, 'waiting')
+  assert.equal(record(issues[2]).status, 'done')
+  assert.match(issues[2].body, /Install host \| failure/)
+  const retry = await scan(input, { run: '12' })
+  assert.deepEqual(retry.map(p => p.target), [c])
+  await report(retry, results(retry[0]), db, '12')
+  assert.equal(record(issues[1]).status, 'done')
+  assert.deepEqual(await scan(input, { run: '13' }), [])
 })
