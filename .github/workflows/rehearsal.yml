@@ -182,6 +182,9 @@ jobs:
               assert {'package/package.json', 'package/lib/index.js', 'package/lib/client.js'} <= names
               meta = json.load(package.extractfile('package/package.json'))
               assert meta['version'] == version and meta['name'] == 'dsh-wsl-workspace'
+              expected = {'package/' + f.as_posix() for f in pathlib.Path('lib').rglob('*') if f.is_file()}
+              assert len(expected) > 0 and {name for name in names if name.startswith('package/lib/')} == expected
+              assert {'package/native/wsl-observe.cs', 'package/cordis.patch.yml'} <= names
               for item in items:
                   relative = pathlib.PurePosixPath(item.name)
                   assert relative.parts[0] == 'package' and '..' not in relative.parts
