@@ -1,0 +1,293 @@
+name: Isolated issue retest on v0.7.15
+on:
+  push:
+    branches: ['rehearsal/issues-0716-1231']
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.repository == 'dsh-wsl-workspace-maintainers/dsh-wsl-workspace' && github.ref == 'refs/heads/rehearsal/issues-0716-1231'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: pinned, version: '0.3.0-rc.5'}
+          - {target: rc, version: '0.4.0-rc.2'}
+          - {target: alpha, version: '0.4.1-alpha.1'}
+    name: Ubuntu ${{ matrix.target }} ${{ matrix.version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ matrix.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: f328d62c77b2d87eda27cd5564a0643f0a802368
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install host
+        id: install
+        run: |
+          if [ "$VERSION" = 0.3.0-rc.5 ]; then
+            npm ci
+            node ci/install-pinned.mjs
+            node ci/install-pinned.mjs --verify-only
+          else
+            node scripts/probe-upstream.mjs --prepare "$VERSION"
+            npm install --legacy-peer-deps --ignore-scripts --no-audit --no-fund
+            node ci/install-pinned.mjs
+            node scripts/probe-upstream.mjs --verify "$VERSION"
+          fi
+      - name: World
+        if: "!cancelled() && steps.install.outcome == 'success'"
+        run: npm run test:world
+      - name: Contract
+        if: "!cancelled() && steps.install.outcome == 'success'"
+        run: npm run test:contract
+      - name: Node
+        if: "!cancelled() && steps.install.outcome == 'success'"
+        run: npm run test:node
+      - name: Consumers
+        if: "!cancelled() && steps.install.outcome == 'success'"
+        run: node --experimental-strip-types --test tests/consumer-coverage.test.mjs
+      - name: Host seams
+        if: "!cancelled() && steps.install.outcome == 'success'"
+        run: npm run test:host-seams
+      - name: Typecheck
+        if: "!cancelled() && steps.install.outcome == 'success'"
+        run: npm run typecheck
+
+  behavior:
+    if: github.repository == 'dsh-wsl-workspace-maintainers/dsh-wsl-workspace' && github.ref == 'refs/heads/rehearsal/issues-0716-1231'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: pinned, version: '0.3.0-rc.5'}
+          - {target: rc, version: '0.4.0-rc.2'}
+          - {target: alpha, version: '0.4.1-alpha.1'}
+    name: WSL2 ${{ matrix.target }} ${{ matrix.version }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ matrix.version }}
+      DSH_DRILL_DISTRO: Ubuntu-24.04
+      DSH_EXPECT_WSL_VERSION: 2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: f328d62c77b2d87eda27cd5564a0643f0a802368
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install host
+        shell: bash
+        run: |
+          if [ "$VERSION" = 0.3.0-rc.5 ]; then
+            npm ci
+            node ci/install-pinned.mjs
+            node ci/install-pinned.mjs --verify-only
+          else
+            node scripts/probe-upstream.mjs --prepare "$VERSION"
+            npm install --legacy-peer-deps --ignore-scripts --no-audit --no-fund
+            node ci/install-pinned.mjs
+            node scripts/probe-upstream.mjs --verify "$VERSION"
+          fi
+      - name: Provision WSL2
+        uses: Vampire/setup-wsl@v3
+        with:
+          distribution: Ubuntu-24.04
+          set-as-default: 'true'
+          use-cache: 'false'
+      - name: L2
+        shell: pwsh
+        run: |
+          ./acceptance/provision-wsl.ps1 -Distro Ubuntu-24.04 -WslVersion 2
+          node acceptance/run-l2.mjs
+
+
+  windows:
+    if: github.repository == 'dsh-wsl-workspace-maintainers/dsh-wsl-workspace' && github.ref == 'refs/heads/rehearsal/issues-0716-1231'
+    name: Windows issue reproductions on the published source
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      DSH_TEST_WSL_DISTRO: Ubuntu-24.04
+      DSH_WSL_DISTRO: Ubuntu-24.04
+      DSH_DRILL_DISTRO: Ubuntu-24.04
+      DSH_EXPECT_WSL_VERSION: 2
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: f328d62c77b2d87eda27cd5564a0643f0a802368
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Check released source and install locked host dependencies
+        id: install
+        run: |
+          if ((git rev-parse HEAD) -cne 'f328d62c77b2d87eda27cd5564a0643f0a802368') { throw 'Wrong release' }
+          npm ci
+          if ($LASTEXITCODE) { throw 'Install failed' }
+          node ci/install-pinned.mjs
+          if ($LASTEXITCODE) { throw 'Host failed' }
+          node ci/install-pinned.mjs --verify-only
+      - name: Guards and idle polling controls for 78, 130, 146 and 153
+        run: node --experimental-strip-types --test tests/wsl-run-code-guard.test.ts tests/wsl-worktree-guard.test.ts tests/watch-poll.test.ts tests/wsl-skills.test.ts tests/fs-execution-context.test.ts
+      - name: Check the guards in the real host
+        if: "!cancelled() && steps.install.outcome == 'success'"
+        run: node tests/host-materialize.mjs
+      - name: Prepare a dedicated guest on this disposable worker
+        if: "!cancelled() && steps.install.outcome == 'success'"
+        uses: Vampire/setup-wsl@v3
+        id: distro
+        with:
+          distribution: Ubuntu-24.04
+          set-as-default: 'true'
+          use-cache: 'false'
+      - name: Verify WSL2 and provision required guest tools
+        if: "!cancelled() && steps.distro.outcome == 'success'"
+        id: ready
+        run: |
+          ./acceptance/provision-wsl.ps1 -Distro Ubuntu-24.04 -WslVersion 2
+          if ($LASTEXITCODE) { throw 'Provisioning failed' }
+          wsl.exe -d Ubuntu-24.04 -u root --exec /bin/sh -ec 'if [ ! -x /usr/bin/git ]; then apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git ca-certificates; fi; /usr/bin/git --version'
+          if ($LASTEXITCODE) { throw 'Guest git unavailable' }
+          wsl.exe --version
+      - name: Worktree lifecycle with actual Linux git, Forge and restart (146 and 153)
+        if: "!cancelled() && steps.ready.outcome == 'success'"
+        run: npm run test:worktree
+      - name: Fetch the retained PR ref, verify the selected commit and reopen it in WSL
+        if: "!cancelled() && steps.ready.outcome == 'success'"
+        env:
+          DSH_TEST_WORKTREE_PR: https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/pull/183
+          DSH_TEST_WORKTREE_HEAD: cd24fdd7d5f6b10ed41b62499675f3c86de668a5
+          DSH_TEST_WORKTREE_FROM: refs/remotes/origin/backup/preflight-0715-1231
+          DSH_TEST_WORKTREE_FILE: ci/preflight.mjs
+        run: npm run test:worktree
+      - name: Observe the host responsible for run_code on a real UNC root (78)
+        if: "!cancelled() && steps.ready.outcome == 'success'"
+        run: |
+          wsl.exe -d Ubuntu-24.04 -u root --exec /usr/bin/mkdir -p /home/coder/repo
+          if ($LASTEXITCODE) { throw 'Missing guest root' }
+          if (!(Test-Path -LiteralPath '\\wsl.localhost\Ubuntu-24.04\home\coder\repo')) { throw 'UNC guest fixture unavailable' }
+          node --experimental-strip-types tests/support/confine-probe.mjs
+      - name: Detect WSLg before running its dedicated idle test
+        if: "!cancelled() && steps.ready.outcome == 'success'"
+        id: wslg
+        run: |
+          wsl.exe -d Ubuntu-24.04 --exec /bin/sh -c 'test -n "$WAYLAND_DISPLAY"'
+          if ($LASTEXITCODE -eq 0) { 'supported=true' >> $env:GITHUB_OUTPUT } else {
+            'supported=false' >> $env:GITHUB_OUTPUT
+            'WSLg unavailable on this worker. The WSLg test is unverified.' >> $env:GITHUB_STEP_SUMMARY
+          }
+          wsl.exe --terminate Ubuntu-24.04
+          if ($LASTEXITCODE) { throw 'Guest did not stop' }
+          Start-Sleep -Seconds 10
+      - name: WSLg real 4096 directory idle, natural stop and resume (130)
+        if: "!cancelled() && steps.wslg.outcome == 'success' && steps.wslg.outputs.supported == 'true'"
+        run: npm run test:wsl-idle
+      - name: Independent 65-second stopped guest watch and foreground restart (130)
+        if: "!cancelled() && steps.ready.outcome == 'success'"
+        run: |
+          @'
+          import assert from 'node:assert/strict'
+          import { execFileSync } from 'node:child_process'
+          import fs from 'node:fs/promises'
+          import { syncBuiltinESMExports } from 'node:module'
+          import { setTimeout as delay } from 'node:timers/promises'
+          import { Context } from '@deepseek-ai/cordis'
+          import { WslFileSystem } from './src/fs.ts'
+          import { nodeSkillIo, WslSkillsProvider } from './src/host/wsl-skills.ts'
+          import { joinUnc } from './src/shared/paths.ts'
+          import { isDistroRunning } from './src/shared/wsl.ts'
+          import { openObservation, previewSignature } from './src/shared/wsl-observe.ts'
+
+          const name = process.env.DSH_TEST_WSL_DISTRO
+          assert.equal(process.env.GITHUB_ACTIONS, 'true')
+          assert.equal(name, 'Ubuntu-24.04')
+          const wsl = (...args) => execFileSync('wsl.exe', args, {
+            encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 45000,
+          }).trim()
+          const guest = (...args) => wsl('-d', name, '--cd', '/tmp', '--exec', ...args)
+          const running = () => isDistroRunning(name)
+          const root = guest('/usr/bin/mktemp', '-d', '/tmp/dsh-idle-XXXXXXXXXX')
+          assert.match(root, /^\/tmp\/dsh-idle-[A-Za-z0-9]{10}$/)
+          const cwd = joinUnc(name, root)
+          const preview = root + '/a.txt'
+          const targetKey = joinUnc(name, preview)
+          const controller = new AbortController()
+          const { signal } = controller
+          const saved = {}
+          let close, cold = false
+          let changes = 0, invalidations = 0, shareAccesses = 0, scans = 0, samples = 0
+          try {
+            guest('/bin/bash', '-ec', [
+              'cd "$1"', 'mkdir -p .dsh/skills', 'echo before >a.txt',
+              'printf "%s\n" --- "name: first" "description: before" --- body >.dsh/skills/first.md',
+            ].join('\n'), 'setup', root)
+            assert.equal(await running(), true)
+            for (const key of ['stat', 'lstat', 'readFile', 'readdir', 'realpath', 'access', 'open', 'readlink']) {
+              saved[key] = fs[key]
+              fs[key] = async (path, ...rest) => {
+                if (cold && String(path).toLowerCase().startsWith(cwd.toLowerCase())) shareAccesses++
+                return saved[key](path, ...rest)
+              }
+            }
+            syncBuiltinESMExports()
+            const ctx = new Context()
+            await ctx.plugin(WslFileSystem, { distro: name, watchPollMs: 5000 })
+            const skills = new WslSkillsProvider({
+              signal, invalidate: () => { invalidations++ }, warn: () => { throw Error('Skill watcher warning') },
+            }, { ...nodeSkillIo, observe: (distro, scope) => {
+              if (cold) scans++
+              return openObservation(distro, scope)
+            } })
+            assert.deepEqual((await skills.list({ cwd })).map(skill => skill.name), ['first'])
+            const activePreview = await previewSignature(name, preview, signal)
+            console.log('ACTIVE_PREVIEW', /^f:/.test(activePreview))
+            close = await ctx.fs.watch({ targetKey, displayPath: preview }, () => { changes++ }, signal)
+            wsl('--terminate', name)
+            for (let i = 0; i < 20 && await running(); i++) await delay(500)
+            assert.equal(await running(), false)
+            cold = true
+            const start = Date.now()
+            while (Date.now() - start < 65000) {
+              assert.equal(await running(), false, 'poll restarted the guest')
+              samples++
+              await delay(1000)
+            }
+            assert.equal(await previewSignature(name, preview, signal), undefined)
+            assert.equal(await running(), false)
+            cold = false
+            console.log('COLD_POLL', JSON.stringify({ ms: Date.now() - start, samples, scans, shareAccesses, changes, invalidations }))
+            assert.ok(scans >= 10 && samples >= 30)
+            assert.deepEqual([shareAccesses, changes, invalidations], [0, 0, 0])
+            assert.match(activePreview, /^f:/, 'cold result needs a live preview control')
+            guest('/bin/sh', '-ec', 'cd "$1"; echo changed >>a.txt; echo more >>.dsh/skills/first.md', 'edit', root)
+            const end = Date.now() + 15000
+            while ((!changes || !invalidations) && Date.now() < end) await delay(200)
+            console.log('RESUMED_POLL', JSON.stringify({ changes, invalidations }))
+            assert.equal(await running(), true)
+            assert.deepEqual([changes, invalidations], [1, 1])
+          } finally {
+            controller.abort()
+            await close?.()
+            Object.assign(fs, saved)
+            syncBuiltinESMExports()
+            guest('/bin/rm', '-rf', '--', root)
+          }
+          '@ | node --experimental-strip-types --input-type=module
