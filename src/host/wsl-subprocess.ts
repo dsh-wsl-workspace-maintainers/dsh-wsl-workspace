@@ -259,10 +259,23 @@ export class WslSubprocessRuntime extends SubprocessRuntime {
     if (stdoutCollector !== undefined) child.stdout?.on('data', (chunk: Buffer) => stdoutCollector.push(chunk))
     if (stderrCollector !== undefined) child.stderr?.on('data', (chunk: Buffer) => stderrCollector.push(chunk))
 
+    // Settle in event order. A promise chained off done can lose to an abort
+    // delivered after close but before the next microtask.
+    const waiters = new Set<() => void>()
+    let exited = false
+    const finish = (): void => {
+      exited = true
+      for (const notify of waiters) notify()
+      waiters.clear()
+    }
     const done = new Promise<SubprocessOutcome>((resolve, reject) => {
-      child.once('error', reject)
+      child.once('error', error => {
+        finish()
+        reject(error)
+      })
       child.once('close', (code, signal) => {
         this.running.delete(child)
+        finish()
         resolve({ exitCode: code, signal: signal ?? null })
       })
     })
@@ -287,15 +300,17 @@ export class WslSubprocessRuntime extends SubprocessRuntime {
       terminate,
       waitForExit: async (signal?: AbortSignal) => {
         if (signal?.aborted === true) return false
-        const exited = done.then(() => true, () => true)
-        if (!signal) return exited
-        const cancelled = Promise.withResolvers<false>()
-        const cancel = () => cancelled.resolve(false)
-        signal.addEventListener('abort', cancel, { once: true })
+        if (exited) return true
+        const result = Promise.withResolvers<boolean>()
+        const notify = () => result.resolve(true)
+        const cancel = () => result.resolve(false)
+        waiters.add(notify)
+        signal?.addEventListener('abort', cancel, { once: true })
         try {
-          return await Promise.race([exited, cancelled.promise])
+          return await result.promise
         } finally {
-          signal.removeEventListener('abort', cancel)
+          waiters.delete(notify)
+          signal?.removeEventListener('abort', cancel)
         }
       },
     }
