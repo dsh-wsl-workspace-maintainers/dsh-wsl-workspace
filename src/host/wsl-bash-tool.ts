@@ -659,8 +659,9 @@ export function apply(ctx: Context, config?: Config): void {
       // An intentional watchdog stop of a blocked builtin may end the shell too.
       // Never infer a keyboard wait from an unexplained shell exit.
       const remaining = Math.floor(deadline - performance.now())
-      if (!escalated && !vetoTty && run.starved !== undefined && !run.aborted && !run.timedOut
-        && !run.recoveryFailed && (!run.shellExited || run.starvedShellInterrupt) && !exec.signal?.aborted && remaining > 0) {
+      const canRetry = !escalated && !vetoTty && !run.aborted && !run.timedOut && !exec.signal?.aborted
+        && !run.recoveryFailed && (!run.shellExited || run.starvedShellInterrupt)
+      if (canRetry && run.starved !== undefined && remaining > 0) {
         const first = { kind: run.starved, atMs: run.starvedAtMs ?? 0, viaRoot: run.starvedViaRoot === true, shellInterrupted: run.starvedShellInterrupt === true }
         logging?.debug?.(`wsl-bash: stopped a command waiting for input (${first.kind}${first.viaRoot ? ' via the root plane' : ''} at ${first.atMs}ms) and re-running it on a pseudo-terminal`)
         escalated = true
@@ -676,11 +677,10 @@ export function apply(ctx: Context, config?: Config): void {
         run = { ...retry,
           restarted: retry.restarted || firstRun.restarted,
           skipped: retry.skipped ?? firstRun.skipped }
-      }
-      if (run.aborted || exec.signal?.aborted) throw toolAborted()
-      if (!escalated && !vetoTty && run.starved && remaining <= 0) {
+      } else if (canRetry && run.starved !== undefined && remaining <= 0) {
         run = { ...run, timedOut: true, exitCode: -1 }
       }
+      if (run.aborted || exec.signal?.aborted) throw toolAborted()
       // Any success clears every streak: the note's claim is about a shell where nothing has worked
       // since, and `npm install` succeeding between two failing `npm test` calls is exactly the case
       // where that claim would be false.

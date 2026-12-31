@@ -470,8 +470,15 @@ export function apply(ctx: ClientContext): void {
     if (!roster.ok) return roster.error || t('error.presetMissing')
     if (revision !== rosterRevision) return t('error.presetPending')
     const presets = roster.presets
-    const base = presets.find(entry => entry.isDefault)?.id
-    const target = base?.startsWith('wsl-') ? base : 'wsl-' + (base ?? 'standard').toLowerCase()
+    const base = presets.find(entry => entry.isDefault)
+    // The host can have no default. A blank session then has no mode for
+    // bindingDecision to translate, even if wsl-standard is on the roster.
+    if (!base) {
+      if (outcome?.failed.length) return brokenMessage(outcome.failed, outcome.truncated, outcome)
+      return !presets.length && !outcome ? t('error.presetPending') : t('error.defaultPresetMissing')
+    }
+    if (base.broken !== undefined) return [t('error.defaultPresetBroken'), base.id, base.broken].join(' ')
+    const target = base.id.startsWith('wsl-') ? base.id : 'wsl-' + base.id.toLowerCase()
     const variants = presets.filter(entry => entry.id.startsWith('wsl-'))
     if (outcome?.failed.some(failure => failure.id === target)) {
       return brokenMessage(outcome.failed, outcome.truncated, outcome)
