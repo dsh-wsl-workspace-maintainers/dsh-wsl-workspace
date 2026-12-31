@@ -1,5 +1,6 @@
 {
-  "_comment": "Rolling compatibility window: the dsh releases the CI matrix (compat.yml) installs, boots and probes. Newest first. Keep the head entry in sync with ci/pinned-deps.json's umbrella version; when a new dsh release lands, prepend it and drop the tail. versions.json in scripts/compatibility stays the full historical ledger for the manual PS sweep.",
+  "_comment": "Rolling compatibility window: the dsh releases the CI matrix (compat.yml) installs, boots and probes. Newest first. Keep the head entry in sync with ci/pinned-deps.json's umbrella version; when a new dsh release lands, prepend it and drop the tail. Keep representatives stable across rolls (legacy connection, remote roster, pre-gate 0.2). These are samples, not the full manifest ledger.",
+  "representatives": ["0.1.1-rc.2", "0.1.7-rc.2", "0.2.1-rc.2"],
   "window": [
     "0.3.0-rc.5",
     "0.3.0-rc.4",

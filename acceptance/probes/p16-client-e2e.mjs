@@ -122,13 +122,13 @@ async function main() {
   const reading = { healthyErrors, sawMarker, rows: rows.slice(0, 8), matched: matched.length }
   expect(sawMarker, reading, 'GUI directory listing never showed this round random /tmp entry (stale initial listing)')
   expect(matched.length > 0, reading, 'GUI directory listing did not match the real /tmp observed from a separate WSL process')
-  expect(healthyErrors === 0, reading, `healthy client rendered ${healthyErrors} error strip(s)`)
+  expect(healthyErrors === 0, reading, `healthy client rendered ${healthyErrors} error strip(s)`, 'healthy-strip')
   emit('P16-CLIENT-E2E', { ok: true, reading })
   socket.close()
   process.exit(0)
 }
 
 main().catch(error => {
-  emit('P16-CLIENT-E2E', { ok: false, error: error.message, reading: error.reading ?? null })
+  emit('P16-CLIENT-E2E', { ok: false, error: error.message, assertion: error.assertion, reading: error.reading ?? null })
   process.exit(1)
 })

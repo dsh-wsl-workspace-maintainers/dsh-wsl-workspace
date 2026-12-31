@@ -46,7 +46,7 @@ jobs:
       - name: pinned host tree for full typecheck
         run: node ci/install-pinned.mjs
       - run: npm run typecheck
-      - name: both rulers and the corpus-growth ledger hold for this release
+      - name: check archived measurements, current host contract and corpus ledger
         run: |
           node scripts/check-corpus-growth.mjs
           npm run test:readings
@@ -105,6 +105,8 @@ jobs:
       - run: node acceptance/run-l2.mjs
       - run: ./acceptance/run-l3.ps1 -Root "$PWD"
       - run: ./acceptance/run-l4.ps1 -Root "$PWD"
+      - name: L4 installed Bash with isolated subprocess service
+        run: ./acceptance/run-l4.ps1 -Root "$PWD" -SubprocessRealm -Only p16-s1-normal.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -156,7 +158,8 @@ jobs:
           use-cache: 'false'
       - name: set default distro, pin WSL2 and keep 9P warm
         run: ./acceptance/provision-wsl.ps1 -Distro Ubuntu-24.04 -WslVersion 2
-      - run: ./acceptance/run-drills.ps1 -Root "$PWD"
+      - name: live D1–D8 calibration for this checkout
+        run: ./acceptance/run-drills.ps1 -Root "$PWD"
       # Corpus observation arms registered in the unified defect catalog (and any
       # ledger probe assignments) must turn their target RED in a disposable copy.
       - run: node acceptance/corpus-drills.mjs
@@ -166,6 +169,7 @@ jobs:
           name: release-drill-reports
           path: |
             acceptance/results/drills-*.json
+            acceptance/results/corpus-drills-*.json
             acceptance/results/d8-*.json
           if-no-files-found: warn
           retention-days: 14

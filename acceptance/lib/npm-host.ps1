@@ -113,14 +113,21 @@ function Install-AcceptancePlugin([string]$ArmHome, [string]$BinDir, [string]$No
   }
 }
 
-function Start-AcceptanceWebHost([string]$NodeExe, [string]$CliPath, [string]$ArmHome, [string]$AppData, [int]$Port, [bool]$Packaged = $false, [bool]$SubprocessRealm = $false, [string]$StubKey = '') {
+function Start-AcceptanceWebHost([string]$NodeExe, [string]$CliPath, [string]$ArmHome, [string]$AppData, [int]$Port, [bool]$Packaged = $false, [bool]$SubprocessRealm = $false, [string]$StubKey = '', [string]$LaunchTrace = '') {
   $webOut = Join-Path $ArmHome 'web.out'
   $webErr = Join-Path $ArmHome 'web.err'
   $oldHome = $env:DSH_HOME; $oldApp = $env:APPDATA; $oldSub = $env:DSH_WSL_SUBPROCESS; $oldElectron = $env:ELECTRON_RUN_AS_NODE; $oldStub = $env:DSH_L3_STUB_KEY
   $oldNodeOpts = $env:NODE_OPTIONS
+  $oldTrace = $env:DSH_DRILL_LAUNCHES
   try {
     [Environment]::SetEnvironmentVariable('ELECTRON_RUN_AS_NODE', $null, 'Process')
     [Environment]::SetEnvironmentVariable('NODE_OPTIONS', $null, 'Process')
+    if ($LaunchTrace) {
+      $env:DSH_DRILL_LAUNCHES = $LaunchTrace
+      # Node treats backslashes in double-quoted NODE_OPTIONS as escapes.
+      $observer = (Join-Path $PSScriptRoot 'observe-bash.cjs').Replace('\', '/')
+      $env:NODE_OPTIONS = '--require="' + $observer + '"'
+    }
     $env:DSH_HOME = $ArmHome; $env:APPDATA = $AppData
     [Environment]::SetEnvironmentVariable('DSH_WSL_SUBPROCESS', $(if ($SubprocessRealm) { '1' } else { $null }), 'Process')
     [Environment]::SetEnvironmentVariable('DSH_L3_STUB_KEY', $(if ($StubKey) { $StubKey } else { $null }), 'Process')
@@ -134,6 +141,7 @@ function Start-AcceptanceWebHost([string]$NodeExe, [string]$CliPath, [string]$Ar
   } finally {
     $env:DSH_HOME = $oldHome; $env:APPDATA = $oldApp; $env:DSH_WSL_SUBPROCESS = $oldSub
     if ($null -ne $oldStub) { $env:DSH_L3_STUB_KEY = $oldStub } else { [Environment]::SetEnvironmentVariable('DSH_L3_STUB_KEY', $null, 'Process') }
+    [Environment]::SetEnvironmentVariable('DSH_DRILL_LAUNCHES', $oldTrace, 'Process')
     if ($null -ne $oldNodeOpts) { $env:NODE_OPTIONS = $oldNodeOpts } else { [Environment]::SetEnvironmentVariable('NODE_OPTIONS', $null, 'Process') }
     if ($oldElectron) { $env:ELECTRON_RUN_AS_NODE = $oldElectron } else { Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue }
   }

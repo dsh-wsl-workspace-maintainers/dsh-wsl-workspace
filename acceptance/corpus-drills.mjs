@@ -15,8 +15,9 @@ import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { disposableCopy, patch } from './lib/mutate.mjs'
+import { classify, parseReading, verdict } from './lib/drill-verdict.mjs'
 import { CATALOG } from '../tests/replay/defects.mjs'
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -57,23 +58,22 @@ const DRILLS = CATALOG.flatMap(unit => unit.variants
       patches: d.patches,
       command: d.probe !== undefined
         ? [process.execPath, [join(PROBES, d.probe)]]
-        : [process.execPath, ['--experimental-strip-types', '--test', d.script]],
+        : [process.execPath, ['--experimental-strip-types', '--test', '--test-reporter=' + pathToFileURL(join(REPO_ROOT, 'acceptance', 'lib', 'variant-reporter.mjs')).href, d.script]],
     }
   }))
   .sort((a, b) => Number(a.issue) - Number(b.issue))
 
-function run(command, cwd, env) {
+function run({ issue, command }, cwd, env) {
   const started = Date.now()
   const result = spawnSync(command[0], command[1], {
     cwd, env, encoding: 'utf8', timeout: 180_000, windowsHide: true,
   })
-  const output = `${result.stdout ?? ''}${result.stderr ?? ''}`
-  // A spawn error or timeout is a harness failure, never an oracle RED.
-  return {
-    ok: result.status === 0 && result.error === undefined,
+  const report = {
+    code: result.status, signal: result.signal, error: result.error?.code,
     seconds: Math.round((Date.now() - started) / 1000),
-    tail: output.trim().slice(-400),
+    reading: parseReading(result.stdout ?? ''),
   }
+  return { ...report, status: classify(issue, report) }
 }
 
 const ledger = JSON.parse(readFileSync(join(REPO_ROOT, 'ci', 'corpus-growth.json'), 'utf8'))
@@ -91,10 +91,11 @@ const results = []
 for (const drill of DRILLS) {
   if (ONLY && !ONLY.includes(drill.issue) && !ONLY.includes(drill.unitId)) continue
   const row = { issue: drill.issue, unitId: drill.unitId, variantId: drill.variantId, name: drill.name, verdict: 'UNVERIFIED', readings: {} }
-  const env = { ...process.env, DSH_DRILL_ROOT: ROOT, NODE_OPTIONS: '' }
-  const base = run(drill.command, ROOT, env)
+  const env = { ...process.env, DSH_DRILL_ROOT: ROOT }
+  const base = run(drill, ROOT, env)
   row.readings.baseline = base
-  if (!base.ok) {
+  if (base.status !== 'GREEN') {
+    row.verdict = 'UNSTABLE_BASELINE'
     row.reason = 'baseline is not green'
     results.push(row)
     console.log(`UNSTABLE_BASELINE | #${drill.issue} ${drill.name}`)
@@ -103,17 +104,18 @@ for (const drill of DRILLS) {
   const copy = disposableCopy(ROOT, WATCHED_DIRS)
   try {
     const restores = drill.patches.map(p => patch(copy.root, p.file, p.find, p.replace))
-    const mutated = run(drill.command, copy.root, { ...env, DSH_DRILL_ROOT: copy.root })
+    const mutated = run(drill, copy.root, { ...env, DSH_DRILL_ROOT: copy.root })
     row.readings.mutated = mutated
     for (const restore of restores.reverse()) restore.restore()
-    const restored = run(drill.command, copy.root, { ...env, DSH_DRILL_ROOT: copy.root })
+    const restored = run(drill, copy.root, { ...env, DSH_DRILL_ROOT: copy.root })
     row.readings.restored = restored
-    row.verdict = !mutated.ok && restored.ok ? 'CAUGHT' : 'MISSED'
+    row.verdict = verdict(mutated.status, restored.status)
   } catch (error) {
     row.verdict = 'HARNESS_ERROR'
     row.reason = String(error)
   } finally {
     row.copyRestored = JSON.stringify(hashesOf(copy.root, WATCHED_DIRS)) === JSON.stringify(ORIGINAL_HASHES)
+    if (!row.copyRestored) row.verdict = 'RESTORE_ERROR'
     copy.remove()
   }
   results.push(row)

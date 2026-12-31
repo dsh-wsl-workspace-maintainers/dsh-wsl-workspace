@@ -105,10 +105,11 @@ export function readWinFile(path) {
 }
 
 /** Assert with a structured reading so a drill failure says which oracle diverged. */
-export function expect(condition, reading, detail) {
+export function expect(condition, reading, detail, assertion) {
   if (!condition) {
     const error = new Error(`ORACLE RED: ${detail}`)
     error.reading = reading
+    error.assertion = assertion
     throw error
   }
 }

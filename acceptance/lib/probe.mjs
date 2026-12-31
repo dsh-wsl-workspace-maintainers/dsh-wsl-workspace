@@ -7,7 +7,7 @@ export async function runProbe(id, fn) {
     const reading = await fn()
     emit(id, { ok: true, reading })
   } catch (error) {
-    emit(id, { ok: false, error: error.message, reading: error.reading ?? null })
+    emit(id, { ok: false, error: error.message, assertion: error.assertion, reading: error.reading ?? null })
     process.exitCode = 1
   } finally {
     process.exit(process.exitCode ?? 0)

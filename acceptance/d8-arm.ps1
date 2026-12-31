@@ -29,10 +29,11 @@ function Invoke-Arm($srcRoot, $port, $cdp, $tag) {
     $env:DSH_DRILL_HOST_URL = $url
     $env:DSH_DRILL_CDP = "http://127.0.0.1:$cdp"
     $env:DSH_DRILL_ROOT = $srcRoot
-    $line = & $nodeBin $probe 2>&1 | Select-Object -Last 1
+    $lines = @(& $nodeBin $probe)
     $rc = $LASTEXITCODE
-    $reading = $line | ConvertFrom-Json
-    if ($rc -ne 0) { $reading.ok = $false }
+    if ($lines.Count -ne 1) { throw "D8 $tag expected one probe reading" }
+    $reading = $lines[0] | ConvertFrom-Json -ErrorAction Stop
+    $reading | Add-Member -NotePropertyName code -NotePropertyValue $rc
     return $reading
   } finally {
     Stop-AcceptanceProcessTree $edgeProc
@@ -60,11 +61,12 @@ try {
   $mutated = Invoke-Arm $mutatedCopy $ports[2] $ports[3] 'mut'
 } finally {
   & $nodeBin (Join-Path $Root 'acceptance\lib\remove-copy.mjs') $mutatedCopy 2>&1 | Out-Null
+  $copyRemoved = $LASTEXITCODE -eq 0 -and -not (Test-Path -LiteralPath $mutatedCopy)
 }
 $restored = Invoke-Arm $Root $ports[4] $ports[5] 'restored'
 $observed = $mutated.reading.sawMarker -eq $true -and $mutated.reading.matched -gt 0
-$verdict = if (-not $baseline.ok -or -not $restored.ok -or -not $observed) { 'HARNESS_ERROR' }
-  elseif ($mutated.ok -eq $false -and $mutated.reading.healthyErrors -gt 0) { 'CAUGHT' }
+$verdict = if (-not $copyRemoved -or -not $baseline.ok -or $baseline.code -ne 0 -or -not $restored.ok -or $restored.code -ne 0 -or -not $observed) { 'HARNESS_ERROR' }
+  elseif ($mutated.ok -eq $false -and $mutated.code -eq 1 -and $mutated.assertion -eq 'healthy-strip' -and $mutated.reading.healthyErrors -gt 0) { 'CAUGHT' }
   else { 'MISSED' }
-[pscustomobject]@{ id = 'D8'; verdict = $verdict; baseline = $baseline; mutated = $mutated; restored = $restored } | ConvertTo-Json -Depth 8
+[pscustomobject]@{ id = 'D8'; verdict = $verdict; copyRemoved = $copyRemoved; baseline = $baseline; mutated = $mutated; restored = $restored } | ConvertTo-Json -Depth 8
 exit $(if ($verdict -eq 'CAUGHT') { 0 } else { 1 })

@@ -16,7 +16,7 @@ await runProbe('P2-ENCODING', async () => {
   expect(
     typeof decoded === 'string' && decoded.length === 3 && decoded === 'a\0b',
     { hex, decoded, decoderFile: file },
-    `silent byte loss: expected "a\\0b" (3 chars), got ${JSON.stringify(decoded)} (${decoded.length})`,
+    `silent byte loss: expected "a\\0b" (3 chars), got ${JSON.stringify(decoded)} (${decoded.length})`, 'odd-utf8',
   )
   return { hex, decoded, decoderFile: file }
 })

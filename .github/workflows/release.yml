@@ -4,7 +4,7 @@ name: release
 # with this repository and the workflow file name below; after that a tag is the whole release gesture.
 #
 # Triggers:
-#   · push of a `v*` tag   — the normal path: the tag names the commit that was gated on main;
+#   · push of a `v*` tag   — the normal path: the tagged SHA must have a successful checks push run.
 #   · workflow_dispatch    — republish/retry for an existing tag (e.g. the tag that predates this file).
 # The tag is the version: the job refuses to publish when `package.json` disagrees with it.
 on:
@@ -74,9 +74,8 @@ jobs:
           fi
       - name: the tagged commit went through the checks workflow
         # A tag is the whole release gesture, and nothing else in this file proves the commit it
-        # names was ever gated: `checks` runs on push to main, not on tag push, so tagging an
-        # unpushed or mid-branch commit would publish bytes CI has never seen. Ask the API for a
-        # successful `checks` push run at this SHA. Dispatch retries skip this step on purpose:
+        # names was ever gated. Match a successful checks push run for this exact SHA.
+        # ci.yml accepts main, ci/** and release/**. This does not test main ancestry. Dispatch retries skip this step on purpose:
         # the retry path exists to repair the records of an already-gated release, and months
         # later GitHub may already have pruned the run this step would ask about.
         if: github.event_name == 'push'
@@ -87,7 +86,7 @@ jobs:
           COUNT="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=${SHA}&event=push&per_page=100" \
             --jq '[.workflow_runs[] | select(.name == "checks" and .conclusion == "success")] | length')"
           if [ "$COUNT" = "0" ]; then
-            echo "::error::no successful 'checks' push run for ${SHA:0:7} — tag a commit that went through CI on main (its run may also still be in progress; wait for green)"
+            echo "::error::no successful 'checks' push run for ${SHA:0:7} — tag a commit that went through push CI on main, ci/** or release/** (wait for a successful run)"
             exit 1
           fi
           echo "ok — ${COUNT} successful 'checks' push run(s) for ${SHA:0:7}"

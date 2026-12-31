@@ -128,10 +128,11 @@
       }
     },
     "0.7.15": {
-      "takenAt": "2026-12-29 1244",
-      "head": "da02433",
-      "tableSha": "8c8a3c0ee0f7",
+      "takenAt": "2026-12-31 0642",
+      "head": "59dc2ff",
+      "tableSha": "1f4483f786e5",
       "replay": {
+        "inputsSha256": "96578568b14482faaab474d47ed1cc4031d7f6b35359b61c494e230afaf384cb",
         "platform": "win32",
         "gateRuns": 51,
         "caught": 34,
@@ -152,9 +153,18 @@
       },
       "contract": {
         "services": 27,
+        "required": [
+          "agentPresets",
+          "remote.agentPresets",
+          "sessions",
+          "subprocess",
+          "tools",
+          "uiWorkspace",
+          "webServer",
+          "workspaces"
+        ],
         "worlds": 10,
-        "collisions": 0,
-        "head": "ef1e465"
+        "collisions": 0
       },
       "drills": {
         "head": "78af098",

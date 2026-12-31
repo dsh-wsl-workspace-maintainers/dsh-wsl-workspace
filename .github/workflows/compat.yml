@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'single dsh version to test (default: the whole window from ci/compat-window.json)'
+        description: 'single dsh version to test (default: the rolling window and API representatives)'
         required: false
         type: string
   push:
@@ -41,7 +41,7 @@ jobs:
           if [ -n "$REQUESTED" ]; then
             node -e 'console.log("versions="+JSON.stringify([process.argv[1]]))' "$REQUESTED" >> "$GITHUB_OUTPUT"
           else
-            node -e 'const j=require("./ci/compat-window.json");console.log("versions="+JSON.stringify(j.window))' >> "$GITHUB_OUTPUT"
+            node -e 'const j=require("./ci/compat-window.json");console.log("versions="+JSON.stringify([...new Set([...j.window,...j.representatives])]))' >> "$GITHUB_OUTPUT"
           fi
       # A dispatched value is free text, and it re-enters this workflow as `matrix.version` in
       # the compat job's name and in a shell command. Rather than quote-escaping at each use, the
@@ -150,6 +150,18 @@ jobs:
           echo "compat base: $BASE"
           exit "$SCRIPT_RC"
         id: compat
+      - name: record coverage for this attempt
+        if: always()
+        env:
+          VERSION: ${{ matrix.version }}
+          OUTCOME: ${{ steps.compat.outcome }}
+        run: |
+          node -e '
+            const v = process.env.VERSION
+            const claims = require("./package.json").dsh.compatibility.dshReleases
+            const scope = Object.hasOwn(claims, v) ? "declared release" : "outside declared releases"
+            console.log(new Date().toISOString(), "dsh", v, scope, "install/boot/probe:", process.env.OUTCOME, "at", process.env.GITHUB_SHA)
+          ' >> "$GITHUB_STEP_SUMMARY"
       - name: collect dsh plugin-import diagnostics
         if: always()
         run: |

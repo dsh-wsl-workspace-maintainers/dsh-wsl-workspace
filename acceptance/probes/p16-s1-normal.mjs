@@ -1,4 +1,5 @@
 /** L4 S1: GUI prompt -> deterministic model tool call -> real WSL execution -> side-channel proof. */
+import { readFileSync } from 'node:fs'
 import { expect, emit, nonce, readBytes, wsl } from '../lib/oracle.mjs'
 import { connectCdp, createAndSelectWorkspace, dismissDialogs, sendPrompt, sleep } from '../lib/l4-gui.mjs'
 
@@ -21,12 +22,13 @@ async function main() {
   const wsName = `dsh-l4-ws-${token}`
   const wsLinux = `/tmp/${wsName}`
   const wsUnc = `\\\\wsl.localhost\\${DISTRO}\\tmp\\${wsName}`
-  await wsl(`mkdir -p '${wsLinux}'`)
+  const ref = await wsl(`mkdir -p '${wsLinux}' && id -u`)
+  expect(ref.code === 0 && /^\d+$/.test(ref.text.trim()), { code: ref.code }, 'workspace setup failed')
 
   const q = await fetch(`${STUB}/__queue`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ messages: [
-      toolMessage(`printf '%s' '${token}' > '${marker}'; printf 'S1_DONE'`, 'call_s1_1'),
+      toolMessage(`printf '%s\\n' '${token}' "$WSL_DISTRO_NAME" "$(id -u)" "$(pwd -P)" > '${marker}'; printf 'S1_DONE'`, 'call_s1_1'),
       { role: 'assistant', content: 'S1_UI_DONE' },
     ] }),
   }).then(r => r.json())
@@ -45,7 +47,7 @@ async function main() {
       try {
         const bytes = await readBytes(marker)
         observed = bytes.toString('utf8')
-        if (observed === token) break
+        if (observed.split('\n').length === 5) break
       } catch { /* marker not written yet */ }
       await sleep(500)
     }
@@ -56,9 +58,17 @@ async function main() {
       uiSignal = uiText.includes('S1_DONE') || uiText.includes('S1_UI_DONE')
       if (!uiSignal) await sleep(250)
     }
-    expect(observed === token, { observed, token, uiSignal, uiSnippet: uiText.slice(-300) },
-      'GUI-triggered tool call did not execute inside WSL with the expected nonce')
-    emit('S1-NORMAL', { ok: true, reading: { nonceLanded: true, uiSignal, sendLabel: sent.sendLabel } })
+    const [receipt, distro, uid, cwd] = (observed ?? '').trimEnd().split('\n')
+    expect(receipt === token && distro === DISTRO && uid === ref.text.trim() && cwd === wsLinux,
+      { nonceLanded: receipt === token, distro, uid, cwd, uiSignal }, 'Bash executed in the wrong session world')
+    const isolated = process.env.DSH_DRILL_EXPECT_REALM === '1'
+    const launches = readFileSync(process.env.DSH_DRILL_LAUNCHES, 'utf8').trim().split('\n')
+      .map(line => JSON.parse(line)).filter(row => row.workspace === wsName)
+    expect(launches.length === 1 && launches[0].count === 1 && launches[0].isolated === isolated,
+      { isolated, launches }, 'expected a single outer WSL launcher for the selected session')
+    emit('S1-NORMAL', { ok: true, reading: {
+      nonceLanded: true, uiSignal, sendLabel: sent.sendLabel, distro, uid, cwd, isolated, launchers: launches[0].count,
+    } })
   } finally {
     gui.close()
     await wsl(`rm -rf '${wsLinux}' '${marker}'`)

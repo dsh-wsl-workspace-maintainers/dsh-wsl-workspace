@@ -553,6 +553,43 @@ test('a preset failure names the variant and the host\'s own reason', { timeout:
   } finally { await client.unmount() }
 })
 
+test('top-level generation failure blocks creation until Retry restores the roster', { timeout: 10_000 }, async () => {
+  const listState = { ids: [], byId: {} }
+  const created = []
+  const scenario = healthy({
+    listState, presets: 'none', check: { exists: true, isDirectory: true },
+    variantStatus: { state: 'failed', failed: [], produced: 0, sources: 0, generation: 1, truncated: 0, error: 'roster unavailable' },
+    workspaces: { create: async ({ path: cwd }) => {
+      created.push(cwd)
+      listState.ids.push('fresh')
+      listState.byId.fresh = { cwd, blank: true, projectionValues: { agentPreset: 'standard' }, retainedBy: { mainView: 1 } }
+      return { workspaceId: 'w1' }
+    } },
+  })
+  const client = mount(scenario)
+  try {
+    await open(client)
+    await client.input('#dww-path', '/home')
+    assert.match(client.container.querySelector('.dww-error')?.textContent ?? '', /roster unavailable/)
+    await client.click('.dww-btn--primary')
+    assert.deepEqual(created, [])
+    assert.equal(client.calls.includes('setUser'), false)
+    assert.equal(client.container.querySelector('#dww-path').value, '/home')
+    scenario.presets = 'healthy'
+    scenario.variantStatus = healthy().variantStatus
+    await client.click('.dww-retry')
+    // Keep the failure bounded even when React attaches a large fiber tree to the node.
+    assert.equal(client.container.querySelectorAll('.dww-error').length, 0, 'Retry must clear the error row')
+    await client.click('.dww-btn--primary')
+    await client.act(async () => client.notifyList())
+    await client.act(flush)
+    assert.equal(created.length, 1)
+    assert.equal(client.calls.filter(method => method === 'setUser').length, 1)
+    assert.deepEqual(client.selectCalls, [{ sessionId: 'fresh', agentPreset: 'wsl-standard' }])
+    assert.equal(client.container.querySelectorAll('.dww-card').length, 0, 'creation closes the dialog')
+  } finally { await client.unmount() }
+})
+
 test('a refused distro list is reported in words and leaves the form usable', { timeout: 10_000 }, async () => {
   const client = mount(healthy({ listDistros: 'refuse' }))
   try {
@@ -638,6 +675,12 @@ test('Retry re-runs the open pass instead of only clearing the message', { timeo
       ['Ubuntu-24.04'],
       'and the values it fetched must be on screen',
     )
+    await client.escape()
+    client.calls.length = 0
+    await client.click('.dww-action')
+    for (const method of ['describe', 'variantStatus', 'listDistros', 'listDir']) {
+      assert.equal(client.calls.filter(name => name === method).length, 1, method + ' on reopen')
+    }
   } finally { await client.unmount() }
 })
 
@@ -952,6 +995,58 @@ test('nothing is contributed to the session row menu, because that exit cannot w
     await client.unmount()
   }
 })
+
+for (const username of ['', 'fixture']) {
+  test('UNC exit survives a fresh session and reload, user ' + (username || '(default)'), async () => {
+    const path = '//wsl.localhost/Ubuntu/tmp/fixture'
+    let records = username ? [{ path, username }] : []
+    const removals = []
+    for (const reloaded of [false, true]) {
+      const listState = { ids: [], byId: {} }
+      const client = mount(healthy({
+        listState,
+        listWorkspaceRecords: params => {
+          assert.equal(params.includeDisabled, true)
+          return records
+        },
+        removeWorkspace: params => {
+          removals.push(params)
+          records = [{ path, autoBind: false }]
+          return { removed: path }
+        },
+        workspaces: { list: { getSnapshot: () => ({ items: [{ workspaceId: 'w1', path }] }) } },
+      }))
+      const { w1, menu } = workspaceMenuDom()
+      try {
+        await client.render()
+        await client.act(async () => {
+          document.body.append(w1, menu)
+          w1.classList.add('host_menuOpen')
+        })
+        await client.act(flush)
+        const exit = menu.querySelector('[data-dww-ws-exit] button')
+        if (reloaded) assert.ok(exit === null, 'the disabled path must stay out of the exit menu')
+        else {
+          assert.ok(exit)
+          await client.act(async () => exit.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })))
+          await client.act(flush)
+        }
+        assert.deepEqual(removals, [{ path, disableAutoBind: true }])
+        for (const [id, cwd] of [['fresh', path], ['control', path + '-other']]) {
+          listState.ids.push(id)
+          listState.byId[id] = { blank: true, cwd, projectionValues: { agentPreset: 'standard' }, retainedBy: { mainView: 1 } }
+        }
+        await client.act(async () => client.notifyList())
+        await client.act(flush)
+        assert.deepEqual(client.selectCalls, [{ sessionId: 'control', agentPreset: 'wsl-standard' }])
+      } finally {
+        w1.remove()
+        menu.remove()
+        await client.unmount()
+      }
+    }
+  })
+}
 
 test('the workspace menu clears the registration of a WSL workspace, and only that one', { timeout: 10_000 }, async () => {
   const workspaces = {

@@ -31,6 +31,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { replayFingerprint } from './replay-inputs.mjs'
 import { CATALOG, catalogStats, unitLabel } from '../tests/replay/defects.mjs'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -63,8 +64,11 @@ function contractReading() {
   if (match === null) {
     throw new Error(`release-readings: the contract gate produced no reading (exit ${run.status}):\n${output.slice(-400)}`)
   }
+  const required = output.split('\n').find(line => line.startsWith('required-services='))
+  if (!required) throw new Error('release-readings: pinned service check did not run')
   const drift = output.split('\n').filter(line => /^\s+[-+] (service|collision|lib)/.test(line)).length
   return {
+    required: JSON.parse(required.slice('required-services='.length)),
     services: Number(match[1]),
     worlds: Number(match[2]),
     collisions: Number(match[3]),
@@ -116,8 +120,14 @@ function drillsReading() {
   const file = files[files.length - 1]
   const row = JSON.parse(readFileSync(join(dir, file), 'utf8'))
   const results = row.results ?? []
+  const expected = CATALOG.flatMap(unit => unit.variants)
+    .filter(v => v.drill?.bucket === 'acceptance').map(v => v.drill.drillId)
+  if (!row.workingTreeUnchanged || results.length !== expected.length ||
+      !expected.every(id => results.some(entry => entry.id === id && entry.copyRestored === true && entry.verdict === 'CAUGHT'))) {
+    throw new Error('release-readings: the latest drill report is partial, failed, or did not restore the tree')
+  }
   return {
-    caught: results.filter(entry => String(entry.verdict ?? '').startsWith('CAUGHT')).length,
+    caught: results.filter(entry => entry.verdict === 'CAUGHT').length,
     total: results.length,
     allCaught: row.allCaught === true,
     file,
@@ -139,7 +149,9 @@ if (['--record', '--record-replay', '--record-contract', '--check'].filter(want)
 // Keep the existing version's drill provenance explicit. Never create a drill reading here.
 if (want('--record') || want('--record-replay')) {
   console.log('release-readings: running the replay (this takes minutes by design)…')
+  const inputsSha256 = replayFingerprint(repoRoot)
   const replay = replayReading()
+  if (inputsSha256 !== replayFingerprint(repoRoot)) throw new Error('Replay inputs changed during measurement')
   const contract = contractReading()
   const rows = recorded()
   const previous = rows[version]
@@ -151,13 +163,13 @@ if (want('--record') || want('--record-replay')) {
     head: execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: repoRoot, encoding: 'utf8' }).trim(),
     tableSha: tableSha(),
     replay: {
-      platform: replay.platform, gateRuns: replay.gateRuns,
+      inputsSha256, platform: replay.platform, gateRuns: replay.gateRuns,
       caught: replay.caught, total: replay.total, strict: replay.strict, invariantStrict: replay.invariantStrict,
       variantsCaught: replay.variantsCaught, variantsTotal: replay.variantsTotal,
       catalogUnits: replay.catalogUnits, catalogVariants: replay.catalogVariants,
       misses: replay.misses, probeOnlyUnits: replay.probeOnlyUnits,
     },
-    contract: { services: contract.services, worlds: contract.worlds, collisions: contract.collisions },
+    contract: { services: contract.services, required: contract.required, worlds: contract.worlds, collisions: contract.collisions },
     drills: want('--record-replay')
       ? { head: previous.head, takenAt: previous.takenAt, ...previous.drills }
       : drillsReading(),
@@ -192,9 +204,12 @@ if (row === undefined) {
     // readings before writing, and require a matching host-contract.json.
     if (contract.driftLines) problems.push('update the host contract before refreshing its reading')
     row.contract = {
-      services: contract.services, worlds: contract.worlds, collisions: contract.collisions,
+      services: contract.services, required: contract.required, worlds: contract.worlds, collisions: contract.collisions,
       head: execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: repoRoot, encoding: 'utf8' }).trim(),
     }
+  }
+  if (row.contract.required && JSON.stringify(row.contract.required) !== JSON.stringify(contract.required)) {
+    problems.push('required pinned service names changed since the contract reading')
   }
   if (contract.collisions !== row.contract.collisions || contract.services !== row.contract.services || contract.worlds !== row.contract.worlds) {
     problems.push(`the contract reading moved since it was recorded: now ${contract.services} names / ${contract.worlds} worlds / ${contract.collisions} collision(s), recorded ${row.contract.services} / ${row.contract.worlds} / ${row.contract.collisions}`)
@@ -224,9 +239,11 @@ if (row === undefined) {
   } else if (row.drills.total < growth.drillCount || row.drills.caught !== row.drills.total || !row.drills.allCaught) {
     problems.push(`drills ${row.drills.caught}/${row.drills.total} (allCaught=${row.drills.allCaught}) — release requires ${growth.drillCount}/${growth.drillCount} CAUGHT`)
   }
+  const current = row.replay.inputsSha256 === replayFingerprint(repoRoot)
+  console.log('release-readings: replay ' + (current ? 'inputs match' : 'HISTORICAL ONLY — current inputs UNVERIFIED; run --record-replay on Windows'))
   const drillText = row.drills === undefined || row.drills === null ? 'none' : `${row.drills.caught}/${row.drills.total}`
   const probeOnlyText = Array.isArray(row.replay.probeOnlyUnits) && row.replay.probeOnlyUnits.length > 0 ? ` (probe-only entries: ${row.replay.probeOnlyUnits.join(' ')})` : ''
-  console.log(`release-readings: ${version} @ ${row.head} — replay ${row.replay.caught}/${row.replay.total} replayable entries (variants ${row.replay.variantsCaught}/${row.replay.variantsTotal}, strict ${row.replay.strict}, [invariant] ${row.replay.invariantStrict}), catalog ${row.replay.catalogUnits} entries / ${row.replay.catalogVariants} variants${probeOnlyText}, drills ${drillText}, contract ${row.contract.services} names / ${row.contract.worlds} worlds / ${row.contract.collisions} collision(s)`)
+  console.log(`release-readings: ${version} @ ${row.head} — replay ${row.replay.caught}/${row.replay.total} replayable entries (variants ${row.replay.variantsCaught}/${row.replay.variantsTotal}, strict ${row.replay.strict}, [invariant] ${row.replay.invariantStrict}), catalog ${row.replay.catalogUnits} entries / ${row.replay.catalogVariants} variants${probeOnlyText}, archived drills ${drillText} @ ${row.drills?.head ?? row.head}, contract @ ${row.contract.head ?? row.head}: ${row.contract.services} names / ${row.contract.worlds} worlds / ${row.contract.collisions} collision(s)`)
 }
 
 if (problems.length > 0) {
@@ -237,4 +254,4 @@ if (refreshContract) {
   writeFileSync(readingsPath, JSON.stringify(record, null, 2) + '\n')
   console.log(`release-readings: refreshed host contract at ${row.contract.head}, retained replay and drills at ${row.head}`)
 }
-console.log('release-readings: both readings are present, current, and clean')
+console.log('release-readings: archive checks passed; live drills are a separate release preflight')

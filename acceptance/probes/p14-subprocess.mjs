@@ -14,7 +14,7 @@ await runProbe('P14-SUBPROCESS', async () => {
 
   const argv = buildWslArgv('wsl.exe', { distro: DISTRO, linuxCwd: '/tmp' }, ['bash', '-c', 'echo hi'])
   expect(argv.join('|') === `wsl.exe|-d|${DISTRO}|--cd|/tmp|--|bash|-c|echo hi`,
-    { argv }, 'subprocess argv does not target the Linux realm')
+    { argv }, 'subprocess argv does not target the Linux realm', 'realm-argv')
 
   const token = nonce()
   const marker = `/tmp/dsh-drill-p14-${token}`
@@ -43,10 +43,10 @@ await runProbe('P14-SUBPROCESS', async () => {
   let terminalRefused = false
   try {
     await runtime.spawnTerminal({})
-  } catch {
-    terminalRefused = true
+  } catch (error) {
+    terminalRefused = /delegated to the host runtime.*no host/.test(error.message)
   }
-  expect(terminalRefused, { terminalRefused }, 'subprocess realm must refuse terminal allocation (owned by host registry)')
+  expect(terminalRefused, { terminalRefused }, 'subprocess realm must refuse terminal allocation when the host delegate is missing')
   await wsl(`rm -f '${marker}'`)
   return { argvHead: argv.slice(0, 5).join(' '), nonceLanded: true, driveCwd: out2, terminalRefused: true }
 })
