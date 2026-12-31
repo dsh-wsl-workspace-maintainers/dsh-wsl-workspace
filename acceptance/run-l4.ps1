@@ -8,12 +8,14 @@ param(
 # L4 GUI E2E gate: S1 normal / S2 timeout / S3 cancel / S4 repeat / S5 truncation /
 # S6 isolation / S7 advanced tools (search + interactive PTY).
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'lib\l4-plan.ps1')
+$probes = @(Get-L4Plan $Only)
 . (Join-Path $PSScriptRoot 'lib\host-env.ps1')
 . (Join-Path $PSScriptRoot 'lib\npm-host.ps1')
 $ports = Get-FreeTcpPorts 3
 $stubPort = $ports[0]; $port = $ports[1]; $cdpPort = $ports[2]
 
-$armHome = Join-Path $ScratchRoot ("dsh-l4-$([guid]::NewGuid().ToString('N').Substring(0,8))")
+$armHome = Join-Path $ScratchRoot ("dsh-l4-$([guid]::NewGuid().ToString('N'))")
 $bin = Join-Path $armHome 'bin'; $appdata = Join-Path $armHome 'appdata'
 New-Item -ItemType Directory -Force $bin, $appdata | Out-Null
 
@@ -30,7 +32,7 @@ $nodeBin = (Get-Command node).Source
 $stubProc = Start-Process -FilePath $nodeBin -ArgumentList @((Join-Path $Root 'acceptance\lib\model-stub.mjs'), "--port=$stubPort") -WorkingDirectory $armHome -PassThru -RedirectStandardOutput "$armHome\stub.out" -RedirectStandardError "$armHome\stub.err"
 [Environment]::SetEnvironmentVariable('DSH_L3_STUB_LOG', $null, 'Process')
 
-$guest = $null
+$guest = $null; $savedTemp = $null; $hostRun = $null; $edgeProc = $null
 try {
   if ($PackagedRuntime) {
     Install-AcceptancePnpmWrapper $bin | Out-Null
@@ -73,6 +75,12 @@ try {
 "@ | Set-Content -Path "$armHome\profiles\web\cordis.patch.yml" -Encoding utf8
 
   $trace = Join-Path $armHome 'session-launches.jsonl'
+  # Keep host, Edge and probe scratch files private to this invocation.
+  # Install first so the shared pnpm store stays warm between serial arms.
+  $scratch = Join-Path $armHome 'tmp'
+  New-Item -ItemType Directory -Path $scratch -ErrorAction Stop | Out-Null
+  $savedTemp = @{ TEMP = $env:TEMP; TMP = $env:TMP; TMPDIR = $env:TMPDIR }
+  $env:TEMP = $env:TMP = $env:TMPDIR = $scratch
   $hostRun = Start-AcceptanceWebHost $nodeExe $cliPath $armHome $appdata $port ([bool]$PackagedRuntime) ([bool]$SubprocessRealm) 'stub-key' $trace
   $url = Wait-AcceptanceWebUrl $hostRun $port
 
@@ -89,11 +97,6 @@ try {
   $env:DSH_DRILL_HOST_URL = $url
   $env:DSH_DRILL_CDP = "http://127.0.0.1:$cdpPort"
   $env:DSH_DRILL_STUB_URL = "http://127.0.0.1:$stubPort"
-  $probes = @(
-    'p16-s1-normal.mjs', 'p16-s2-timeout.mjs', 'p16-s3-cancel.mjs', 'p16-s4-repeat.mjs',
-    'p16-s5-truncation.mjs', 'p16-s6-isolation.mjs', 'p16-s7-tools.mjs'
-  )
-  if ($Only.Count -gt 0) { $probes = @($probes | Where-Object { $Only -contains $_ }) }
   # Keep /tmp fixtures alive across browser navigation and composer waits.
   # A detached warmup from another step may have ended before this suite.
   # This is a separate oracle process, never a launcher inside the web host.
@@ -110,15 +113,16 @@ try {
   if (!$ready.Wait(30000) -or $ready.Result -ne 'ready' -or $guest.HasExited) {
     throw 'L4 guest did not become active'
   }
-  $results = @()
-  foreach ($p in $probes) {
-    $budget = if ($p -eq 'p16-s7-tools.mjs') { 320 } elseif ($p -eq 'p16-s6-isolation.mjs') { 280 } else { 150 }
-    $reading = Invoke-AcceptanceProbe $nodeBin (Join-Path $Root "acceptance\probes\$p") $budget $Root
-    if ($guest.HasExited) { throw "L4 guest exited during $p" }
-    $results += $reading
-    "$($reading.id) | ok=$($reading.ok) | $(if($reading.ok){($reading.reading | ConvertTo-Json -Compress)}else{$reading.error})"
-  }
+  $results = @(Invoke-L4Plan $probes {
+    param($file, $seconds)
+    $row = Invoke-AcceptanceProbe $nodeBin (Join-Path $Root "acceptance\probes\$file") $seconds $Root
+    if ($guest.HasExited) { throw "L4 guest exited during $file" }
+    $row
+  })
 } finally {
+  if ($savedTemp) {
+    foreach ($key in $savedTemp.Keys) { [Environment]::SetEnvironmentVariable($key, $savedTemp[$key], 'Process') }
+  }
   if ($guest) {
     $guest.StandardInput.Close()
     if (!$guest.WaitForExit(3000)) { Stop-AcceptanceProcessTree $guest }
@@ -139,7 +143,7 @@ try {
 $resultsDir = Join-Path $Root 'acceptance\results'
 New-Item -ItemType Directory -Force $resultsDir | Out-Null
 $report = Join-Path $resultsDir ("l4-{0}.json" -f ((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH-mm-ss-fffZ')))
-@{ at = (Get-Date).ToUniversalTime().ToString('o'); layer = 'L4'; subprocessRealm = [bool]$SubprocessRealm; runtime = $(if ($PackagedRuntime) { 'packaged' } else { 'npm' }); results = $results } | ConvertTo-Json -Depth 8 | Out-File -FilePath $report -Encoding utf8
+@{ at = (Get-Date).ToUniversalTime().ToString('o'); layer = 'L4'; planned = $probes.Count; subprocessRealm = [bool]$SubprocessRealm; runtime = $(if ($PackagedRuntime) { 'packaged' } else { 'npm' }); results = $results } | ConvertTo-Json -Depth 8 | Out-File -FilePath $report -Encoding utf8
 $green = @($results | Where-Object { $_.ok -eq $true }).Count
-"L4: $green/$($results.Count) green; report: $report"
-exit $(if ($results.Count -gt 0 -and $green -eq $results.Count) { 0 } else { 1 })
+"L4: $green/$($probes.Count) green ($($results.Count) attempted); report: $report"
+exit $(if (Test-L4Complete $results $probes.Count) { 0 } else { 1 })

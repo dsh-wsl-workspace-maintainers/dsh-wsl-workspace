@@ -77,7 +77,16 @@ For Desktop, measure two 16-minute idle windows starting at confirmed natural sh
 1. Set the package version, update the lockfile and both changelogs. Build, check the committed bundle, and run `npm run test:matrix` and `npm run test:apparatus-size`.
 2. On Windows with pinned dependencies, run `npm run release:readings` in a clean disposable checkout. It runs defect replay and writes the release record. Review it and verify with `npm run test:contract` and `npm run test:readings`.
 3. Complete the [behavior matrix](https://github.com/dsh-wsl-workspace-maintainers/dsh-wsl-workspace/blob/main/docs/release-behaviour-matrix.zh.md) and record the results. Check `node scripts/check-desktop-trigger.mjs` for Desktop evidence requirements. Use an isolated Web profile for browser tests and a real Desktop for Desktop-specific behavior.
-4. Confirm passing checks on the exact commit and a matching `v<version>` tag. The release workflow runs the blocking cross-system preflight before publishing. Review the npm package and GitHub release against that commit.
+4. Push the final candidate to `release/v<version>` in the upstream repository. Wait for `checks` and `acceptance-release-preflight` on that exact commit. Keep the branch in place and tag that commit as `v<version>`. Nightly runs alongside them. Investigate known serious regressions before tagging, but an unrelated nightly job need not finish first.
+5. Check the plan summary for the linked preflight or the full fallback. Verify the npm package and GitHub Release against the same commit.
+
+### When a tag can reuse a preflight
+
+The read-only plan resolves the tag and checks the package version. It accepts one completed, successful first attempt from the matching upstream branch push within two hours of creation. It checks the current branch tip, repository IDs, active workflow ID and path, SHA, all three jobs and their steps through the Actions API. L0 binds the Git tree, workflow, policy, locks, pins and package files with SHA-256. Both Windows jobs independently check that digest and include it in their job names. The tag recomputes it. Reports and caches cannot grant approval.
+
+Missing, ambiguous, expired or inaccessible evidence runs the full blocking preflight at the resolved SHA. A manual repair always takes this path. A moved tag or a receipt that no longer verifies before publication blocks the run. Start a fresh release run after resolving the cause. Only the publish job has write and OIDC permissions. Version, push checks, reproducible build, install, host contract, readings and Desktop gates still run under their existing policies.
+
+Offline controls run with `node --test ci/preflight.test.mjs tests/workflow-shape.test.mjs` and `pwsh -NoProfile -File ci/l4-policy.test.ps1`. For the next authorized release, compare candidate-push to publication times at the same runner and cache conditions, including queues. Record the run IDs, SHA, plan decision, Windows durations and tag-to-publish time. On a reuse, the called workflow must be skipped and confirmation must succeed. On a miss, check L0, L2–L4, isolated S1, D1–D8 and corpus results before publish. The targets are about three minutes for normal checks and 15–20 minutes end to end on a clean release. They are not timing assertions.
 
 ### What the release checks establish
 

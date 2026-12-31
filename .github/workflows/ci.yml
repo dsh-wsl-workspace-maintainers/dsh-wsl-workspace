@@ -39,6 +39,10 @@ jobs:
         run: node scripts/verify-lib-sync.mjs --check-only
       - name: verify-lib on the committed lib/
         run: npm run verify
+      - name: Offline release preflight policy and workflow contracts
+        run: |
+          node --test ci/preflight.test.mjs
+          pwsh -NoProfile -File ci/l4-policy.test.ps1
       - name: pure-node unit bucket
         run: npm run test:unit
       # The client half's interaction states (#101). It reads the COMMITTED lib/client.js, so it needs
