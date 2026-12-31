@@ -1,42 +1,17 @@
-# 消费方台账：谁在我们切断的 realm 上要服务
+# 宿主服务消费方清单
 
-**这张表是什么**：由代码派生的一份覆盖清单——**宿主自己的包**在我们生成的 `wsl-*` 世界里，向我们切断过 realm 的服务（现量 `fs`／`sandbox`／`shell`／`terminals`）伸手要东西的每一对 `(服务, 包)`。它由 `tests/consumer-coverage.test.mjs` 逐行核对：少一行、多一行、状态与实际凭据不符，**都变红**。派生规则在 `tests/support/consumer-ledger.mjs`。
+每行是一对“服务与使用它的宿主包”。[提取脚本](../tests/support/consumer-ledger.mjs)从预设隔离的服务和固定宿主包中查找调用。安装宿主依赖后，单独运行 `node --experimental-strip-types --test tests/consumer-coverage.test.mjs`。
 
-**为什么要有它**。最初的测试主要调用插件自己注册的工具。宿主工具拿到哪个服务、能否在 WSL 变体内工作，需要单独验证。以下三起问题促成了这份清单。
+| 状态 | 依据 |
+| --- | --- |
+| 已调用 | 指定 `文件 :: 锚点`，检查该用例是否实际调用服务。使用记录调用的替身时，结论只到服务接口。 |
+| 挂载未调用 | 测试引用了该包，尚缺调用凭据。 |
+| 未挂载 | 测试未引用该包，需先搭建对应的调用环境。 |
 
-- **#54**。宿主 `read_image` 读取附件时缺少 `fs` 注入。
-- **#78**。宿主 PTC 运行时通过 `sandbox.confine()` 访问 Windows ACL，在 WSL 共享路径上失败。
-- **#60**。装配多个变体后，重复注册工具会阻止创建会话。
+`since` 包含起始版，`until` 不含结束版。升级宿主时先核对新增、消失的真实调用与文本误匹配，再更新版本范围和凭据。未覆盖上限以[测试定义](../tests/consumer-coverage.test.mjs)为准。平台跳过项需在对应系统另测。历史变化见[时间线](history.zh.md)。
 
-**状态词表（只许这三个，且由凭据反推）**：
-
-| 状态 | 含义 | 凭据列要求 |
-| --- | --- | --- |
-| `已调用` | 有装置**真的执行过**这个消费者 | `文件 :: 锚点字符串`，闸会打开该文件确认字符串在里面 |
-| `挂载未调用` | 有装置提到过这个包（挂载或断言其存在），没人调用它 | `-`，后面写出口 |
-| `未挂载` | 整个语料里没有一处引用它 | `-`，后面写出口 |
-
-**`挂载未调用` 不是覆盖。** 这一行是这张表存在的全部理由：`tests/host-declare.mjs:219` 断言的是 `world.config.some(row => row.id === 'tool-fs')`，`tests/host-materialize.mjs:390` 断言的是 `minYaml.includes('wsl-sandbox.js')`——两条都只证明**字符串里出现了那个条目**。
-
-**三态里谁是机器说了算**：`未挂载`／`挂载未调用` 由派生判定（闸自己数引用该包的装置文件数，并核对这一列是否与它数到的一致）；`已调用` 是**人写的断言**，是派生给不出的那一层（机器看不出"引用"和"调用"的差别），所以闸会打开你指的凭据文件、确认那个锚点字符串还在里面，并要求该包至少被一处装置引用——**写了真调用就必须拿真调用换**。
-
-**判据形状**。消费者按四种形状取并集，分别为 `get("fs")`、`inject` 声明或调用里的服务名、`super(ctx, "fs")` 和属性访问 `ctx.fs`。在 `0.2.2-rc.5` 上，`dsh-tool-fs` 有 28 处属性访问和一次注入声明，未调用 `get("fs")`。测试要求 #54 和 #78 各自的消费方都能通过属性访问和注入声明两种方式找到。
-
-**派生规则**：服务名来自我们自己生成的 preset 里的 `isolate:` 键（`src/host/variants.ts` 的 `wslWorldGroup`），一次性世界与持久 shell 世界都读（`sandbox` 只在挂了会走 confinement 的 shell 时才发出）；消费者来自 `ci/deps/node_modules/@deepseek-ai/<包>/lib` 下的全部 `.js`（>3 MB 的 vendored bundle 跳过）。**点开头的目录不是包**：npm 在 scope 目录里用 `.dsh-<name>-<hash>` 暂存正在安装的包，Windows 上一次被打断的安装会留下它们（2026-10-20 实测 263 个，台账因此把 45 个不存在的"新消费者"报成红）。派生按命名规则跳过点开头条目，这不是对某台机器的特例。四种形状先定位候选，再用 TypeScript 解析 JavaScript，排除注释和示例字符串中的匹配。仅通过继承提供服务、没有直接匹配的包不计入表内。
-
-**版本范围和未覆盖上限**。凭据开头的 `since` 包含该版本，`until` 不含该版本。旧消费方重新出现会触发缺行检查。上限按宿主版本核对，新增未调用项需逐项说明。
-
-| 宿主版本 | 包数 | 服务与包的组合数 | 未调用数 |
-| --- | ---: | ---: | ---: |
-| 0.2.2-rc.5 | 38 | 43 | 30 |
-| 0.2.3-alpha.2 | 42 | 47 | 34 |
-| 0.3.0-rc.3、0.3.0-rc.4、0.3.0-rc.5 | 45 | 51 | 34 |
-
-**#155、#156**。两个 0.3 候选版的差异相同。旧规则在稳定版和 alpha 上多计了 13 对，包括注释中的 `ctx.shell`、错误提示中的 `inject` 示例和设置页的 `id: "shell"`。0.3 还把 `dsh-exec-host` 的文件系统注释和 `dsh-cordis-host-runner` 的 shell 说明误计为新消费方。去除这些文本后，Office 和 PTC 旧包退出，新增六对。用记录调用的替身验证其中五对，验证范围到服务接口为止。剩余的 PTC 路径和旧版 PTC 各占一个未调用名额。下方历史记录保留当时的计数口径。
-
-**"探针进了 CI"不等于"CI 测到了"**：`confine-probe` 与 `rc2-consumers` 两枚在 ubuntu runner 上按 `SKIP:` 收口——windows-acl 那条链在 linux 上不存在，`\\wsl.localhost\…` 那个 realm 问题在 linux 上也没有可答的问题。`realm-probe` 原本也跳过，理由是那枚闭包缺 `@deepseek-ai/dsh-attachment`（宿主 `dsh-tool-fs` 的 peer，npm 在 `legacy-peer-deps` 下不装 peer；钉与不钉的两边都实测了：钉上，同一发 profile boot 从 `no write tool in the booted world` 变成 `read`/`write`/`edit` 挂上（`w54` 的八格与 `fs`×`dsh-workspace-changes` 那一臂只有在那种闭包上才量得到）；代价是闭包一完整，`src/host/wsl-image-tool.ts` 的 render 回调就不再能被 `any` 掩盖——宿主类型里 `value.image` 可省、我们这层假定必在，闸从 209 变 210（两发对照：把两份副本藏起来 209、放回去 210，多出的正是那一行）。2026-10-19 先按"不动共享闭包"落地；2026-10-20 把那条类型不匹配修掉之后（render 按宿主契约收 optional、attachment 的 brand 在交界处桥一次），`@deepseek-ai/dsh-attachment` 随钉进 `ci/pinned-deps.json`，闸仍是 209，第五格因此可量，棘轮降到 **41/48**。
-
-| 服务 | 宿主包 | 状态 | 凭据（`文件 :: 锚点`）与出口 |
+| 服务 | 宿主包 | 状态 | 凭据与下一步 |
+| --- | --- | --- | --- |
 | `fs` | `dsh-acp` | `未挂载` | since 0.2.3-alpha.2 — `-`；ACP profile 根层消费 `fs`（`dsh-acp-app/cordis.patch.yml:15-20`），调用期在 `session/new` 走 `fs.processPath(await fs.resolve(options.cwd…))`（`dsh-acp/lib/index.js:649-655`）。本仓只起 web/profile，没有 ACP automation profile＋duplex ACP stream；出口：ACP-profile 探针发 `session/new`。 |
 | `fs` | `dsh-agent-instructions` | `挂载未调用` | `-`；与 #54 同一条 realm 题，探针覆盖 `fs` 时一并判 |
 | `fs` | `dsh-api-session-controller` | `未挂载` | `-`；Desktop 侧才装配，待 #78 的装配类探针 |
@@ -90,14 +65,3 @@
 | `terminals` | `dsh-tool-bash-persistent` | `挂载未调用` | `-`；宿主持久 shell——**#51 的 303.8 s 那一族**，我们只对照过它的声明 |
 | `terminals` | `dsh-tool-pwsh-persistent` | `未挂载` | `-`；pwsh 持久面 |
 | `terminals` | `dsh-tool-terminal` | `已调用` | `tests/support/rc2-consumers.mjs :: terminal-list`；0.2.1-rc.2 新入表，`terminal_*` 那组模型工具：`inject` 含 `"terminals"`（`lib/index.js:150-155`），`ctx.terminals.spawn / startSend / read / signal / kill / list` 全在每次 execute 里懒取（`:304`、`:414`、`:518`、`:619`）。2026-10-19 把 `dsh-terminal`＋`dsh-tool-terminal` 两行按路径挂上，按 #60 那条规矩真调了它注册的 `terminal_list`：服务应答、回 `[]`（本次 boot 没开终端，所以是空表而不是失败）。真开一发 PTY 的读数在 `scripts/compatibility/bash-session-real.mjs`（81/81，PTY 对照 519-570 ms 应答）与 `lib/wsl-terminal-tool.js` 那组臂里，本行只证这枚工具的挂载与调用形状。只在维护者机器上真测——`dsh-wsl-workspace` 生成的世界按 `\\wsl.localhost\…` 拼路径，posix 上这一族没有可答的问题，探针按 `SKIP:` 收口；跳过不等于通过。 |
-**这一次升了，理由是具名的**：把钉住的宿主从 `0.2.0-rc.2` 抬到 `0.2.1-rc.2` 那一票带来 5 个我们没挂过的新消费方（43→46，另两对随 `dsh-hooks-*` 一起消失）。闸按设计变红，本文件逐行记下"看清"的那一半——每枚包的伸手形状、行号、是启动期还是调用期取的、以及我们的世界为什么没挂它；**探针那一半是各行"出口"列里点名的装置，还没写**，所以上面那句"先探针看清它再改表"这一轮只做到"看清"，没做到"探到"。这次抬由维护者在 2026-10-19 具名批准，条件是那 5 个出口必须留在表里、不许被数字本身忘掉；把这 5 行里任何一行改成 `已调用`，就是来还这笔债。
-
-**0.2.2-rc.1 这次又升了，理由同样具名**：把钉住的宿主从 `0.2.1-rc.2` 抬到 `0.2.2-rc.1`（#138）带来 5 个新消费方，全是 umbrella 新拉进的 opt-in 实验 bundle（41→43，另 3 对当场换成真调用）。`tests/support/optional-bundle-consumers.mjs` 按产品挂载形状逐对探过：forge 面板的 fs/sandbox 与 forge-session 的 shell 三对真调（`已调用`），它们都挂在 profile 级、拿的是宿主 Windows 侧 provider，够不到我们的 wsl-world；liveshare 的 fs 消费点要活 Relay 才可达、shell 那对是 JSDoc 注释误中，这两行留在 `挂载未调用`。这次抬由维护者在 2026-11-07 具名批准（41→43），条件同样是那两个出口留在表里。为让 root shell 可测，peer `@deepseek-ai/dsh-bash-local` 随钉进 `ci/pinned-deps.json`（产品本就带它，同 rc.2 钉 attachment 的做法）。
-
-**0.2.3-alpha.2 漂移判定（2026-11-28）**：stable pin 从 rc.1 升到 rc.5 时新增 4 对、删除 1 对（`fs` × `dsh-office-to-pdf` 已不在闭包），其中 3 对当场补了真实调用（`dsh-office-kit`、`dsh-tool-office`、`dsh-terminal-panel`），未覆盖数保持 **43/56**。alpha.2 再新增 4 对（ACP、SDK JSON-RPC、Timeline、PTC executor），都需要额外环境，故为 **47/60**；这 4 行用 `since 0.2.3-alpha.2` 标记，stable pin 不会把它们误判为 stale。三个 runtime 探针在临时对齐 cordis/schemastery 的 alpha.2 闭包上执行——漂移闸本身刻意不移动这两组版本，因此提交里的 pin 不含这次临时对齐。
-
-**维护规矩**：
-
-1. 升级宿主依赖（`ci/pinned-deps.json`）后这闸变红，**先别改表**：新出现的那一对就是本次升级带来的真实风险，按 #54/#78 的样子先写探针，再决定状态。
-2. 把某行升成 `已调用`，凭据必须指到**真调用**；闸会打开那个文件核对锚点字符串。"某测试引用了这个包名"不算。
-3. 这张表只登记"伸手要服务"的关系。行为期望仍写 `docs/bash-parity.md` 与 `docs/release-behaviour-matrix.zh.md`；而那两处的基准线，按这轮教训必须是**同一宿主在 `standard` 世界里的同一次调用**（对照臂），不是"无故障原生 bash"——#54/#78/#60 三条没有一个能用原生 bash 当参照物测出来。

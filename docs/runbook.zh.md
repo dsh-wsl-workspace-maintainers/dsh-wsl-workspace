@@ -1,54 +1,36 @@
-# 维护者手册（回路版）
+# 维护手册
 
-这页按"你现在要做的事"组织入口。每道闸的权威描述在 [TESTING.md](../TESTING.md)、[GATE-MAP.md](./GATE-MAP.md) 与 [CHECK-CATALOG.md](./CHECK-CATALOG.md)——本页不复抄任何数字与清单，冲突时以那三份为准。
+## 接手问题
 
-## 日常回路（改代码的每一小时）
+按[排查步骤](lessons.zh.md)固定复现条件。先找到实际调用者，再选[回归检查](GATE-MAP.md)。提交前核对[产物和差异](standards.zh.md)。
 
-- 快闸：`npm run test:unit`（秒级，不需要宿主闭包）。红了先读用例名里的 `#NN`——每道闸都是某个真实缺陷换来的，issue 正文比代码注释更能说明它为什么存在。
-- 动了宿主装配面（`index` / `variants` / `jobs` / `search` / `terminal` / `fs`）：加跑 `npm run test:node`（分钟级，前置 `node ci/install-pinned.mjs`；钉版树已是目标版本时会直接跳过重装）。
-- 本地全部离线闸合计两分钟量级。如果哪天这个回路明显变慢，先修回路再干活——工具慢是维护成本，不是纪律。
-- 涉及 bash 会话生命周期：`node --experimental-strip-types --test tests/wsl-bash-session.test.ts` 已离线可跑，不必为状态机改动起真机。
+## 上游有新版本时
 
-## 合并前回路（每次 push，CI 全帧约 7 分钟）
+[upstream-drift](../.github/workflows/drift.yml) 在默认分支每小时第 13、43 分钟查询 npm。排队会延迟执行。它跟踪 `@deepseek-ai/dsh` 的发布时间，正式版、alpha、beta 和 RC 合并排序，跳过 stage、内部构建及未知渠道。最新发布的版本与紧邻的前一版组成一对。标签变化和项目固定版本不参与排序。
 
-- push 即触发 checks：ubuntu 两段 + windows×WSL 三个 cell。红灯按 GATE-MAP「红灯该找谁」的顺序归因；真机红先取 `wsl-gate-logs-*` artifact 看原帧，别急着在本地归因给产品。
-- 改装置：`test:apparatus-size` 必须绿；新增闸先在 GATE-MAP 建条目，找不到条目的闸在这个仓库没有存在的理由。
+1. 首次只处理最新一对。后续按时间补齐两次轮询之间的发布。机器人先为每个新版本开一张 Issue。标题可改，请保留正文中的自动记录区。已关闭的单仍用于去重。
+2. 两侧同步发布的包都齐全后，用同一插件提交分别安装和测试。缺包或依赖范围无法解析时，原单列出受影响的版本和原因，下次轮询重查。只有用到该版本的对照会等待，其他版本照常比较。没有待测版本时跳过安装。
+3. Ubuntu 检查装配、契约、Node、消费方、宿主服务和类型。Windows 对两版运行真实 WSL2 的 L2 检查。结果回填原单，点平台结果打开作业。两边都失败时先查共同前提，只有新版本失败时用同一输入复现。跳过项需检查上一步。
+4. 本地只读预览用 `node scripts/probe-upstream.mjs`，指定某一版用 `--version <版本>`。手动运行工作流也可填 `version`，留空取最新。手动运行不写 Issue。`--prepare` 会改写清单，仅供一次性测试副本使用。
 
-## 发布回路（固定节奏：四周，到点就发、攒多少发多少——2026-10-24 由六周下调，再调整就改这一行）
+Issue 展示每个步骤的结论和作业链接。定位具体变化要对照两边的日志。先看安装和环境准备，再查 `Typecheck` 的文件与行号、`Consumers` 缺少的服务与包、`Contract` 相对仓库记录的名称差异。即使同一步骤两边都失败，新版也可能多出一条错误。契约检查通过也不能证明方法签名和运行行为未变。见[一次实际对照](history.zh.md)。
 
-1. `npm run release:readings`——重放尺子（分钟级，会改写工作树），两项读数写入 `ci/release-readings.json`。这是唯一不能跳的步骤：没跑过尺子的版本发不出去。
-2. 改 `package.json` 版本、写 CHANGELOG（中英成对）、`npm run build` 并提交 `lib/`。
-3. 推 tag。release.yml 自动校验「tag 指向的 commit 有绿色 checks 运行」与两项读数，然后经 Trusted Publishing 发布并开 GitHub Release（中文 notes）。tag 就是全部发布手势。
-4. 最后一关是人：按 [release-behaviour-matrix.zh.md](./release-behaviour-matrix.zh.md) 在真 dsh 里逐条跑完。这一步刻意不自动化——测试文化最重的项目（SQLite）也把发布清单留给一个不断问"这真的对吗"的人。
-5. 升上游窗口（drift.yml 的 issue 报绿时）：`ci/pinned-deps.json` + `ci/compat-window.json` + 重录 host-contract 与 readings，同一个 PR。
+[compat-window](../.github/workflows/compat.yml) 检查[已选窗口](../ci/compat-window.json)内各版的安装、启动、插件 API 和卸载。每周一 03:17 UTC、手动触发，或推送到 `main`、`ci/**` 且改动窗口文件、[验证脚本](../scripts/verify-dsh-compat.sh)或该工作流时运行。
 
-## 说不得台账
+### 轮询没有给出结论时
 
-拒绝是产品决策，必须留下价格标签，否则会被反复重议（包括被自己在深夜重议）。已记录的拒绝：
+- **超时或缺少有效结果**。每对版本最多自动派发 3 次，含首次。缺包等待不计次数。任一侧超时、没有有效检查结果，或上次运行已结束但未回填完整报告，都会在后续轮询中补跑整对版本。安装、环境准备或测试步骤明确失败时，表格保留失败结论。次数用尽后原单标为 `exhausted`，查看运行日志，再用目标版本手动对照。
+- **历史记录损坏**。先按扫描日志中的单号检查机器人记录区。能识别的版本仍用于去重，损坏的记录不会被自动覆盖。核对原始版本和运行后再修复记录。
+- **旧运行查不到**。查询返回 404 时，扫描日志会列出单号和运行编号。该单保留原运行，不会重复派发。确认原运行已结束后可手动比较。权限、限流或服务错误仍会使扫描失败，需要先恢复访问。
 
-- **在发行版内重写 PTC 运行时**（#78 的"彻底修法"）：等于替宿主维护一个子系统。拒绝，改为有引导的拒绝 + 报上游。
-- **confine 押 Windows 临时目录**：伪装成修复的安全降级。拒绝。
-- **G3 / docs-parity 两道闸**：重放证明不承重。退役（闸的退役也入这本账——减重与拒绝同权）。
+## 升级固定宿主
 
-新增拒绝在此登记一行：决定 + 代价 + 替代方案。
+- 对照两版差异和 [npm 依赖清单](../ci/pinned-deps.json)，核对同步包及独立版本的 Cordis 等依赖。更新固定版本、根项目的搜索依赖和窗口首项，移除窗口末项。
+- 重新安装并核对锁文件。按[消费方清单](CONSUMER-COVERAGE.md)检查新增服务调用。确认变更合理后用 `node scripts/check-host-contract.mjs --update` 记录契约，再跑 `npm run test:contract`。
+- 核对发布读数，按 [Testing](../TESTING.md) 跑对应检查。要扩展兼容性声明，另存实测证据并同步 `package.json` 和两份 README。跟踪工作流不改仓库文件。
 
-**不向别人家学的**（2026-10-24 对 SQLite/curl/GCC/OpenBSD/PostgreSQL/antirez 的研究结论，防止半年后被重新提议）：
+## 合并与发布
 
-- **不学 SQLite 的 590 倍测试与全覆盖**：他们自己说"对典型应用不划算"；本仓上游每三周一动，测试是折旧资产——replay 承重读数优于覆盖率目标。
-- **不学 GCC 的提交前全量**：快道分层已在（unit 秒级、全量交给 CI），把重量压到每次提交是单人自伤。
-- **不立 OpenBSD 式"永不"教义**：拒绝按台账定价即可；本仓要的是兼容窗口，不是教条。
-- **不全信"控制思想而非代码"**（antirez）：说这话的人站在代码质量超额的基线上；本仓 #101 的教训正相反——思想没问题时 20 个缺陷照样漏。
-- **PostgreSQL 的公开评审制挂起**：没有第二个评审者之前是空转；真有 co-maintainer 那天再启用。
+[checks](../.github/workflows/ci.yml) 在 PR、手动触发和推送到 `main`、`ci/**`、`release/**` 时运行。普通文档分支单独推送不会触发。失败时先核对提交和作业，再查[命令目录](CHECK-CATALOG.md)。
 
-## 节奏与动机（给半年后的自己）
-
-- 上游漂移不用你盯：drift.yml 每周三自动探测、按版本开/更新 issue，全绿时它只是提醒"窗口可升"。**不要让上游的发布节奏决定你的节奏。**
-- 固定发布节奏优于攒大招。一个月五版的密度是还债模式，不是常态。
-- 低谷是正常的。维护了 curl 二十五年的人至今承认"有时觉得无聊且做完了"，他的办法是找一个不重要但好玩的角落戳一戳，或者干脆少做一阵。用户的正向反馈是燃料，收着用。
-- bug 报告天然带着羞耻感的推力——好用，但别让它垄断排期；说不得台账里的决定不在深夜重新心软。
-
-## 如果我不在
-
-- 基础设施不绑定个人：发布走 Trusted Publishing（tag 即全部手势）、CI 与探测全是 workflow、仓库里没有个人 token。
-- 接手者入口顺序：README → 本页 → GATE-MAP 的五分钟版 → CHECK-CATALOG。五平面的概念从 GATE-MAP 的表进入，不需要先读懂 6.8k 行真机驱动才能干活（那层的裁定读数在 GATE-MAP 对账表里）。
-- 这个仓库的续命机制已经自持：装置天花板防膨胀、退役按读数执行、重放尺子在每个发布前重测自己。
+按[发布清单](../TESTING.md#release-checklist)先准备证据，再打标签。`release/**` 分支推送还会触发[夜间检查](../.github/workflows/acceptance-nightly.yml)和[发布预检](../.github/workflows/acceptance-release.yml)。发布结果与用户可见变更记入双语更新记录。
