@@ -167,7 +167,31 @@ jobs:
           set -euo pipefail
           VERSION="$(node -p "require('./package.json').version")"
           npm run prepublishOnly
-          npm pack --json --pack-destination "$RUNNER_TEMP" > "$RUNNER_TEMP/pack.json"
+          # Lifecycle tools may write progress to stdout. Measure the actual tarball.
+          npm pack --pack-destination "$RUNNER_TEMP" > "$RUNNER_TEMP/pack-output.txt"
+          python3 - "$RUNNER_TEMP" "$VERSION" <<'PY' > "$RUNNER_TEMP/pack.json"
+          import base64, hashlib, json, pathlib, sys, tarfile
+          temp, version = pathlib.Path(sys.argv[1]), sys.argv[2]
+          target = temp / ('dsh-wsl-workspace-' + version + '.tgz')
+          assert target.is_file() and not target.is_symlink()
+          with tarfile.open(target, 'r:gz') as package:
+              items = package.getmembers()
+              assert items and all(f.isfile() for f in items)
+              names = {f.name for f in items}
+              assert len(names) == len(items)
+              assert {'package/package.json', 'package/lib/index.js', 'package/lib/client.js'} <= names
+              meta = json.load(package.extractfile('package/package.json'))
+              assert meta['version'] == version and meta['name'] == 'dsh-wsl-workspace'
+              for item in items:
+                  relative = pathlib.PurePosixPath(item.name)
+                  assert relative.parts[0] == 'package' and '..' not in relative.parts
+                  if item.name.startswith('package/lib/'):
+                      assert package.extractfile(item).read() == pathlib.Path(*relative.parts[1:]).read_bytes()
+              integrity = 'sha512-' + base64.b64encode(hashlib.sha512(target.read_bytes()).digest()).decode()
+              print(json.dumps([dict(name=meta['name'], version=meta['version'], entryCount=len(items),
+                                     size=target.stat().st_size, unpackedSize=sum(f.size for f in items),
+                                     integrity=integrity)]))
+          PY
           jq -e --arg v "$VERSION" 'length == 1 and .[0].version == $v and .[0].name == "dsh-wsl-workspace" and .[0].entryCount > 0' "$RUNNER_TEMP/pack.json"
           git diff --exit-code --stat -- lib
           node scripts/unwrap-prose.mjs --stdout CHANGELOG.zh.md --section "$VERSION" > "$RUNNER_TEMP/preview.md"
