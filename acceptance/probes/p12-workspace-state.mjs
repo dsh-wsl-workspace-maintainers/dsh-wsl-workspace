@@ -52,7 +52,23 @@ await runProbe('P12-WORKSPACE-STATE', async () => {
     expect(readStore()[key] === undefined, { key }, 'recreating the same name resurrected a registration')
     const afterRecreate = await call('listWorkspaces')
     expect(afterRecreate.ok && !afterRecreate.value.includes(key), afterRecreate, 'listWorkspaces resurrected the path')
-    return { key, bornStamped: true, removed: true, noResurrection: true }
+    const unc = ['\\\\wsl.localhost', DISTRO, 'tmp', 'p12-' + nonce()].join('\\')
+    for (const username of ['', 'fixture']) {
+      const added = await call('setUser', { path: unc, username })
+      expect(added.ok, { ok: added.ok }, 'UNC registration failed')
+      const disabled = await call('removeWorkspace', { path: unc, disableAutoBind: true })
+      expect(disabled.ok, { ok: disabled.ok }, 'UNC exit failed')
+      const visible = await call('listWorkspaceRecords')
+      const full = await call('listWorkspaceRecords', { includeDisabled: true })
+      const same = row => row.path.toLowerCase() === unc.toLowerCase()
+      expect(visible.ok && !visible.value.some(same) && full.ok && full.value.find(same)?.autoBind === false,
+        { named: Boolean(username) }, 'UNC exit was not persisted independently of the username')
+      const enabled = await call('setUser', { path: unc, username })
+      const again = await call('listWorkspaceRecords', { includeDisabled: true })
+      expect(enabled.ok && again.ok && !again.value.some(row => same(row) && row.autoBind === false),
+        { named: Boolean(username) }, 'adding the UNC workspace again did not restore automatic binding')
+    }
+    return { key, bornStamped: true, removed: true, noResurrection: true, uncExitAndReentry: true }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

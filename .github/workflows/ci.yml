@@ -95,6 +95,8 @@ jobs:
         run: npm run test:readings
       - name: challenge the evidence gates with positive and negative controls
         run: node --test scripts/evidence.test.mjs
+      - name: bounded skill polling after workspace invalidation
+        run: node --experimental-strip-types --test --test-name-pattern="40 abandoned roots" tests/wsl-skills.test.ts
       - name: node bucket (build + host-package tests + host pair + rank --strict)
         run: npm run test:node
       # The world-consistency table (#101): one cwd table fed to every provider that decides which

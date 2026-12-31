@@ -247,6 +247,11 @@ function buildArm(spec) {
   const sha256 = createHash('sha256').update(JSON.stringify(['agent.cordis.yml', bytes.length])).update(bytes).digest('hex')
   writeFileSync(join(dir, '.dsh-wsl-variant.json'), JSON.stringify({ version: 1, id: 'wsl-ghost', sha256 }))
 
+  // Same prefix and same bytes as the stale control, without proof of ownership.
+  const personal = join(home, '.agent-presets', 'wsl-personal')
+  mkdirSync(personal, { recursive: true })
+  writeFileSync(join(personal, 'agent.cordis.yml'), bytes)
+
   return { arm, nm, pkgDir, home, entry: join(pkgDir, 'lib', 'index.js') }
 }
 
@@ -350,6 +355,8 @@ async function runArm(arm, face = {}) {
     }
   }
 
+  const personal = join(arm.home, '.agent-presets', 'wsl-personal', 'agent.cordis.yml')
+  check(existsSync(personal) && readFileSync(personal, 'utf8') === '# stale\n', 'A7 unmarked sibling survives the sweep')
   return {
     registered,
     captured,

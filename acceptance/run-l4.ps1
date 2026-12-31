@@ -1,6 +1,7 @@
 param(
   [string]$Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path,
   [switch]$PackagedRuntime,
+  [switch]$SubprocessRealm,
   [string[]]$Only = @()
 )
 
@@ -70,7 +71,8 @@ try {
     step: done
 "@ | Set-Content -Path "$armHome\profiles\web\cordis.patch.yml" -Encoding utf8
 
-  $hostRun = Start-AcceptanceWebHost $nodeExe $cliPath $armHome $appdata $port ([bool]$PackagedRuntime) $false 'stub-key'
+  $trace = Join-Path $armHome 'session-launches.jsonl'
+  $hostRun = Start-AcceptanceWebHost $nodeExe $cliPath $armHome $appdata $port ([bool]$PackagedRuntime) ([bool]$SubprocessRealm) 'stub-key' $trace
   $url = Wait-AcceptanceWebUrl $hostRun $port
 
   $edgeProc = Start-Process -FilePath $EdgeExe -ArgumentList @('--headless=new', '--disable-gpu', '--disable-sync', '--no-first-run', "--remote-debugging-port=$cdpPort", "--user-data-dir=$armHome\edge", $url) -WorkingDirectory $armHome -PassThru -RedirectStandardOutput "$armHome\edge.out" -RedirectStandardError "$armHome\edge.err"
@@ -79,6 +81,8 @@ try {
     Start-Sleep -Milliseconds 500
   }
 
+  $env:DSH_DRILL_LAUNCHES = $trace
+  $env:DSH_DRILL_EXPECT_REALM = if ($SubprocessRealm) { '1' } else { '0' }
   $env:DSH_DRILL_ROOT = $Root
   $env:DSH_DRILL_HOME = $armHome
   $env:DSH_DRILL_HOST_URL = $url
@@ -102,7 +106,7 @@ try {
   Stop-AcceptanceProcessTree $stubProc
   Stop-AcceptanceProcesses @($port, $stubPort, $cdpPort)
   Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'msedge.exe' -and $_.CommandLine -match "--remote-debugging-port=$cdpPort" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-  foreach ($name in @('DSH_DRILL_HOME', 'DSH_DRILL_HOST_URL', 'DSH_DRILL_CDP', 'DSH_DRILL_STUB_URL', 'DSH_DRILL_ROOT')) {
+  foreach ($name in @('DSH_DRILL_LAUNCHES', 'DSH_DRILL_EXPECT_REALM', 'DSH_DRILL_HOME', 'DSH_DRILL_HOST_URL', 'DSH_DRILL_CDP', 'DSH_DRILL_STUB_URL', 'DSH_DRILL_ROOT')) {
     [Environment]::SetEnvironmentVariable($name, $null, 'Process')
   }
   if (Test-Path $stubLog) { Copy-Item $stubLog "$Root\acceptance\results\l4-stub-last.log" -Force }
@@ -116,7 +120,7 @@ try {
 $resultsDir = Join-Path $Root 'acceptance\results'
 New-Item -ItemType Directory -Force $resultsDir | Out-Null
 $report = Join-Path $resultsDir ("l4-{0}.json" -f ((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH-mm-ss-fffZ')))
-@{ at = (Get-Date).ToUniversalTime().ToString('o'); layer = 'L4'; runtime = $(if ($PackagedRuntime) { 'packaged' } else { 'npm' }); results = $results } | ConvertTo-Json -Depth 8 | Out-File -FilePath $report -Encoding utf8
+@{ at = (Get-Date).ToUniversalTime().ToString('o'); layer = 'L4'; subprocessRealm = [bool]$SubprocessRealm; runtime = $(if ($PackagedRuntime) { 'packaged' } else { 'npm' }); results = $results } | ConvertTo-Json -Depth 8 | Out-File -FilePath $report -Encoding utf8
 $green = @($results | Where-Object { $_.ok -eq $true }).Count
 "L4: $green/$($results.Count) green; report: $report"
 exit $(if ($results.Count -gt 0 -and $green -eq $results.Count) { 0 } else { 1 })

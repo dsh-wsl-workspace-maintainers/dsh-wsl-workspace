@@ -151,6 +151,8 @@ jobs:
         run: npm run test:host-seams
       - name: L4 browser session E2E S1-S7
         run: ./acceptance/run-l4.ps1 -Root "$PWD"
+      - name: L4 installed Bash with isolated subprocess service
+        run: ./acceptance/run-l4.ps1 -Root "$PWD" -SubprocessRealm -Only p16-s1-normal.mjs
       - name: 8 historical fault-injection drills (detection strength)
         run: ./acceptance/run-drills.ps1 -Root "$PWD"
       - name: corpus drills (post-#101 probe assignments)

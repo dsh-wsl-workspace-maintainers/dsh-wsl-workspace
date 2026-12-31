@@ -702,6 +702,46 @@ test('re-checks a served scan root and invalidates when a skill appears', async 
   control.dispose()
 })
 
+test('40 abandoned roots release timers and stop reading after invalidation', async t => {
+  const active = new Set<() => void>()
+  t.mock.method(globalThis, 'setInterval', (tick: () => void) => { active.add(tick); return tick })
+  t.mock.method(globalThis, 'clearInterval', (tick: () => void) => active.delete(tick))
+  const root = tree()
+  const io = createIo(root)
+  const control = countingControl()
+  const reads = t.mock.method(io, 'readdir')
+  const provider = new WslSkillsProvider(control, io)
+  const poll = async () => {
+    for (const tick of [...active]) tick()
+    await new Promise<void>(resolve => setImmediate(resolve))
+  }
+  try {
+    for (let index = 0; index < 40; index++) {
+      const name = 'repo-' + index
+      const base = [name, '.dsh', 'skills']
+      file(root, [...base, 'first.md'], SKILL_MD('first', 'Before'))
+      assert.equal((await provider.list({ cwd: unc('/' + name) })).length, 1)
+      assert.equal(active.size, 1)
+      file(root, [...base, 'second.md'], SKILL_MD('second', 'After'))
+      await poll()
+      assert.equal(control.invalidations(), index + 1)
+      assert.equal(active.size, 0)
+    }
+    const before = reads.mock.callCount()
+    await poll()
+    assert.equal(reads.mock.callCount(), before)
+    for (let index = 0; index < 40; index++) {
+      assert.equal((await provider.list({ cwd: unc('/repo-' + index) })).length, 2)
+      assert.ok(active.size <= 32)
+    }
+    assert.equal(active.size, 32)
+    const baseline = reads.mock.callCount()
+    await poll()
+    assert.ok(reads.mock.callCount() > baseline)
+  } finally { control.dispose() }
+  assert.equal(active.size, 0)
+})
+
 test('stops watching when the registration is disposed', async () => {
   const root = tree()
   dir(root, ['home', 'mille', 'repro-ws-root', 'proj', '.dsh', 'skills'])
