@@ -355,6 +355,12 @@ async function runArm(arm, face = {}) {
     }
   }
 
+  // Require exactly the ownership warning caused by this fixture. All other
+  // diagnostics still go through the original failure and count checks.
+  const kept = 'dsh-wsl-workspace: kept unverified or modified preset wsl-personal'
+  const warningIndex = captured.indexOf(kept)
+  check(warningIndex >= 0 && warningIndex === captured.lastIndexOf(kept), 'A7 one warning for the unowned sibling')
+  if (warningIndex >= 0) captured.splice(warningIndex, 1)
   const personal = join(arm.home, '.agent-presets', 'wsl-personal', 'agent.cordis.yml')
   check(existsSync(personal) && readFileSync(personal, 'utf8') === '# stale\n', 'A7 unmarked sibling survives the sweep')
   return {
