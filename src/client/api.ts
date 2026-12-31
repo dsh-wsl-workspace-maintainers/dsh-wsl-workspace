@@ -151,8 +151,8 @@ async function call<T>(method: string, params: Record<string, unknown> = {}, lif
  * List the WSL distros installed on the host.
  * @returns distro names in registry order.
  */
-export async function listDistros(): Promise<string[]> {
-  return call<string[]>('listDistros', {})
+export async function listDistros(signal?: AbortSignal): Promise<string[]> {
+  return call<string[]>('listDistros', {}, signal)
 }
 
 /**
@@ -161,8 +161,8 @@ export async function listDistros(): Promise<string[]> {
  * @param path - absolute Linux directory to list.
  * @returns the level's listing with ancestry.
  */
-export async function listDir(distro: string, path: string): Promise<WslDirListing> {
-  return call<WslDirListing>('listDir', { distro, path })
+export async function listDir(distro: string, path: string, signal?: AbortSignal): Promise<WslDirListing> {
+  return call<WslDirListing>('listDir', { distro, path }, signal)
 }
 
 /**
@@ -203,8 +203,8 @@ export async function registerWindows(linuxPath: string, distro: string, usernam
  * @param path - the store key: a canonical Windows drive path or a WSL UNC path.
  * @returns the canonical key the host removed from the store.
  */
-export async function removeWorkspace(path: string): Promise<{ removed: string }> {
-  return call<{ removed: string }>('removeWorkspace', { path })
+export async function removeWorkspace(path: string, disableAutoBind = false): Promise<{ removed: string }> {
+  return call<{ removed: string }>('removeWorkspace', { path, ...(disableAutoBind ? { disableAutoBind } : {}) })
 }
 
 /**
@@ -222,6 +222,7 @@ export async function listWorkspaces(): Promise<string[]> {
 
 /** One registered WSL workspace with its stored credentials. */
 export interface WslWorkspaceRecord {
+  autoBind?: false
   /** The store key: a canonical UNC path or a canonical Windows drive path. */
   path: string
   /** The WSL distribution, present for a `/mnt/<drive>` workspace. */
@@ -238,7 +239,7 @@ export interface WslWorkspaceRecord {
  * @returns one record per registered workspace.
  */
 export async function listWorkspaceRecords(): Promise<WslWorkspaceRecord[]> {
-  return call<WslWorkspaceRecord[]>('listWorkspaceRecords', {})
+  return call<WslWorkspaceRecord[]>('listWorkspaceRecords', { includeDisabled: true })
 }
 
 /** One declared DSH release and its declared status. */
@@ -258,8 +259,8 @@ export interface WslSelfDescription {
  * for the dialog help panel.
  * @returns the self-description reported by the host plugin.
  */
-export async function describe(): Promise<WslSelfDescription> {
-  return call<WslSelfDescription>('describe', {})
+export async function describe(signal?: AbortSignal): Promise<WslSelfDescription> {
+  return call<WslSelfDescription>('describe', {}, signal)
 }
 
 /** A fresh command-channel check in one selected WSL distribution and Linux user. */
@@ -332,6 +333,6 @@ export interface WslVariantOutcome {
  * source available, so callers must treat it as a fallback rather than a fault.
  * @returns the host's outcome record.
  */
-export async function variantStatus(): Promise<WslVariantOutcome> {
-  return call<WslVariantOutcome>('variantStatus', {})
+export async function variantStatus(signal?: AbortSignal): Promise<WslVariantOutcome> {
+  return call<WslVariantOutcome>('variantStatus', {}, signal)
 }

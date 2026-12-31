@@ -30,6 +30,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+import { createHash } from 'node:crypto'
+
 const NAME = 'HOST PROFILE ISOLATION'
 const isWin = process.platform === 'win32'
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -126,6 +128,8 @@ const HOST_PACKAGES = [
   // `lib/wsl-terminal-service.js` (mounted by the session tier's `terminal-door` row) statically
   // imports the host base class it scopes; a real profile carries it, so an arm must too.
   'dsh-terminal',
+  // The Windows terminal backend also imports the declared host adapter.
+  'dsh-terminal-bash',
 ]
 const INCLUDE_NAME = 'cordis-plugin-include'
 
@@ -237,7 +241,11 @@ function buildArm(spec) {
   // generation loop, so whether it survived is the readout of whether that loop
   // completed — the same signal the report read off a real deployment.
   mkdirSync(join(home, '.agent-presets', 'wsl-ghost'), { recursive: true })
-  writeFileSync(join(home, '.agent-presets', 'wsl-ghost', 'agent.cordis.yml'), '# stale\n', 'utf8')
+  const bytes = Buffer.from('# stale\n')
+  const dir = join(home, '.agent-presets', 'wsl-ghost')
+  writeFileSync(join(dir, 'agent.cordis.yml'), bytes)
+  const sha256 = createHash('sha256').update(JSON.stringify(['agent.cordis.yml', bytes.length])).update(bytes).digest('hex')
+  writeFileSync(join(dir, '.dsh-wsl-variant.json'), JSON.stringify({ version: 1, id: 'wsl-ghost', sha256 }))
 
   return { arm, nm, pkgDir, home, entry: join(pkgDir, 'lib', 'index.js') }
 }

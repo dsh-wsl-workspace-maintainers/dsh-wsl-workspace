@@ -250,7 +250,7 @@ export function encodeFrame(command: string, functionCount?: number, stdin?: str
  * Matched on our own text rather than on a prompt pattern, because the prompt is whatever the user's
  * rc file says it is.
  *
- * @param text - stderr accumulated for the command in flight, whole lines only.
+ * @param text - stderr for this frame, including a final unterminated line at stream end.
  * @param payload - {@link CommandFrame.payload} of the frame currently in flight.
  * @param stdinPayload - {@link CommandFrame.stdinPayload} of that frame, when it carried one: it is
  *   part of the same echoed line, so a line containing it is protocol too.

@@ -222,6 +222,13 @@ export class WslSubprocessRuntime extends SubprocessRuntime {
     return { platform: 'posix', defaultShell: '/bin/bash' }
   }
 
+  /** Already wrapped launcher requests (including Bash helpers) belong to the Windows host. */
+  spawnHost (spec: SubprocessSpawnSpec): SubprocessHandle {
+    const host = this.hostRuntime()
+    if (!host) throw new Error('wsl-subprocess: the host subprocess service is required to launch WSL')
+    return host.spawn(spec)
+  }
+
   /**
    * Start one child inside the distribution.
    * @param spec - argv, cwd, stdio dispositions, grace, cancellation and environment.
@@ -280,8 +287,16 @@ export class WslSubprocessRuntime extends SubprocessRuntime {
       terminate,
       waitForExit: async (signal?: AbortSignal) => {
         if (signal?.aborted === true) return false
-        await done.catch(() => undefined)
-        return true
+        const exited = done.then(() => true, () => true)
+        if (!signal) return exited
+        const cancelled = Promise.withResolvers<false>()
+        const cancel = () => cancelled.resolve(false)
+        signal.addEventListener('abort', cancel, { once: true })
+        try {
+          return await Promise.race([exited, cancelled.promise])
+        } finally {
+          signal.removeEventListener('abort', cancel)
+        }
       },
     }
   }

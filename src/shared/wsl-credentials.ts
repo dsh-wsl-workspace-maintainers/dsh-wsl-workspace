@@ -8,7 +8,7 @@
  * @module dsh-wsl-workspace/shared/wsl-credentials
  */
 
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { canonicalWindowsPath, canonicalWslUnc, isValidWslUsername, parseWslUnc, preferredDrivePaths, sameDistro } from './paths.ts'
@@ -35,6 +35,8 @@ interface WorkspaceEntry {
    * never trusted for a UNC record (a 9P `stat` is not worth the latency here).
    */
   born?: number
+  /** An explicit UNC exit is independent of whether a username was ever stored. */
+  autoBind?: false
 }
 
 /** The stored form: canonical UNC or Windows drive workspace path → credentials. */
@@ -46,16 +48,41 @@ function storePath(): string {
   return join(dshHome, 'wsl-workspaces.json')
 }
 
-/** Read the store; a missing or corrupt file reads as empty (never throws). */
-function readStore(): WorkspaceStore {
+/** A missing file is the only safe starting point for an empty store. */
+function readBytes(): Buffer | undefined {
+  const file = storePath()
+  const entry = lstatSync(file, { throwIfNoEntry: false })
+  if (!entry) return undefined
+  if (!entry.isFile()) throw new Error('Expected a regular workspace file')
+  return readFileSync(file)
+}
+
+function validEntry(path: string, value: unknown): value is WorkspaceEntry {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const { username, distro, born, autoBind } = value as WorkspaceEntry
+  if (username !== undefined && (typeof username !== 'string' || !isValidWslUsername(username))) return false
+  if (canonicalWslUnc(path) !== null) {
+    return distro === undefined && born === undefined
+      && (autoBind === false ? username === undefined : autoBind === undefined && username !== undefined)
+  }
+  return canonicalWindowsPath(path) !== null && typeof distro === 'string' && distro.trim() !== ''
+    && autoBind === undefined && (born === undefined || Number.isFinite(born))
+}
+
+function readStore(): { store: WorkspaceStore; original: Buffer | undefined } {
   try {
-    const parsed: unknown = JSON.parse(readFileSync(storePath(), 'utf8'))
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const original = readBytes()
+    if (original === undefined) return { store: {}, original }
+    const parsed: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(original))
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)
+      || !Object.entries(parsed).every(([path, value]) => validEntry(path, value))) {
+      throw new Error('Invalid workspace records')
+    }
     const store = parsed as WorkspaceStore
     migrateDriveKeys(store)
-    return store
+    return { store, original }
   } catch {
-    return {}
+    throw new Error('wsl-workspace: cannot read wsl-workspaces.json. Check access or back up and repair the file before retrying.')
   }
 }
 
@@ -106,10 +133,30 @@ function hasConflictingAlias(store: WorkspaceStore, key: string): boolean {
   return Object.keys(store).some(path => path !== key && canonicalWindowsPath(path) === key)
 }
 
-function writeStore(store: WorkspaceStore): void {
+/** Serialize writers, reject stale snapshots and replace only a verified, complete file. */
+function writeStore(store: WorkspaceStore, original: Buffer | undefined): void {
   const file = storePath()
+  const lock = file + '.lock'
+  const temp = join(lock, 'new.json')
   mkdirSync(dirname(file), { recursive: true })
-  writeFileSync(file, JSON.stringify(store, null, 2) + '\n', 'utf8')
+  try {
+    mkdirSync(lock, { mode: 0o700 })
+  } catch {
+    throw new Error('wsl-workspace: cannot lock wsl-workspaces.json. Retry or check permissions and stale locks after closing all hosts.')
+  }
+  try {
+    const bytes = Buffer.from(JSON.stringify(store, null, 2) + '\n')
+    writeFileSync(temp, bytes, { flag: 'wx', mode: 0o600, flush: true })
+    if (!bytes.equals(readFileSync(temp))) throw new Error('wsl-workspace: incomplete workspace file')
+    const current = readBytes()
+    if (original === undefined ? current !== undefined : !current?.equals(original)) {
+      throw new Error('wsl-workspace: wsl-workspaces.json changed. Reload before retrying.')
+    }
+    renameSync(temp, file)
+  } finally {
+    if (lstatSync(temp, { throwIfNoEntry: false })) unlinkSync(temp)
+    rmdirSync(lock)
+  }
 }
 
 /**
@@ -131,7 +178,7 @@ function writeStore(store: WorkspaceStore): void {
  * @returns the surviving records, and the keys retired on the way.
  */
 function liveStore(): { store: WorkspaceStore; dropped: string[] } {
-  const store = readStore()
+  const { store, original } = readStore()
   const dropped: string[] = []
   for (const [key, entry] of Object.entries(store)) {
     // A record stamped before this field existed has nothing to compare against, and a
@@ -146,7 +193,7 @@ function liveStore(): { store: WorkspaceStore; dropped: string[] } {
   if (dropped.length > 0) {
     // Expiry can leave one surviving legacy spelling. Resolve it on this read.
     migrateDriveKeys(store)
-    writeStore(store)
+    writeStore(store, original)
   }
   return { store, dropped }
 }
@@ -206,11 +253,12 @@ export function worktreeUsername(path: string): string | undefined {
 function uncUsername(path: string, inherit: boolean): string | undefined {
   const target = parseWslUnc(path)
   if (!target) return undefined
-  const store = readStore()
+  const { store } = readStore()
   let depth = -1
   let username: string | undefined
   let conflict = false
   for (const [key, entry] of Object.entries(store)) {
+    if (entry.autoBind === false) continue
     const candidate = parseWslUnc(key)
     if (!candidate || !sameDistro(candidate.distro, target.distro)) continue
     const root = candidate.linuxPath
@@ -234,7 +282,7 @@ function uncUsername(path: string, inherit: boolean): string | undefined {
 export function setWorkspaceUsername(uncPath: string, username: string | undefined): void {
   const canonical = canonicalWslUnc(uncPath)
   if (canonical === null) throw new Error('wsl-workspace: workspace path is not a WSL UNC path')
-  const store = readStore()
+  const { store, original } = readStore()
   const matches = uncKeys(store, canonical)
   if (matches.length > 1) throw new Error('wsl-workspace: remove the duplicate UNC alias before updating')
   const key = matches[0] ?? canonical
@@ -245,9 +293,9 @@ export function setWorkspaceUsername(uncPath: string, username: string | undefin
     if (!isValidWslUsername(trimmed)) {
       throw new Error('wsl-workspace: username must match the Linux username pattern [A-Za-z_][A-Za-z0-9_.-]*')
     }
-    store[key] = { ...store[key], username: trimmed }
+    store[key] = { username: trimmed }
   }
-  writeStore(store)
+  writeStore(store, original)
 }
 
 /**
@@ -270,7 +318,7 @@ export function registerWindowsWorkspace(winPath: string, distro: string, userna
     }
     entry.username = trimmed
   }
-  const store = readStore()
+  const { store, original } = readStore()
   if (hasConflictingAlias(store, key)) throw new Error('wsl-workspace: remove the duplicate drive alias before registering')
   store[key] = entry
   // Stamp the directory this registration was made for, so a same-name
@@ -279,7 +327,7 @@ export function registerWindowsWorkspace(winPath: string, distro: string, userna
   // field absent rather than stamping a guess, and the record simply never expires.
   const born = directoryBorn(key)
   if (born !== undefined) entry.born = born
-  writeStore(store)
+  writeStore(store, original)
 }
 
 /**
@@ -306,10 +354,10 @@ export function getWindowsWorkspace(winPath: string): WorkspaceEntry | undefined
  * @param path - a WSL UNC path or a Windows drive path, in any spelling.
  * @returns the key removed from the store, or null when the path names neither.
  */
-export function unregisterWorkspace(path: string): string | null {
+export function unregisterWorkspace(path: string, disableAutoBind = false): string | null {
   const key = canonicalWslUnc(path) ?? canonicalWindowsPath(path)
   if (key === null) return null
-  const store = readStore()
+  const { store, original } = readStore()
   const aliases = uncKeys(store, key)
   if (aliases.length > 1 && !aliases.includes(path)) {
     throw new Error('wsl-workspace: remove the duplicate UNC alias by its exact stored path')
@@ -319,19 +367,25 @@ export function unregisterWorkspace(path: string): string | null {
     if (path === key || !Object.hasOwn(store, path)) throw new Error('wsl-workspace: remove the duplicate drive alias first')
     removed = path
   }
-  if (!Object.hasOwn(store, removed)) return null
-  delete store[removed]
-  writeStore(store)
+  if (disableAutoBind && canonicalWslUnc(path) !== null) {
+    if (aliases.length > 1) throw new Error('wsl-workspace: remove duplicate UNC aliases before exiting')
+    store[removed] = { autoBind: false }
+  } else {
+    if (!Object.hasOwn(store, removed)) return null
+    delete store[removed]
+  }
+  writeStore(store, original)
   return removed
 }
 
 /** Every stored workspace key (canonical UNC and Windows drive paths). */
 export function listWorkspaceKeys(): string[] {
-  return Object.keys(liveStore().store)
+  return Object.entries(liveStore().store).filter(([, entry]) => entry.autoBind !== false).map(([path]) => path)
 }
 
 /** One stored workspace as the client reads it back. */
 export interface WorkspaceRecord {
+  autoBind?: false
   /** The store key: a canonical UNC path or a canonical Windows drive path. */
   path: string
   /** The WSL distribution, present for a `/mnt/<drive>` workspace. */
@@ -350,8 +404,10 @@ export interface WorkspaceRecord {
  * @returns one record per stored workspace whose directory still answers as the
  * registered one (a folder replaced by a newer one retires its record here).
  */
-export function listWorkspaceRecords(): WorkspaceRecord[] {
-  return Object.entries(liveStore().store).map(([path, entry]) => {
+export function listWorkspaceRecords(includeDisabled = false): WorkspaceRecord[] {
+  const entries = Object.entries(liveStore().store)
+  return entries.filter(([, entry]) => includeDisabled || entry.autoBind !== false).map(([path, entry]) => {
+    if (entry.autoBind === false) return { path, autoBind: false }
     const record: WorkspaceRecord = { path }
     if (entry.distro !== undefined && entry.distro !== '') record.distro = entry.distro
     if (entry.username !== undefined && entry.username !== '') record.username = entry.username
