@@ -1,8 +1,10 @@
 // #51. Exercise the persistent shell on both kernels and both planes.
 // The real PTY keyboard and persistent-PTY control each boot separately.
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { temporaryDirectory } from '../gate-files.mjs'
+import { captureEffects } from '../../tests/support/plugin-host.mjs'
+import { overrideEnv } from '../../tests/support/scratch.ts'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { detachedSession } from '../../tests/support/profile-fixture.mjs'
@@ -36,17 +38,14 @@ if (tool === undefined) {
 // agent-ending cell must find and invoke the returned disposer.
 async function makeOwner(id) {
   const collected = []
+  const effect = captureEffects(dispose => collected.push(dispose))
   return {
     id, disposers: collected,
     // The native workingDirectory service projects the session's event history.
     session: await detachedSession(ctx, `${id}-session`, sessionCwd),
     ctx: {
       on: () => () => {},
-      effect: (setup) => {
-        const disposer = setup?.()
-        if (typeof disposer === 'function') collected.push(disposer)
-        return () => {}
-      },
+      effect: setup => effect(() => setup?.()),
     },
   }
 }
@@ -595,14 +594,14 @@ try {
   const defaultUser = String(spawnSync('wsl.exe', ['-d', distro, '-e', 'whoami'],
     { encoding: 'utf8', timeout: 30_000 }).stdout ?? '').trim()
 
-  const fakeHome = mkdtempSync(join(tmpdir(), 'dsh-door-home-'))
-  mkdirSync(join(fakeHome, '.dsh'), { recursive: true })
-  writeFileSync(join(fakeHome, '.dsh', 'wsl-workspaces.json'),
-    `${JSON.stringify({ [doorCwd]: { username } }, null, 2)}\n`, 'utf8')
-  const previousProfile = process.env.USERPROFILE
-  process.env.USERPROFILE = fakeHome
-  const shellsBeforeDoor = doorShells()
   try {
+    using home = temporaryDirectory('dsh-door-home-')
+    using env = new DisposableStack()
+    mkdirSync(join(home.path, '.dsh'), { recursive: true })
+    writeFileSync(join(home.path, '.dsh', 'wsl-workspaces.json'),
+      `${JSON.stringify({ [doorCwd]: { username } }, null, 2)}\n`, 'utf8')
+    env.defer(overrideEnv('USERPROFILE', home.path))
+    const shellsBeforeDoor = doorShells()
     const opened = await doorCall('open')
     const id = /terminal (pty-\d+) is open/.exec(opened.text)?.[1]
     const send = (text, options) => doorCall('send', { session: id, text, ...options })
@@ -660,9 +659,6 @@ try {
       /closed/.test(closed.text) && /no terminal is open/.test(listed.text) && shellsAfterClose <= shellsBeforeDoor,
       `${closed.ms}ms, list=${JSON.stringify(listed.text.trim().slice(0, 40))}, bash -i ${shellsBeforeDoor} → ${shellsAfterClose}`)
   } finally {
-    if (previousProfile === undefined) delete process.env.USERPROFILE
-    else process.env.USERPROFILE = previousProfile
-    rmSync(fakeHome, { recursive: true, force: true })
     for (const session of doorCtx.terminals?.list?.(doorOwner) ?? []) {
       await doorCtx.terminals.kill(doorOwner, session.sessionId, 'driver teardown').catch(() => {})
     }

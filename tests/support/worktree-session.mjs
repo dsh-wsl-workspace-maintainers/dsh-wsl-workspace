@@ -45,18 +45,19 @@ if (reviewRef) {
 const scratch = phase ? process.env.DSH_HOME : realpathSync.native(mkdtempSync(join(tmpdir(), 'test-worktrees-')))
 const wsl = distro && guest(distro)
 const linux = !distro ? undefined : phase ? process.env.DSH_FIXTURE_DIR
-  : wsl('/usr/bin/mktemp', '-d', '/tmp/dsh-worktree test-XXXXXXXXXX')
+  : await wsl('/usr/bin/mktemp', '-d', '/tmp/dsh-worktree test-XXXXXXXXXX')
 if (distro && !/^\/tmp\/dsh-worktree test-[A-Za-z0-9]{10}$/.test(linux)) throw Error('Unexpected test directory')
 const root = distro ? '\\\\wsl.localhost\\' + distro + linux.replaceAll('/', '\\') : join(scratch, 'Git fixture')
 const profile = 'worktrees'
 const dir = join(scratch, 'profiles', profile)
 const plugin = 'dsh-wsl-workspace'
 const bundle = '@deepseek-ai/dsh-experimental-forge-bundle'
-const { git, batch, location, initialize } = repository(linux ?? root, wsl)
+const repo = repository(linux ?? root, wsl)
+const { git, batch, location, initialize } = repo
 const panelDir = '.agents/worktrees/panel-first'
 const panelPath = join(root, panelDir)
-const refsMatch = (...query) => {
-  const [branch, head] = batch(query, ['rev-parse', 'HEAD'])
+const refsMatch = async (...query) => {
+  const [branch, head] = await batch(query, ['rev-parse', 'HEAD'])
   assert.equal(branch, head)
 }
 
@@ -116,11 +117,10 @@ async function run() {
       console.error('Archive inspection failed', code(error?.code), code(error?.cause?.code), hint?.[0])
     }
     assert.equal(result.status, expected)
-    assert.equal(present(), expected === 'retained')
-    if (phase !== 'matrix') refsMatch('rev-parse', '--verify', 'refs/heads/panel-first')
+    assert.equal(await present(), expected === 'retained')
+    if (phase !== 'matrix') await refsMatch('rev-parse', '--verify', 'refs/heads/panel-first')
   }
-  async function remote(session) {
-    const url = reviewUrl
+  async function remote(session, url = reviewUrl) {
     if (!url) {
       assert.notEqual(phase, 'remote', 'Remote-only mode needs DSH_TEST_WORKTREE_PR')
       return
@@ -148,12 +148,12 @@ async function run() {
       return headSha
     } finally { stop() }
   }
-  let ok = false
-  try {
+  async function exercise() {
     await ctx.loader.await()
     assert.deepEqual(ctx.profileContext.startedBundles, bundles)
-    const rows = [...ctx.loader.entries()]
-    assert.equal(rows.find(r => r.options.id === 'wsl-workspace')?.fiber?.state, 2, 'main plugin pending')
+    const entries = [...ctx.loader.entries()]
+    const row = id => entries.find(entry => entry.options.id === id)
+    assert.equal(row('wsl-workspace')?.fiber?.state, 2, 'main plugin pending')
     const router = ctx.get('wslWorktreeRouting')
     if (phase === 'bare') {
       assert.equal(ctx.get('worktrees'), undefined)
@@ -161,47 +161,45 @@ async function run() {
       assert.equal(router?.active(), false)
       assert.equal(ctx.fs.constructor.name, 'LocalFileSystem')
       console.log('No Forge, no replacement services')
-      ok = true
       return
     }
     for (const id of ['tool-worktree', 'worktree', 'wsl-worktree-router', 'forge-panel', 'forge-session', 'workspace', 'session-query-sqlite']) {
-      assert.equal(rows.find(r => r.options.id === id)?.fiber?.state, 2, id + ' failed to activate')
+      assert.equal(row(id)?.fiber?.state, 2, id + ' failed to activate')
     }
     assert.equal(router?.active(), true)
-    const worktree = rows.find(r => r.options.id === 'worktree')
-    assert.equal(worktree.options.name, '@deepseek-ai/dsh-experimental-worktree')
-    assert.notEqual(worktree.ctx.get('subprocess'), ctx.subprocess)
-    const nativePanel = rows.find(r => r.options.id === 'forge-panel')
-    assert.equal(nativePanel.options.name, '@deepseek-ai/dsh-experimental-client-ui-forge')
-    assert.notEqual(nativePanel.ctx.get('fs'), ctx.fs)
+    const worktree = row('worktree'), nativePanel = row('forge-panel')
+    const routed = [
+      [worktree, '@deepseek-ai/dsh-experimental-worktree', 'subprocess'],
+      [nativePanel, '@deepseek-ai/dsh-experimental-client-ui-forge', 'fs'],
+    ]
+    for (const [entry, name, service] of routed) {
+      assert.equal(entry.options.name, name)
+      assert.notEqual(entry.ctx.get(service), ctx[service])
+    }
     assert.ok(ctx.clientModules.clientPath(nativePanel.options.name), 'native Forge client must remain discoverable')
     assert.equal(ctx.fs.constructor.name, 'LocalFileSystem')
     if (phase === 'create') {
-      const row = rows.find(r => r.options.id === 'wsl-worktree-router')
       const toggle = async disabled => {
-        await row.update({ disabled })
+        await row('wsl-worktree-router').update({ disabled })
         await ctx.loader.await()
-        await Promise.all([worktree.fiber.await(), nativePanel.fiber.await()])
-        assert.equal(worktree.fiber.state, 2)
-        assert.equal(nativePanel.fiber.state, 2)
+        await Promise.all(routed.map(([entry]) => entry.fiber.await()))
+        for (const [entry] of routed) assert.equal(entry.fiber.state, 2)
       }
       await toggle(true)
       assert.equal(ctx.get('wslWorktreeRouting'), undefined)
       for (const service of ['fs', 'sandbox', 'subprocess']) {
-        assert.equal(worktree.ctx[Context.isolate][service], ctx[Context.isolate][service])
-        assert.equal(nativePanel.ctx[Context.isolate][service], ctx[Context.isolate][service])
+        for (const [entry] of routed) assert.equal(entry.ctx[Context.isolate][service], ctx[Context.isolate][service])
       }
       await toggle(false)
       assert.equal(ctx.get('wslWorktreeRouting')?.active(), true)
-      assert.notEqual(worktree.ctx[Context.isolate].subprocess, ctx[Context.isolate].subprocess)
-      assert.notEqual(nativePanel.ctx[Context.isolate].fs, ctx[Context.isolate].fs)
+      for (const [entry, , service] of routed) assert.notEqual(entry.ctx[Context.isolate][service], ctx[Context.isolate][service])
       console.log('Native worktree and Forge wiring restored after router unload and reload')
       if (distro) {
-        const outside = wsl('/usr/bin/mktemp', '-d', '/tmp/dsh-external-XXXXXXXXXX')
+        const outside = await wsl('/usr/bin/mktemp', '-d', '/tmp/dsh-external-XXXXXXXXXX')
         assert.match(outside, /^\/tmp\/dsh-external-[A-Za-z0-9]{10}$/)
         const link = linux + '/linked-root'
         try {
-          wsl('/bin/ln', '-s', '--', outside, link)
+          await wsl('/bin/ln', '-s', '--', outside, link)
           const grant = join(root, 'linked-root')
           await assert.rejects(worktree.ctx.get('fs').resolve(grant, { signal }), /not canonical/)
           const policy = { mode: 'workspace-write', workspaceRoot: root, additionalWritableRoots: [grant] }
@@ -210,11 +208,11 @@ async function run() {
             argv, cwd: root, signal, stdio: { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' },
           })
           await assert.rejects(handle.done, error => error.code === 2)
-          assert.equal(wsl('/bin/ls', '-A', '--', outside), '')
+          assert.equal(await wsl('/bin/ls', '-A', '--', outside), '')
           console.log('Symlink to unrelated root rejected before launching restricted Git')
         } finally {
-          wsl('/bin/rm', '-f', '--', link)
-          wsl('/bin/rmdir', '--', outside)
+          await wsl('/bin/rm', '-f', '--', link)
+          await wsl('/bin/rmdir', '--', outside)
         }
       }
     }
@@ -242,14 +240,13 @@ async function run() {
       assert.equal(process.env.GITHUB_ACTIONS, 'true', 'Use the disposable CI machine for the matrix')
       assert.equal(distro, undefined)
       const { parallelWorktrees } = await import('./worktree-parallel.mjs')
-      await parallelWorktrees(ctx, { fixture, call, request, archive, signal }, root, git)
-      ok = true
+      await parallelWorktrees(ctx, { fixture, call, request, archive, signal }, root, repo)
       return
     } else if (phase === 'review' || phase === 'reopen-review') {
       const agent = await fixture('remote-review', phase === 'reopen-review')
       const { session } = agent
       const expected = eventHead ?? await remote(session)
-      const [local, tracked, gitDir] = batch(['rev-parse', 'HEAD'], ['ls-tree', '--name-only', 'HEAD', '--', reviewFile],
+      const [local, tracked, gitDir] = await batch(['rev-parse', 'HEAD'], ['ls-tree', '--name-only', 'HEAD', '--', reviewFile],
         ['rev-parse', '--path-format=absolute', '--git-dir'])
       // Check the fixture independently before Forge resolves this same Git
       // directory alongside its other reads. Never print either guest path.
@@ -264,16 +261,16 @@ async function run() {
       const checkout = '.agents/worktrees/review'
       if (phase === 'review') {
         const before = () => batch(['worktree', 'list', '--porcelain'], ['show-ref', '--heads'], ['rev-parse', reviewRef])
-        const initial = before()
+        const initial = await before()
         assert.equal(initial[2], local, 'start with a stale remote-tracking ref')
         await panel.requestWorktree(session, reviewRef, 'cancel-review', signal)
         await panel.cancelWorktree(session, signal)
-        assert.deepEqual(before(), initial)
+        assert.deepEqual(await before(), initial)
         assert.equal(ctx.workingDirectory.get(session), root)
         await request(agent, 'review', reviewRef)
       }
       assert.equal(ctx.workingDirectory.get(session), join(root, checkout))
-      const [remoteHead, head, branch, file, blob, status, listing] = location(checkout,
+      const [remoteHead, head, branch, file, blob, status, listing] = await location(checkout,
         ['rev-parse', reviewRef], ['-C', checkout, 'rev-parse', 'HEAD'], ['-C', checkout, 'branch', '--show-current'],
         ['-C', checkout, 'hash-object', '--', reviewFile], ['rev-parse', expected + ':' + reviewFile],
         ['-C', checkout, 'status', '--porcelain'], ['worktree', 'list', '--porcelain'],
@@ -284,14 +281,12 @@ async function run() {
       assert.equal(file, blob)
       assert.equal(status, '')
       assert.doesNotMatch(listing, /prunable/)
-      if (distro) await checkShell(agent, linux + '/' + checkout)
+      await checkShell(agent, linux + '/' + checkout)
       console.log('Verified selected remote branch, local HEAD, checkout HEAD and unique file', phase, local, expected, reviewFile)
-      ok = true
       return
     } else if (phase === 'remote') {
       const { session } = await fixture('remote-test')
       await remote(session)
-      ok = true
       return
     } else if (phase === 'denied') {
       const agent = await fixture('denied')
@@ -300,7 +295,7 @@ async function run() {
         error => /EACCES|Permission denied|EPERM|Operation not permitted/i.test(error.cause?.message ?? error.message)
           && error.code !== 'FS_PERMISSION_DENIED')
       assert.equal(ctx.workingDirectory.get(agent.session), root)
-      assert.equal(git('branch', '--list', 'forbidden'), '')
+      assert.equal(await git('branch', '--list', 'forbidden'), '')
       assert.equal(existsSync(join(root, '.agents', 'worktrees', 'forbidden')), false)
       console.log('Read-only creation rejected without changes')
     } else if (phase === 'create') {
@@ -308,7 +303,7 @@ async function run() {
       const enter = params => call(agent, 'enter_worktree', params)
       const exit = () => call(agent, 'exit_worktree', {})
       await assert.rejects(enter({ name: 'existing', from: 'HEAD' }), { code: 'WORKTREE_ALREADY_EXISTS' })
-      refsMatch('rev-parse', 'existing')
+      await refsMatch('rev-parse', 'existing')
       await checkShell(agent, linux)
       const created = await enter({ name: 'tool-first', from: 'HEAD' })
       assert.equal(created.created, true)
@@ -328,7 +323,7 @@ async function run() {
         const glob = await call(agent, 'glob', { pattern: 'probe.txt', path: folder })
         assert.deepEqual(glob.paths, [folder + '/probe.txt'])
       }
-      assert.equal(git('-C', '.agents/worktrees/tool-first', 'branch', '--show-current'), 'tool-first')
+      assert.equal(await git('-C', '.agents/worktrees/tool-first', 'branch', '--show-current'), 'tool-first')
       await exit()
       assert.equal(ctx.workingDirectory.get(agent.session), root)
       await checkShell(agent, linux)
@@ -341,16 +336,16 @@ async function run() {
       assert.match(JSON.stringify(await panel.diffBases(session, null, 'existing', signal)), /existing/)
       await panel.requestWorktree(session, null, 'cancelled', signal)
       await panel.cancelWorktree(session, signal)
-      assert.doesNotMatch(git('branch', '--list'), /cancelled/)
+      assert.doesNotMatch(await git('branch', '--list'), /cancelled/)
       await request(other, 'panel-first')
       assert.equal(ctx.workingDirectory.get(session), panelPath)
-      assert.equal(git('-C', panelDir, 'branch', '--show-current'), 'panel-first')
+      assert.equal(await git('-C', panelDir, 'branch', '--show-current'), 'panel-first')
       writeFileSync(join(panelPath, 'example.txt'), 'panel change\n')
       writeFileSync(join(panelPath, 'added.txt'), 'new\n')
       const diff = await panel.localDiff(session, { kind: 'unstaged' }, signal)
       assert.match(JSON.stringify(diff), /example\.txt/)
       assert.match(JSON.stringify(diff), /added\.txt/)
-      assert.equal(git('show', 'HEAD:example.txt'), 'base')
+      assert.equal(await git('show', 'HEAD:example.txt'), 'base')
       await remote(session)
       console.log('Forge request, cancellation, pre-step and tracked/untracked diff OK')
     } else {
@@ -365,23 +360,27 @@ async function run() {
         await archive(session.id, 'retained')
         assert.equal(readFileSync(join(panelPath, file), 'utf8'), text)
         await ctx.workspaceRegistry.unarchiveSession(session.id)
-        if (file === 'example.txt') git('-C', panelDir, 'restore', file)
+        if (file === 'example.txt') await git('-C', panelDir, 'restore', file)
         else unlinkSync(join(panelPath, file))
       }
       await archive(session.id, 'removed')
       await ctx.workspaceRegistry.unarchiveSession(session.id)
       await panel.restoreWorktree(session, signal)
-      assert.equal(git('-C', panelDir, 'branch', '--show-current'), 'panel-first')
+      assert.equal(await git('-C', panelDir, 'branch', '--show-current'), 'panel-first')
       console.log('JSONL restart, dirty retention, clean archive, branch retention and restore OK')
     }
     const linked = distro && phase !== 'denied'
-    const [listing] = location(linked ? panelDir : undefined, ['worktree', 'list', '--porcelain'])
+    const [listing] = await location(linked ? panelDir : undefined, ['worktree', 'list', '--porcelain'])
     assert.doesNotMatch(listing, /prunable/)
     if (linked) assert.doesNotMatch(listing, /wsl\.localhost|wsl\$/i)
-    ok = true
+  }
+  let status = 1
+  try {
+    await exercise()
+    status = 0
   } finally {
     try { await closers.disposeAsync() }
-    finally { await boot.shutdown.shutdown(ok ? 0 : 1) }
+    finally { await boot.shutdown.shutdown(status) }
   }
 }
 
@@ -389,11 +388,11 @@ if (phase) {
   await run()
 } else {
   const modules = join(dir, 'node_modules')
-  const cleanup = new DisposableStack()
+  const cleanup = new AsyncDisposableStack()
   cleanup.defer(() => rmSync(scratch, { recursive: true, force: true, maxRetries: 3 }))
   try {
     if (!distro) mkdirSync(root)
-    initialize(() => writeFileSync(join(root, 'example.txt'), 'base\n'),
+    await initialize(() => writeFileSync(join(root, 'example.txt'), 'base\n'),
       reviewRef && { url: reviewUrl.split('/pull/')[0] + '.git', ref: reviewRef })
     mkdirSync(modules, { recursive: true })
     for (const [name, target] of [['@deepseek-ai', hostScope], ['dsh-wsl-workspace', repoRoot]]) {
@@ -416,7 +415,7 @@ if (phase) {
     }
   } finally {
     if (linux) cleanup.defer(() => wsl('/bin/rm', '-rf', '--', linux))
-    cleanup.dispose()
+    await cleanup.disposeAsync()
     console.log('Fixture removed')
   }
 }

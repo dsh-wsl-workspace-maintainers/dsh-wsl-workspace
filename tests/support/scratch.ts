@@ -23,14 +23,16 @@ export function pollClock(t: TestContext, timer: 'setInterval' | 'setTimeout', m
 }
 
 // Restore absent keys by deletion. Assigning undefined writes the string 'undefined'.
+export function overrideEnv(key: string, value?: string) {
+  const previous = process.env[key]
+  function set(next?: string) {
+    if (next === undefined) delete process.env[key]
+    else process.env[key] = next
+  }
+  set(value)
+  return () => set(previous)
+}
+
 export function testEnv(t: TestContext, values: Record<string, string | undefined>) {
-  function set(key: string, value?: string) {
-    if (value === undefined) delete process.env[key]
-    else process.env[key] = value
-  }
-  for (const [key, value] of Object.entries(values)) {
-    const previous = process.env[key]
-    t.after(() => set(key, previous))
-    set(key, value)
-  }
+  for (const [key, value] of Object.entries(values)) t.after(overrideEnv(key, value))
 }

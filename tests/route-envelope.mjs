@@ -177,8 +177,7 @@ try {
   assert(relative.status === 200 && relative.envelope?.ok === false
     && /path/.test(String(relative.envelope.error)) && !/distro/.test(String(relative.envelope.error)),
     `check with a relative path answers {ok:false} naming path ("${relative.envelope?.error ?? ''}")`)
-  // A valid absolute path makes this discriminate between rejecting the
-  // distro before constructing a UNC and reporting a missing directory.
+  // An absolute path isolates distribution validation from a missing UNC directory.
   for (const badDistro of ['..', '../evil', 'a/b', 'C:\\evil', 'Ubuntu/..']) {
     const answer = await call('check', { distro: badDistro, path: '/home/none/such/dir' })
     assert(dispatchError(answer, /distro/),
@@ -187,8 +186,7 @@ try {
       `check with distro ${JSON.stringify(badDistro)} did not fall through to a constructed UNC read`)
   }
 
-  // Windows drive stats are unreachable on POSIX. Try a real junction cycle
-  // first, then the original protected-path controls on images that need them.
+  // Try a real junction cycle before the protected-path controls on Windows.
   const statLabel = 'a non-ENOENT stat failure is not reported as absent'
   if (process.platform !== 'win32') {
     skip(statLabel, 'no Windows-drive stat failure is reachable through this route on posix')
@@ -245,8 +243,7 @@ try {
   assert(after === before, 'the registry store is byte-for-byte untouched after the refused setUser calls')
   assert(!after.includes('attacker'), 'no refused setUser left a username in the registry store')
 
-  // #129: use synthetic keys on both platforms and exercise real directory
-  // replacement on Windows. A temporarily absent drive must keep its record.
+  // #129. Keep registrations on unavailable drives. Check actual replacements on Windows.
   const driveKey = 'c:\\users\\me\\documents\\github\\automation'
   const drivePath = 'C:\\Users\\me\\Documents\\GitHub\\automation'
   const mntPath = '/mnt/c/Users/me/Documents/GitHub/automation'
@@ -254,7 +251,10 @@ try {
   const stamp = (key, born) => save({ ...readStore(), [key]: { distro, born } })
   const register = linuxPath => call('registerWindows', { distro, linuxPath, username: '' })
   const remove = path => call('removeWorkspace', { path })
-  const listed = (answer, key) => (answer.envelope?.value ?? []).some(row => row.path === key)
+  async function listed(key) {
+    const { envelope } = await call('listWorkspaceRecords')
+    return (envelope?.value ?? []).some(row => row.path === key)
+  }
 
   plantStore()
   const alias = '//wsl$/sentineldistro/home/kept/'
@@ -277,8 +277,7 @@ try {
   assert(afterRemove[driveKey] === undefined, 'the drive key is gone from the store')
   assert(afterRemove[sentinelKey] !== undefined, 'the UNC record the drive removal was not about stays in the store')
 
-  const listAfter = await call('listWorkspaceRecords')
-  assert(!listed(listAfter, driveKey),
+  assert(!await listed(driveKey),
     'listWorkspaceRecords no longer reports the removed workspace, so the client stops binding new sessions from it')
 
   const again = await remove(drivePath)
@@ -316,12 +315,12 @@ try {
   plantStore()
   const ghostKey = storedKey(join(work, 'gone-today'))
   stamp(ghostKey, 1)
-  const ghostList = await call('listWorkspaceRecords')
+  const ghostListed = await listed(ghostKey)
   const afterGhost = readStore()
   assert(afterGhost[ghostKey] !== undefined && afterGhost[ghostKey].born === 1
     && afterGhost[driveKey] !== undefined && afterGhost[sentinelKey] !== undefined,
     'a read never writes: a drive record whose directory does not answer keeps its registration and stamp')
-  assert(listed(ghostList, ghostKey),
+  assert(ghostListed,
     'and is still reported, so remounting the drive returns the workspace rather than losing it')
 
   if (process.platform !== 'win32') {
@@ -330,14 +329,12 @@ try {
     const automationDir = join(work, 'automation')
     mkdirSync(automationDir, { recursive: true })
     const realKey = storedKey(automationDir)
-    const realMnt = `/mnt/${realKey[0]}/${realKey.slice(2).replace(/\\/g, '/')}`
+    const realMnt = winToMnt(realKey)
     const bornOf = () => Math.round(statSync(automationDir).birthtimeMs)
 
-    // The cheap shape first: a record stamped for a different creation time than the
-    // folder that answers to its key, whatever deleted the old one.
+    // A mismatched creation time must retire the stale registration.
     stamp(realKey, bornOf() - 5000)
-    const replacedList = await call('listWorkspaceRecords')
-    assert(!listed(replacedList, realKey),
+    assert(!await listed(realKey),
       'a folder whose creation time differs from the registration is treated as unregistered')
     assert(readStore()[realKey] === undefined,
       'and the replacement is written away, so the client stops offering the old workspace its WSL mode')
@@ -347,22 +344,17 @@ try {
     const born = readStore()[realKey]?.born
     assert(stamped.envelope?.ok === true && typeof born === 'number' && born > 0,
       `registerWindows stamps the directory it registered (got ${JSON.stringify(born)})`)
-    const liveList = await call('listWorkspaceRecords')
-    assert(listed(liveList, realKey),
+    assert(await listed(realKey),
       'a freshly registered, existing directory survives the same validation (positive control)')
 
-    // The literal repro: delete the project, recreate it under the same name, and the
-    // fresh folder must not inherit the registration. On a file system whose creation
-    // time is too coarse to separate two writes this cell cannot be measured, and it
-    // says so rather than flaking.
+    // Skip the literal repro only if the filesystem cannot distinguish the two creation times.
     const recreatedAt = bornOf()
     rmSync(automationDir, { recursive: true, force: true })
     mkdirSync(automationDir, { recursive: true })
     if (bornOf() === recreatedAt) {
       skip('the delete-and-recreate cell', `the file system stamps both folders at ${recreatedAt}`)
     } else {
-      const inheritedList = await call('listWorkspaceRecords')
-      assert(!listed(inheritedList, realKey),
+      assert(!await listed(realKey),
         'a folder recreated under the registered name is a new workspace, not the old one wearing its clothes')
       assert(readStore()[realKey] === undefined, 'and the inherited registration is written away, not just hidden')
     }
