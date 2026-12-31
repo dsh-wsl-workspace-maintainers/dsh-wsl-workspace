@@ -545,7 +545,10 @@ try {
   // DIFFERENT directory there retires it. The positive control is the live record
   // in the same file: it must survive every one of these reads, or the gate is
   // just deleting things.
-  const ghostKey = join(work, 'gone-today').replace(/[\\/]+/g, '\\').toLowerCase().replace(/\\$/, '')
+  // A POSIX temp path has no drive letter and would make the whole store invalid.
+  const ghostKey = process.platform === 'win32'
+    ? join(work, 'gone-today').replace(/[\\/]+/g, '\\').toLowerCase()
+    : 'c:\\dsh-route-envelope\\gone-today'
   writeFileSync(store, JSON.stringify({ ...readStoreNow(), [ghostKey]: { distro: 'SentinelDistro', born: 1 } }, null, 2) + '\n', 'utf8')
   const ghostList = await post({ method: 'listWorkspaceRecords' })
   const afterGhost = readStoreNow()
@@ -558,7 +561,7 @@ try {
   assert(afterGhost[ghostKey] !== undefined && afterGhost[ghostKey].born === 1
     && afterGhost[driveKey] !== undefined && afterGhost[sentinelKey] !== undefined,
     'a read never writes: a drive record whose directory does not answer keeps its registration and stamp')
-  assert((ghostList.envelope?.value ?? []).some((r) => r.path === ghostKey),
+  assert(ghostList.envelope?.ok === true && ghostList.envelope.value.some((r) => r.path === ghostKey),
     'and is still reported, so remounting the drive returns the workspace rather than losing it')
 
   // The reporter's own step 2: same name, different directory. This one needs a folder
