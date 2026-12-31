@@ -22,26 +22,34 @@ async function main() {
   const wsName = `dsh-l4-ws-${token}`
   const wsLinux = `/tmp/${wsName}`
   const wsUnc = `\\\\wsl.localhost\\${DISTRO}\\tmp\\${wsName}`
-  const ref = await wsl(`mkdir -p '${wsLinux}' && id -u`)
-  expect(ref.code === 0 && /^\d+$/.test(ref.text.trim()), { code: ref.code }, 'workspace setup failed')
 
   // Only this composer turn may consume the script, even on the first cold web boot.
   const key = `S1KEY_${token}`
   const q = await fetch(`${STUB}/__session`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ reset: true, key, steps: [
-      toolMessage(`printf '%s\\n' '${token}' "$WSL_DISTRO_NAME" "$(id -u)" "$(pwd -P)" > '${marker}'; printf 'S1_DONE'`, 'call_s1_1'),
+      toolMessage(`printf '%s\\n' '${token}' "$WSL_DISTRO_NAME" "$(id -u)" "$(pwd -P)" "$PWD" "$(stat -Lc '%d:%i' .)" > '${marker}'; printf 'S1_DONE'`, 'call_s1_1'),
       { role: 'assistant', content: 'S1_UI_DONE' },
     ] }),
   }).then(r => r.json())
   expect(q.ok && q.sessions === 1, q, 'stub session registration failed')
 
   const gui = await connectCdp(CDP, HOST_URL)
+  let created = false
   try {
     await dismissDialogs(gui)
     await waitForVariants(gui)
+    // Create the guest fixture after the cold web boot. Check its identity
+    // independently before submission and again from the installed shell.
+    const ref = await wsl(`mkdir -m 700 '${wsLinux}' && id -u && stat -Lc '%d:%i' '${wsLinux}'`)
+    const [expectedUid, expectedDir] = ref.text.trim().split('\n')
+    created = ref.code === 0
+    expect(created && /^\d+$/.test(expectedUid) && /^\d+:\d+$/.test(expectedDir),
+      { code: ref.code }, 'workspace setup failed')
     const ws = await createAndSelectWorkspace(gui, wsUnc, wsName)
     expect(ws.selected, ws, 'workspace not selected / composer disabled')
+    const check = await wsl(`stat -Lc '%d:%i' '${wsLinux}'`)
+    expect(check.code === 0 && check.text.trim() === expectedDir, { code: check.code }, 'workspace changed before send')
     const sent = await sendPrompt(gui, `run the S1 WSL check ${key}`)
     expect(sent.ok, sent, 'composer send failed')
 
@@ -50,18 +58,12 @@ async function main() {
       try {
         const bytes = await readBytes(marker)
         observed = bytes.toString('utf8')
-        if (observed.split('\n').length === 5) break
+        if (observed.split('\n').length === 7) break
       } catch { /* marker not written yet */ }
       await sleep(500)
     }
-    let uiText = ''
-    let uiSignal = false
-    for (let i = 0; i < 20 && !uiSignal; i += 1) {
-      uiText = await gui.evaluate(`document.body?.innerText || ''`)
-      uiSignal = uiText.includes('S1_DONE') || uiText.includes('S1_UI_DONE')
-      if (!uiSignal) await sleep(250)
-    }
-    const [receipt, distro, uid, cwd] = (observed ?? '').trimEnd().split('\n')
+    const uiSignal = await gui.until(`(document.body?.innerText || '').includes('S1_UI_DONE')`, 30000)
+    const [receipt, distro, uid, cwd, logical, directory] = (observed ?? '').trimEnd().split('\n')
     const isolated = process.env.DSH_DRILL_EXPECT_REALM === '1'
     const launchText = existsSync(process.env.DSH_DRILL_LAUNCHES)
       ? readFileSync(process.env.DSH_DRILL_LAUNCHES, 'utf8') : ''
@@ -69,16 +71,18 @@ async function main() {
       .filter(Boolean).map(line => JSON.parse(line)).filter(row => row.workspace === wsName)
     const reading = {
       nonceLanded: receipt === token, distro, uid, cwd, uiSignal,
+      logicalMatches: logical === wsLinux, directoryMatches: directory === expectedDir,
       launches: launches.map(({ workspace: _workspace, ...row }) => row),
     }
-    expect(reading.nonceLanded && distro === DISTRO && uid === ref.text.trim() && cwd === wsLinux,
+    expect(reading.nonceLanded && distro === DISTRO && uid === expectedUid && cwd === wsLinux && reading.directoryMatches,
       reading, 'Bash executed in the wrong session world')
+    expect(uiSignal, reading, 'S1 completion signal never reached UI')
     expect(launches.length === 1 && launches[0].count === 1 && launches[0].isolated === isolated,
       { ...reading, isolated }, 'expected a single outer WSL launcher for the selected session')
     emit('S1-NORMAL', { ok: true, reading: { ...reading, sendLabel: sent.sendLabel, isolated, launchers: launches[0].count } })
   } finally {
     gui.close()
-    await wsl(`rm -rf '${wsLinux}' '${marker}'`)
+    if (created) await wsl(`rm -rf '${wsLinux}' '${marker}'`)
   }
 }
 
