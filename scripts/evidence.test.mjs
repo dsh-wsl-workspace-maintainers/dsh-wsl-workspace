@@ -118,8 +118,11 @@ test('L4 records launcher multiplicity only for the selected interactive workspa
   for (const isolated of [false, true]) {
     const env = { ...process.env, DSH_DRILL_LAUNCHES: trace, DSH_WSL_SUBPROCESS: isolated ? '1' : '0' }
     execFileSync(process.execPath, ['--require', './acceptance/lib/observe-bash.cjs', '-e', `
-      const run = (...args) => require('node:child_process').spawn(process.execPath,
-        ['-e', '', '--', ...args], { stdio: 'ignore', windowsHide: true })
+      const run = (...args) => {
+        const child = require('node:child_process').spawn(process.execPath,
+          ['-e', '', '--', ...args], { stdio: 'inherit', windowsHide: true })
+        child.on('close', code => { if (code !== 0) process.exitCode = 1 })
+      }
       run('wsl.exe', '--cd', '/tmp/other', 'bash', '--norc', '-i')
       run('wsl.exe', '--cd', '/tmp/${workspace}', 'bash', '-c', 'true')
       run('wsl.exe', '--cd', '/tmp/${workspace}', 'bash', '--norc', '-i')
