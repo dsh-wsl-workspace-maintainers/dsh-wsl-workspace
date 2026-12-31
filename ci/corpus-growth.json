@@ -8,7 +8,27 @@
     "114": "PR: carry DSH_SHELL into WSL bash",
     "115": "PR: variant subagent gate",
     "133": "PR: delegation group shape",
-    "134": "PR: closed candidate for #132 (superseded by #133)"
+    "134": "PR: closed candidate for #132 (superseded by #133)",
+    "157": "PR: cross-system gates, output decoding and optional web service",
+    "158": "PR: acceptance tiers and test gaps",
+    "159": "PR: unified defect catalog and drift checks",
+    "160": "PR: update transitive cross-spawn",
+    "161": "PR: host consumer coverage",
+    "162": "PR: WSL keyboard door and terminal PTY fence",
+    "163": "PR: idle polling of stopped distributions",
+    "164": "PR: pin host 0.3.0-rc.4",
+    "165": "PR: guard native worktree tools on WSL shares",
+    "166": "PR: dialog route admission on DSH 0.3",
+    "167": "PR: pin host 0.3.0-rc.5",
+    "168": "PR: share and skill discovery contracts",
+    "169": "PR: replay timeouts and stdin cleanup",
+    "172": "PR: WSL worktree and session routing",
+    "173": "PR: Windows checks and replay integrity",
+    "174": "PR: preset and shell lifecycles",
+    "176": "PR: maintenance documentation and upstream tracking",
+    "179": "PR: workspace and command reliability",
+    "180": "PR: acceptance and replay evidence",
+    "181": "PR: parallel Windows checks"
   },
   "required": {
     "130": {
