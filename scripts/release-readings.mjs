@@ -140,18 +140,39 @@ function recorded() {
   return JSON.parse(readFileSync(readingsPath, 'utf8')).versions ?? {}
 }
 
-if (['--record', '--record-replay', '--record-contract', '--check'].filter(want).length > 1) {
+const parts = ['--measure-replay', '--measure-drills', '--join-measurements']
+if (['--record', '--record-replay', '--record-contract', '--check', ...parts].filter(want).length > 1) {
   console.error('release-readings: select a single operation')
   process.exit(2)
 }
 
 // Re-measure the offline ruler independently of an expensive browser/WSL calibration.
 // Keep the existing version's drill provenance explicit. Never create a drill reading here.
-if (want('--record') || want('--record-replay')) {
+function measureReplay() {
   console.log('release-readings: running the replay (this takes minutes by design)…')
   const inputsSha256 = replayFingerprint(repoRoot)
   const replay = replayReading()
   if (inputsSha256 !== replayFingerprint(repoRoot)) throw new Error('Replay inputs changed during measurement')
+  return { inputsSha256, ...replay }
+}
+
+// Windows workers return only the readings produced here. They never write
+// partial rows to the archive. The join runs the live contract a final time.
+let joined
+if (parts.some(want)) {
+  const { measurement } = await import('../ci/measure-release.mjs')
+  const operation = parts.find(want)
+  joined = measurement(operation, { measureReplay, drillsReading })
+  if (!joined) process.exit(0)
+}
+
+if (want('--record') || want('--record-replay') || joined) {
+  if (!joined) {
+    const prepared = spawnSync(process.execPath, ['ci/prepare-release.mjs', '--prepare'], { cwd: repoRoot, stdio: 'inherit' })
+    if (prepared.status !== 0) throw new Error('Release preparation failed before replay')
+  }
+  const replay = joined?.replay ?? measureReplay()
+  const { inputsSha256 } = replay
   const contract = contractReading()
   const rows = recorded()
   const previous = rows[version]
@@ -172,7 +193,7 @@ if (want('--record') || want('--record-replay')) {
     contract: { services: contract.services, required: contract.required, worlds: contract.worlds, collisions: contract.collisions },
     drills: want('--record-replay')
       ? { head: previous.head, takenAt: previous.takenAt, ...previous.drills }
-      : drillsReading(),
+      : joined?.drills ?? drillsReading(),
   }
   writeFileSync(readingsPath, `${JSON.stringify({
     note: 'the two readings a release carries, written by `npm run release:readings`; `npm run test:readings` (and the publish job) refuse a version without them. Do not hand-edit.',

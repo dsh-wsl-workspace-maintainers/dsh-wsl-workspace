@@ -1,0 +1,129 @@
+name: release-measure
+
+on:
+  push:
+    branches: ['measure/v*']
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      preview: ${{ steps.pack.outputs.preview }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: node scripts/verify-lib-sync.mjs --check-only
+      - uses: actions/cache@v4
+        with:
+          path: ci/deps/node_modules
+          key: pinned-deps-${{ runner.os }}-${{ hashFiles('ci/deps/package-lock.json') }}
+      - run: node ci/install-pinned.mjs
+      - name: Verify both panels, locks, Desktop and the actual preview before measuring
+        id: pack
+        run: node ci/measure-release.mjs preview "$GITHUB_OUTPUT"
+      - name: Verify the model and terminal stack before scheduling either Windows machine
+        run: node --test ci/l4-observations.test.mjs ci/s7-probe.test.mjs ci/terminal-host.mjs
+      - run: npm run prepublishOnly
+
+  replay:
+    needs: prepare
+    runs-on: windows-latest
+    timeout-minutes: 40
+    outputs:
+      part: ${{ steps.capture.outputs.part }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      # The node gates include conditional real-WSL tests. A bare Windows
+      # runner could silently skip those tests and change the ruler.
+      - uses: ./.github/actions/release-windows
+      - name: Run every Windows replay gate on its own checkout
+        id: capture
+        run: node scripts/release-readings.mjs --measure-replay
+
+  drills:
+    needs: prepare
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      DSH_DRILL_DISTRO: Ubuntu-24.04
+      DSH_EXPECT_WSL_VERSION: 2
+    outputs:
+      part: ${{ steps.capture.outputs.part }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: ./.github/actions/release-windows
+      - name: Live fault injection on the unmodified candidate
+        run: ./acceptance/run-drills.ps1 -Root "$PWD"
+      - id: capture
+        run: node scripts/release-readings.mjs --measure-drills
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: measurement-drills
+          path: |
+            acceptance/results/drills-*.json
+            acceptance/results/d8-*.json
+          if-no-files-found: error
+          retention-days: 14
+
+  readings:
+    needs: [prepare, replay, drills]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - uses: actions/cache@v4
+        with:
+          path: ci/deps/node_modules
+          key: pinned-deps-${{ runner.os }}-${{ hashFiles('ci/deps/package-lock.json') }}
+      - run: node ci/install-pinned.mjs
+      - name: Join the two fresh readings and run the live host contract
+        env:
+          REPLAY_PART: ${{ needs.replay.outputs.part }}
+          DRILL_PART: ${{ needs.drills.outputs.part }}
+        run: node scripts/release-readings.mjs --join-measurements
+      - name: Validate the candidate and compare the package and both changelogs
+        env:
+          EXPECTED_PREVIEW: ${{ needs.prepare.outputs.preview }}
+        run: node ci/measure-release.mjs export "$RUNNER_TEMP/measurement.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: measurement-${{ github.sha }}
+          path: ${{ runner.temp }}/measurement.json
+          if-no-files-found: error
+          retention-days: 14

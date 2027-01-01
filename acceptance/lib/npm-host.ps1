@@ -170,9 +170,7 @@ function Wait-AcceptanceWebUrl($HostRun, [int]$Port, [int]$Seconds = 90) {
     if ($HostRun.Process.HasExited -and -not $url) { break }
   }
   if (-not $url) {
-    $logs = @()
-    foreach ($file in @($HostRun.StdOut, $HostRun.StdErr)) { if (Test-Path $file) { $logs += (Get-Content $file -Tail 25) } }
-    throw "L-host did not publish URL; processExited=$($HostRun.Process.HasExited); log: $($logs -join ' | ')"
+    throw "L-host did not publish URL; processExited=$($HostRun.Process.HasExited)"
   }
   return $url
 }
@@ -188,23 +186,24 @@ function Invoke-AcceptanceProbe([string]$NodeExe, [string]$Script, [int]$Timeout
   $out = Join-Path $env:TEMP "dsh-acc-probe-$tag.out"
   $err = Join-Path $env:TEMP "dsh-acc-probe-$tag.err"
   $cwd = if ($WorkDir) { $WorkDir } else { Split-Path $Script -Parent }
-  $p = Start-Process -FilePath $NodeExe -ArgumentList @($Script) -WorkingDirectory $cwd -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+  $p = Start-Process -WindowStyle Hidden -FilePath $NodeExe -ArgumentList @('"' + $Script + '"') -WorkingDirectory $cwd -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
   $deadline = (Get-Date).AddSeconds($TimeoutSec)
   while (-not $p.HasExited -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
   $timedOut = -not $p.HasExited
   if ($timedOut) { Stop-AcceptanceProcessTree $p; Start-Sleep -Milliseconds 300 }
+  if ($p.HasExited) { $p.WaitForExit() }
   $rawOut = if (Test-Path $out) { Get-Content $out -Raw -ErrorAction SilentlyContinue } else { '' }
-  $rawErr = if (Test-Path $err) { Get-Content $err -Raw -ErrorAction SilentlyContinue } else { '' }
   Remove-Item -LiteralPath $out, $err -Force -ErrorAction SilentlyContinue
   $reading = $null
   foreach ($line in ($rawOut -split "`n" | Where-Object { $_.TrimStart().StartsWith('{') })) {
     try { $reading = $line | ConvertFrom-Json } catch { }
   }
-  if (-not $reading) {
+  if ($timedOut -or -not $reading) {
     $name = [IO.Path]::GetFileNameWithoutExtension($Script)
-    $reading = [pscustomobject]@{ id = $name; ok = $false; error = "probe emitted no JSON (exit=$($p.ExitCode), timedOut=$timedOut): $(($rawErr + ' ' + $rawOut).Trim())"; reading = $null }
+    if ($name -match '^p16-(s[1-7]-.+)$') { $name = $Matches[1].ToUpperInvariant() }
+    $failure = if ($timedOut) { "probe exceeded ${TimeoutSec}s timeout" } else { "probe emitted no JSON" }
+    return [pscustomobject]@{ id = $name; ok = $false; error = $failure; timedOut = $timedOut; reading = $null }
   }
-  if ($timedOut) { $reading.error = "probe exceeded ${TimeoutSec}s timeout; $($reading.error)"; $reading.ok = $false }
   elseif ($p.ExitCode -ne 0 -or $reading.skipped -eq $true) { $reading.ok = $false }
   return $reading
 }

@@ -1,0 +1,33 @@
+name: Prepare the isolated release runner
+description: Start the locked install, pinned host and verified Ubuntu import together
+runs:
+  using: composite
+  steps:
+    - name: Start locked install, pnpm host and Ubuntu 24.04
+      shell: pwsh
+      run: |
+        $dir = Join-Path $env:RUNNER_TEMP "release-host-$([guid]::NewGuid())"
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        $env:DSH_HOST_CACHE_ROOT = $dir
+        "DSH_HOST_CACHE_ROOT=$dir" >> $env:GITHUB_ENV
+        ./acceptance/prepare-core.ps1 -ReleaseOnly -Start Setup
+    - name: Restore pinned dependency cache
+      uses: actions/cache@v4
+      with:
+        path: ci/deps/node_modules
+        key: pinned-deps-${{ runner.os }}-${{ hashFiles('ci/deps/package-lock.json') }}
+    - name: Join workers and verify installed pins
+      id: prepare
+      shell: pwsh
+      run: ./acceptance/prepare-core.ps1 -ReleaseOnly
+    - name: Fall back to setup-wsl when the direct image is unavailable
+      if: steps.prepare.outputs.imported != 'true'
+      uses: Vampire/setup-wsl@v3
+      with:
+        distribution: Ubuntu-24.04
+        set-as-default: 'true'
+        use-cache: 'false'
+    - name: Verify fallback default distribution and kernel and warm 9P
+      if: steps.prepare.outputs.imported != 'true'
+      shell: pwsh
+      run: ./acceptance/provision-wsl.ps1 -Distro Ubuntu-24.04 -WslVersion 2
