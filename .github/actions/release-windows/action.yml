@@ -1,0 +1,51 @@
+name: Prepare the isolated release runner
+description: Start the locked install, pinned host and verified Ubuntu import together
+inputs:
+  legacy:
+    description: Use the original installation steps on manual repairs of the unsplit workflow
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Start locked install, pnpm host and Ubuntu 24.04
+      if: inputs.legacy != 'true'
+      shell: pwsh
+      run: |
+        $dir = Join-Path $env:RUNNER_TEMP "release-host-$([guid]::NewGuid())"
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        $env:DSH_HOST_CACHE_ROOT = $dir
+        "DSH_HOST_CACHE_ROOT=$dir" >> $env:GITHUB_ENV
+        ./acceptance/prepare-core.ps1 -ReleaseOnly -Start Setup
+    - name: Restore pinned dependency cache
+      uses: actions/cache@v4
+      with:
+        path: ci/deps/node_modules
+        key: pinned-deps-${{ runner.os }}-${{ hashFiles('ci/deps/package-lock.json') }}
+    - name: Install dependencies for the original Windows runner
+      if: inputs.legacy == 'true'
+      shell: pwsh
+      run: |
+        npm ci
+        if ($LASTEXITCODE) { throw 'Locked install failed' }
+        node ci/install-pinned.mjs
+        if ($LASTEXITCODE) { throw 'Pinned install failed' }
+        npm i -g pnpm@11
+        if ($LASTEXITCODE) { throw 'pnpm installation failed' }
+        Push-Location $env:RUNNER_TEMP
+        try { pnpm --version } finally { Pop-Location }
+    - name: Join workers and verify installed pins
+      if: inputs.legacy != 'true'
+      id: prepare
+      shell: pwsh
+      run: ./acceptance/prepare-core.ps1 -ReleaseOnly
+    - name: Fall back to setup-wsl when the direct image is unavailable
+      if: inputs.legacy == 'true' || steps.prepare.outputs.imported != 'true'
+      uses: Vampire/setup-wsl@v3
+      with:
+        distribution: Ubuntu-24.04
+        set-as-default: 'true'
+        use-cache: 'false'
+    - name: Verify fallback default distribution and kernel and warm 9P
+      if: inputs.legacy == 'true' || steps.prepare.outputs.imported != 'true'
+      shell: pwsh
+      run: ./acceptance/provision-wsl.ps1 -Distro Ubuntu-24.04 -WslVersion 2
