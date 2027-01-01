@@ -4,7 +4,7 @@ import { connectCdp, dismissDialogs, sleep, waitForVariants } from '../lib/l4-gu
 
 const HOST_URL = process.env.DSH_DRILL_HOST_URL
 const CDP = process.env.DSH_DRILL_CDP ?? 'http://127.0.0.1:9229'
-let gui, markerDir
+let gui, markerDir, stage = 'connect'
 
 async function main() {
   if (!HOST_URL) {
@@ -14,7 +14,9 @@ async function main() {
   gui = await connectCdp(CDP, HOST_URL)
   const { evaluate } = gui
   await dismissDialogs(gui)
+  stage = 'presets'
   await waitForVariants(gui)
+  stage = 'dialog'
 
   await evaluate(`document.querySelector('.dww-action').click()`)
   let hasPath = false
@@ -24,7 +26,10 @@ async function main() {
   }
   expect(hasPath, { hasPath }, 'Add-WSL-workspace dialog did not open')
   markerDir = `d8-fresh-${nonce()}`
-  await reference(`mkdir -p '/tmp/${markerDir}'`)
+  stage = 'fixture'
+  const fixture = await reference(`mkdir -m 700 '/tmp/${markerDir}'`)
+  expect(fixture.code === 0, {}, 'D8 fixture creation failed')
+  stage = 'browse'
 
   // Both the input and the check button carry `disabled={opening || busy}` during the dialog's
   // initial open pass (preset health, distro list, default `/` browse). A synthetic `.click()` on a
@@ -99,9 +104,11 @@ async function main() {
       [...strip.childNodes].some(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim())).length }
   })()`)
   const oracle = await reference('ls -1 /tmp')
+  expect(oracle.code === 0, {}, 'D8 oracle failed')
   const oracleNames = oracle.text.trim().split('\n').map(s => s.trim()).filter(Boolean)
   const sawMarker = rows.some(row => row.includes(markerDir))
   const matched = rows.filter(row => oracleNames.some(name => name && row.includes(name)))
+  stage = 'observation'
   const reading = { healthyErrors, messages, pendingRetries, sawMarker, rowCount: rows.length, matched: matched.length }
   expect(sawMarker, reading, 'GUI directory listing never showed this round random /tmp entry (stale initial listing)')
   expect(matched.length > 0, reading, 'GUI directory listing did not match the real /tmp observed from a separate WSL process')
@@ -111,7 +118,7 @@ async function main() {
 }
 
 main().catch(error => {
-  emit('P16-CLIENT-E2E', { ok: false, error: error.message, assertion: error.assertion, reading: error.reading ?? null })
+  emit('P16-CLIENT-E2E', { ok: false, error: `D8 failed at ${stage}`, assertion: error.assertion, reading: error.reading ?? null })
   process.exitCode = 1
 }).finally(async () => {
   gui?.close()

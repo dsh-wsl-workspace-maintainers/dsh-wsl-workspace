@@ -19,6 +19,9 @@ if (-not $d8 -or $d8.verdict -notin @('CAUGHT', 'MISSED', 'HARNESS_ERROR')) {
   $d8 | ConvertTo-Json | Set-Content -LiteralPath $d8File -Encoding utf8
 }
 "D8 arm: $($d8.verdict)"
+if ($d8.verdict -ne 'CAUGHT') {
+  Write-Host "::error title=D8 $($d8.verdict)::Check baseline, mutation and restore separately. D1-D7 will continue."
+}
 # Always collect the independent D1-D7 readings. The aggregate must still fail on D8.
 $env:DSH_DRILL_ROOT = $Root
 $env:DSH_DRILL_HOST_URL = ''

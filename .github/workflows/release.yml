@@ -17,44 +17,81 @@ on:
         required: false
 
 permissions:
-  # `contents: write` is for the Release object only — the package itself goes out through OIDC, and
-  # the workflow never touches a package token. `actions: read` is the tag-gate step below asking
-  # the API whether this commit ever went through `checks`.
-  contents: write
-  id-token: write
-  actions: read
+  contents: read
 
 concurrency:
   group: release-${{ github.event.inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      sha: ${{ steps.target.outputs.sha }}
+      tag: ${{ steps.target.outputs.tag }}
+      receipt: ${{ steps.select.outputs.receipt }}
+    steps:
+      - name: Validate the requested tag before checkout
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]] || exit 1
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Pin the tag and check its version before scheduling Windows
+        id: target
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          [[ "v$VERSION" == "$TAG" ]] || exit 1
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Find a completed preflight on the matching release branch
+        id: select
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.target.outputs.tag }}
+        run: node ci/preflight.mjs select
+
   release-acceptance:
     name: blocking cross-system and browser preflight
+    needs: plan
+    if: needs.plan.outputs.receipt == ''
     uses: ./.github/workflows/acceptance-release.yml
     with:
-      ref: ${{ github.event.inputs.tag || github.ref }}
+      ref: ${{ needs.plan.outputs.sha }}
     permissions:
       contents: read
 
   publish:
-    needs: release-acceptance
+    needs: [plan, release-acceptance]
+    # Only a verified receipt may explain a skipped call. Cancellation, a
+    # failed plan, and an unsuccessful fallback all block the write job.
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      ((github.event_name == 'push' && needs.plan.outputs.receipt != '' && needs.release-acceptance.result == 'skipped') ||
+      (needs.plan.outputs.receipt == '' && needs.release-acceptance.result == 'success'))
+    permissions:
+      contents: write
+      id-token: write
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Resolve the tag this run publishes
-        id: ref
-        run: |
-          TAG="${{ github.event.inputs.tag }}"
-          if [ -z "$TAG" ]; then TAG="${GITHUB_REF_NAME}"; fi
-          case "$TAG" in
-            v*) ;;
-            *) echo "::error::expected a v* tag, got '$TAG'"; exit 1 ;;
-          esac
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
-          ref: ${{ steps.ref.outputs.tag }}
+          ref: refs/tags/${{ needs.plan.outputs.tag }}
           # check-desktop-trigger diffs against the previous release tag; a shallow
           # checkout has no tags and no parent, which must be UNVERIFIED, not green.
           fetch-depth: 0
@@ -63,10 +100,14 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - name: Refuse a tag that moved after preflight selection
+        env:
+          EXPECTED_SHA: ${{ needs.plan.outputs.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
       - run: npm ci
       - name: the tag agrees with the package version
         run: |
-          WANT="${{ steps.ref.outputs.tag }}"
+          WANT="${{ needs.plan.outputs.tag }}"
           WANT="${WANT#v}"
           HAVE="$(node -p "require('./package.json').version")"
           if [ "$WANT" != "$HAVE" ]; then
@@ -83,8 +124,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           SHA="$(git rev-parse HEAD)"
-          COUNT="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=${SHA}&event=push&per_page=100" \
-            --jq '[.workflow_runs[] | select(.name == "checks" and .conclusion == "success")] | length')"
+          WORKFLOW="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml" --jq '.id')"
+          COUNT="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=${SHA}&event=push&per_page=100" |
+            jq --arg sha "$SHA" --arg id "$WORKFLOW" --arg repo "$GITHUB_REPOSITORY_ID" \
+              '[.workflow_runs[] | select(.name == "checks" and .conclusion == "success"
+                and .status == "completed" and .event == "push" and .head_sha == $sha
+                and .path == ".github/workflows/ci.yml" and (.workflow_id | tostring) == $id
+                and (.repository.id | tostring) == $repo and (.head_repository.id | tostring) == $repo)] | length')"
           if [ "$COUNT" = "0" ]; then
             echo "::error::no successful 'checks' push run for ${SHA:0:7} — tag a commit that went through push CI on main, ci/** or release/** (wait for a successful run)"
             exit 1
@@ -126,6 +172,13 @@ jobs:
           path: docs/release-behaviour-matrix.zh.md
           if-no-files-found: warn
           retention-days: 90
+      - name: Recheck the same preflight before publication
+        if: needs.plan.outputs.receipt != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+          EXPECTED_RUN: ${{ needs.plan.outputs.receipt }}
+        run: node ci/preflight.mjs confirm
       - name: publish through Trusted Publishing
         # No NODE_AUTH_TOKEN: npm exchanges the workflow's OIDC identity for a short-lived publish grant,
         # and `--provenance` records which commit and workflow produced these bytes.

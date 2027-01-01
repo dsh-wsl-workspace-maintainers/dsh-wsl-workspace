@@ -4,6 +4,10 @@ All notable changes to `dsh-wsl-workspace`, newest first. Back to the [README](R
 
 > **This is append-only history, not a set of links.** Older entries name repository-only files (`src/…`, `tests/…`, `docs/…`) and reading files on the maintainer's machine; those are records of what was measured, and neither they nor any path outside this package are shipped in it. The package ships `lib/`, `native/wsl-observe.cs`, `vendor/landlock/`, `cordis.patch.yml`, both READMEs, `TESTING.md`, both CHANGELOGs and `docs/driving.*`.
 
+## 0.7.16-drill.101.1203 — 2027-01-01
+
+This version will not be published. This rehearsal measures the pre-push S7 checks, Windows replay and full preflight. It verifies the package and both release announcements on the same candidate.
+
 ## 0.7.15 — 2026-12-31
 
 Forge can now manage Git worktrees directly on WSL shares. Commands, file tools and search follow the checkout selected in the session. If Bash exits unexpectedly, the plugin keeps the result of the first attempt so a command with side effects does not run again automatically.
