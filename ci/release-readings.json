@@ -174,6 +174,52 @@
         "allCaught": true,
         "file": "drills-2026-12-29T05-46-48-777Z.json"
       }
+    },
+    "0.7.16-drill.101.1203": {
+      "takenAt": "2027-01-01 0423",
+      "head": "cb2cc5c",
+      "tableSha": "388c098a7fbd",
+      "replay": {
+        "inputsSha256": "f43a15eecf8e6f5bc5ec2c4f2887acefa53a2539fab024db0b5f73f129bf08ec",
+        "platform": "win32",
+        "gateRuns": 51,
+        "caught": 34,
+        "total": 34,
+        "strict": 32,
+        "invariantStrict": 3,
+        "variantsCaught": 51,
+        "variantsTotal": 51,
+        "catalogUnits": 38,
+        "catalogVariants": 56,
+        "misses": [],
+        "probeOnlyUnits": [
+          "D2",
+          "D3",
+          "D4",
+          "#146"
+        ]
+      },
+      "contract": {
+        "services": 27,
+        "required": [
+          "agentPresets",
+          "remote.agentPresets",
+          "sessions",
+          "subprocess",
+          "tools",
+          "uiWorkspace",
+          "webServer",
+          "workspaces"
+        ],
+        "worlds": 10,
+        "collisions": 0
+      },
+      "drills": {
+        "caught": 8,
+        "total": 8,
+        "allCaught": true,
+        "file": "drills-2027-01-01T04-20-59-178Z.json"
+      }
     }
   }
 }
