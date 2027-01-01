@@ -16,6 +16,16 @@
 // product, and what `resolveWorkdir` fell back to before the field existed. The arms stay honest
 // because the drivers assert a foreground result comes back: if this stub ever stops being equivalent,
 // the host arm throws and the gate reddens instead of comparing against a corpse.
+// The pinned host builds the tools service on top of prompt sections and session
+// projections. Use its own providers in every arm, including the PTY controls.
+export async function mountToolServices(ctx) {
+  for (const name of ['session-store', 'session-data-persisted', 'session-projection', 'system-prompt', 'tools', 'tool-registry-native', 'shell-env']) {
+    const mod = await import(new URL(`../../ci/deps/node_modules/@deepseek-ai/dsh-${name}/lib/index.js`, import.meta.url))
+    await ctx.plugin(mod.default ?? mod)
+  }
+  if (!ctx.tools || !ctx.systemPrompt) throw new Error('pinned host tool services did not activate')
+}
+
 /**
  * Provide `workingDirectory` on a context, returning the session's own cwd the way an unmodified
  * session reports it.
@@ -26,6 +36,7 @@ export function provideWorkingDirectory(ctx, sessionCwd) {
   const provided = ctx.provide?.('workingDirectory', {
     // The product's service returns the directory the session is *currently* in; these drivers never
     // move it behind the session header, so the header is the answer.
+    get: session => session.header?.cwd ?? sessionCwd,
     ensure: async (agent) => agent?.session?.header?.cwd ?? agent?.session?.cwd ?? sessionCwd,
     directory: (agent) => agent?.session?.header?.cwd ?? agent?.session?.cwd ?? sessionCwd,
     dispose: async () => {},

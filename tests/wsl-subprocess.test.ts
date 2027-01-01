@@ -4,7 +4,7 @@
  * Two halves are pinned here. The mapping half is pure and always runs: which
  * distribution a cwd names, what `wsl.exe` is asked to do, and how the child's
  * environment is scrubbed. The execution half needs a real distribution, so it
- * runs only where `wsl.exe` answers and is a named skip everywhere else — a
+ * runs only with a distribution and is a named skip everywhere else — a
  * skip is never a pass.
  *
  * @module dsh-wsl-workspace/tests/wsl-subprocess
@@ -15,6 +15,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 
 import { Context } from '@deepseek-ai/cordis'
+import { decodeWslOutput } from '../src/shared/wsl.ts'
 
 import {
   TailCollector,
@@ -24,23 +25,37 @@ import {
   launchTargetOf,
 } from '../src/host/wsl-subprocess.ts'
 
-/** Whether this machine can actually run the execution half. */
-function wslAvailable (): boolean {
-  if (process.platform !== 'win32') return false
+// Windows runners can have wsl.exe and a successful, empty list. A runner
+// provisioned for a specific distro must try that distro even if discovery
+// would fail, so a missing or broken provision remains an execution failure.
+function firstDistro (out: Buffer): string | undefined {
+  return decodeWslOutput(out).split(/\r?\n/).map(line => line.trim())
+    .find(name => name !== '' && !/^docker-desktop(?:-data)?$/i.test(name))
+}
+
+function executionDistro (): string | undefined {
+  if (process.platform !== 'win32') return undefined
+  if (process.env.DSH_DRILL_DISTRO) return process.env.DSH_DRILL_DISTRO
   try {
-    execFileSync('wsl.exe', ['-l', '-q'], { stdio: 'ignore', timeout: 15_000 })
-    return true
+    return firstDistro(execFileSync('wsl.exe', ['-l', '-q'], {
+      stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 15_000,
+    }))
   } catch {
-    return false
+    return undefined
   }
 }
 
-/** The first distribution name `wsl.exe` reports. */
-function firstDistro (): string {
-  const out = execFileSync('wsl.exe', ['-l', '-q'], { encoding: 'buffer', timeout: 15_000 })
-  const text = out.toString('utf16le').replace(/\0/g, '')
-  return text.split(/\r?\n/).map(line => line.trim()).filter(Boolean)[0] ?? ''
-}
+const distro = executionDistro()
+const realWsl = { skip: distro ? false : 'no WSL test distribution available' }
+
+test('an empty WSL list is distinct from a registered test distribution', () => {
+  assert.equal(firstDistro(Buffer.alloc(0)), undefined)
+  for (const encoding of ['utf16le', 'utf8'] as const) {
+    assert.equal(firstDistro(Buffer.from(' \r\n', encoding)), undefined)
+    assert.equal(firstDistro(Buffer.from('docker-desktop\r\ndocker-desktop-data\r\n', encoding)), undefined)
+    assert.equal(firstDistro(Buffer.from('docker-desktop\r\nUbuntu-24.04\r\nDebian\r\n', encoding)), 'Ubuntu-24.04')
+  }
+})
 
 test('a cwd names its distribution: UNC says it, a drive path needs the fallback', () => {
   const unc = launchTargetOf('\\\\wsl.localhost\\Ubuntu\\home\\ruler\\repo', undefined)
@@ -87,9 +102,8 @@ test('a collector keeps the tail, remembers the whole length, and reports a loss
     'an offset that slid out returns the whole retained tail and says so')
 })
 
-test('the runtime runs a child inside the distribution (real WSL)', { skip: wslAvailable() ? false : 'no wsl.exe on this machine' }, async () => {
-  const distro = firstDistro()
-  assert.ok(distro !== '', 'wsl.exe listed no distribution')
+test('the runtime runs a child inside the distribution (real WSL)', realWsl, async () => {
+  assert.ok(distro, 'wsl.exe listed no distribution')
   const ctx = new Context()
   const runtime = new WslSubprocessRuntime(ctx, { distro })
   const uncCwd = `\\\\wsl.localhost\\${distro}\\tmp`
@@ -128,12 +142,12 @@ test('terminal allocation is delegated to the host runtime, and refuses when the
   )
 })
 
-test('[invariant] cancelled stdin frames leave no staged file in the distribution /tmp (real WSL)', { skip: wslAvailable() ? false : 'no wsl.exe on this machine' }, async () => {
+test('[invariant] cancelled stdin frames leave no staged file in the distribution /tmp (real WSL)', realWsl, async () => {
   type SpawnHost = import('../src/host/wsl-bash-session.ts').WslBashSpawnHost
   const { default: LocalSubprocessRuntime } = await import('@deepseek-ai/dsh-subprocess-local')
   const { WslBashSession } = await import('../src/host/wsl-bash-session.ts')
   const { buildSessionSpec, PROBE_CONFIG } = await import('../src/host/wsl-bash-tool.ts')
-  const distro = process.env.DSH_DRILL_DISTRO || firstDistro()
+  assert.ok(distro, 'stdin cleanup requires a distribution')
   const ctx = new Context()
   const fiber = await ctx.plugin(LocalSubprocessRuntime)
   const subprocess = ctx.get('subprocess')

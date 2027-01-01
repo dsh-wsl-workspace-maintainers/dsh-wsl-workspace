@@ -199,6 +199,8 @@ try {
     '- insert:',
     ...pathRow('subprocess-local', '@deepseek-ai/dsh-subprocess-local'),
     ...pathRow('fs-local', '@deepseek-ai/dsh-fs-local'),
+    ...pathRow('session-store', '@deepseek-ai/dsh-session-store'),
+    ...pathRow('session-data', '@deepseek-ai/dsh-session-data-persisted'),
     ...pathRow('session-projection', '@deepseek-ai/dsh-session-projection'),
     ...pathRow('sandbox-policy', '@deepseek-ai/dsh-sandbox-policy', [
       '      config:',
@@ -226,7 +228,7 @@ try {
   const resolveSandbox = (ectx) => {
     const key = ectx?.[ISOLATE]?.sandbox
     const impl = key === undefined ? undefined : ectx.reflect.store[key]
-    return { realm: key === undefined ? 'none' : String(key), provider: impl?.value, state: impl?.fiber?.state }
+    return { realm: key === undefined ? 'none' : String(key), provider: impl?.value, state: impl?.ctx?.fiber?.state }
   }
   const identity = (provider) => provider === undefined ? {
     constructor: 'none',
@@ -286,9 +288,12 @@ try {
     const key = ctx[ISOLATE]?.sandbox
     const impl = key === undefined ? undefined : ctx.reflect.store[key]
     const hostRow = entryOf('sandbox')
+    const owner = impl?.ctx?.fiber
     return {
-      fiberUid: impl?.fiber?.uid ?? null,
-      ownedByHostSandboxRow: !!hostRow && impl?.fiber === hostRow.fiber,
+      fiberUid: owner?.uid ?? null,
+      rowUid: hostRow?.fiber?.uid ?? null,
+      ownedByHostSandboxRow: Number.isInteger(owner?.uid) && owner.state === 2
+        && hostRow?.fiber?.state === 2 && owner.uid === hostRow.fiber.uid,
     }
   })()
   add('1-provider-with-our-plugin-mounted',
@@ -450,7 +455,7 @@ try {
       mutationError,
     })
 
-  await within(typeof shutdown === 'function' ? shutdown() : Promise.resolve(), 30_000, 'shutdown')
+  await within(typeof shutdown === 'function' ? shutdown() : shutdown.shutdown(0), 30_000, 'shutdown')
   clearTimeout(watchdog)
   report(rows, win32One
     ? 'W78-ANSWERED — run_code 向宿主的 @deepseek-ai/dsh-sandbox-local（win32 = windows-acl runner）要 confine，'

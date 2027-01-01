@@ -17,13 +17,13 @@
  *     about the realm.
  *   · **2 — the isolate arm.** The world our own `src/host/variants.ts` generates (`wslWorldGroup` emits
  *     `isolate: { shell: true, fs: true }`), written to a temp file and mounted by the Loader. Expected:
- *     the exact #54 string. The host fs row's `readImage` switch is re-armed in the fixture text for
+ *     the exact #54 string on the affected host, and a verifiable image on 0.3.0-rc.5. The host fs row's `readImage` switch is re-armed in the fixture text for
  *     this arm and its mutation control — the product turned it off for #105, and the realm failure is
  *     about a registration that is no longer mounted by default.
  *   · **3 — mechanism.** Which realm key `fs` carries on each side, and where an implementation exists —
  *     so the verdict says *why* the lookup failed, not only that it failed.
  *   · **4 — mutation control.** One token of the generated text removed in memory (`    fs: true`), arm 2
- *     re-run. If the red cannot be moved, this file is a decoration, not an instrument.
+ *     re-run. The host must now resolve the same filesystem slot on both sides and return the image.
  *   · **5 — before path resolution?** The same world call against a path that does not exist: if it
  *     answers with the realm string instead of `not found`, the failure happens before any path is
  *     resolved, which is what #54 claims.
@@ -36,7 +36,7 @@
  *     the host's rather than sitting beside it — which is why the host's realm failure is measured in
  *     arm 2, the same world with our row absent, and row 6 prints whichever of the two the boot
  *     actually left in the table. A row that stops answering, or one that costs the other file tools,
- *     reddens row 6; a world that stopped failing reddens row 2.
+ *     reddens row 6. Rows 2 and 5 pin both host answers for the release under test.
  *
  * What this harness deliberately does NOT fake, and what it therefore has to disclose:
  *
@@ -70,7 +70,7 @@
  *   node tests/support/realm-probe.mjs
  */
 
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { hostRoots as sharedHostRoots, canonicalUrl, inactiveDetail } from './host-closure.mjs'
 import { finish } from './report.mjs'
 import { tmpdir } from 'node:os'
@@ -302,7 +302,9 @@ mkdirSync(SCRATCH, { recursive: true })
 const home = join(SCRATCH, 'w54-probe-home')
 rmSync(home, { recursive: true, force: true })
 mkdirSync(home, { recursive: true })
-const png = join(SCRATCH, 'w54-probe.png')
+// A Windows runner can expose TEMP via an 8.3 alias or a junction. Hand
+// the host the canonical spelling so the exact returned-path check holds.
+const png = join(realpathSync.native(SCRATCH), 'w54-probe.png')
 writeFileSync(png, PNG_BYTES)
 
 const rows = []
@@ -325,6 +327,7 @@ try {
   const { createLaunchEnvironmentSnapshot } = (await hostModule('@deepseek-ai/dsh-launch-environment', overrides)).namespace
   const providers = {
     'system-prompt': await hostModule('@deepseek-ai/dsh-system-prompt', overrides),
+    registry: await hostModule('@deepseek-ai/dsh-tool-registry-native', overrides),
     tools: await hostModule('@deepseek-ai/dsh-tools', overrides),
     'fs-local': await hostModule('@deepseek-ai/dsh-fs-local', overrides),
     attachment: await hostModule('@deepseek-ai/dsh-attachment-local', overrides),
@@ -337,6 +340,8 @@ try {
     // including the control arm, whose whole job is to show the host answering. `workingDirectory` itself
     // injects `fs`, `sessionProjections` and `systemPrompt`, so the projection row comes with it.
     'working-directory': await hostModule('@deepseek-ai/dsh-working-directory', overrides),
+    'session-store': await hostModule('@deepseek-ai/dsh-session-store', overrides),
+    'session-data': await hostModule('@deepseek-ai/dsh-session-data-persisted', overrides),
     'session-projection': await hostModule('@deepseek-ai/dsh-session-projection', overrides),
   }
 
@@ -409,36 +414,30 @@ try {
   // the agent's own `ctx.fiber` (`Cannot read properties of undefined (reading 'fiber')`, measured
   // 2026-10-19) — so the fixture carries the liveness handle a live agent has. It is still a fixture: the
   // arms measure the host's fs seam, not the agent lifecycle.
-  const { Session, SESSION_FORMAT_VERSION } = (await hostModule('@deepseek-ai/dsh-session', overrides)).namespace
-  const execution = (() => {
-    // A session the host can actually read: 0.2.1-rc.2's tool-fs walks the real session API and died on
-    // `session.snapshotEvents is not a function` with the previous hand-forged literal (measured 2026-10-19,
-    // the same trap `rc2-consumers` records for `workingDirectory.ensure`). `Session.create` is the host's
-    // own detached constructor — no store, no disk — with exactly one method pinned: the image-route gate
-    // reads `session.requestHeader().config`, and a fresh session has no `request/header` event to fold yet.
-    const build = () => {
-      const real = Session.create('w54-session', undefined, {
-        version: SESSION_FORMAT_VERSION, id: 'w54-session', createdAt: Date.now(), isSeeded: false, cwd: SCRATCH,
-      })
-      const session = Object.create(Object.getPrototypeOf(real))
-      Object.assign(session, real)
+  const { Session } = (await hostModule('@deepseek-ai/dsh-session-store', overrides)).namespace
+  const { ArraySessionData } = (await hostModule('@deepseek-ai/dsh-session-data', overrides)).namespace
+  const { SESSION_FORMAT_VERSION } = (await hostModule('@deepseek-ai/dsh-session', overrides)).namespace
+  // Session state belongs to a particular boot's projection registry. Never
+  // reuse a session from the control in an isolated or mutated arm.
+  const sessions = new WeakMap()
+  const execution = ctx => {
+    if (!sessions.has(ctx)) {
+      const header = { version: SESSION_FORMAT_VERSION, id: 'w54-session', createdAt: Date.now(), isSeeded: false, cwd: SCRATCH }
+      const data = new ArraySessionData({ header, events: [], inheritedEventCount: 0 }, ctx.sessionData)
+      const session = Session.fromData(data, { mode: 'create' })
       session.requestHeader = () => ({ config: { ...route } })
-      return session
+      sessions.set(ctx, session)
     }
-    let cached
-    return () => {
-      cached ??= build()
-      return {
-        signal: new AbortController().signal,
-        agent: {
-          id: 'agent-w54',
-          options: { ...route },
-          ctx: { fiber: { assertActive: () => {} } },
-          session: cached,
-        },
-      }
+    return {
+      signal: new AbortController().signal,
+      agent: {
+        id: 'agent-w54',
+        options: { ...route },
+        ctx: { fiber: { assertActive: () => {} } },
+        session: sessions.get(ctx),
+      },
     }
-  })()
+  }
 
   /** Which loader entries never reached state 2, and which services each is still waiting for. */
   const unactivated = (ctx) => inactiveDetail(ctx, ctx.get('loader'))
@@ -461,12 +460,12 @@ try {
   }
 
   /** Call `read_image` the way the host's dispatcher does, and keep the elapsed time. */
-  const callReadImage = async (tool, filePath) => {
+  const callReadImage = async (ctx, tool, filePath) => {
     const started = Date.now()
     try {
-      const value = await within(tool.execute({ file_path: filePath }, execution()), 30_000, 'read_image.execute')
-      const text = JSON.stringify(value)
-      return { ms: Date.now() - started, isError: false, value, message: `kind=${value?.image?.mediaType ?? '?'}, ${text.slice(0, 110)}`, frame: '' }
+      const value = await within(tool.execute({ file_path: filePath }, execution(ctx)), 30_000, 'read_image.execute')
+      const message = `kind=${value?.image?.mediaType ?? '?'}, bytes=${value?.image?.bytes}, samePath=${value?.path === filePath}`
+      return { ms: Date.now() - started, isError: false, value, message, frame: '' }
     } catch (error) {
       // The throwing frame is part of the reading: a red that cannot say where it landed cannot tell
       // "the fs seam threw" from "the schema validation threw".
@@ -486,12 +485,12 @@ try {
    * @param runtime - the world's tools service.
    * @returns `{ ok, detail }`: every name present and `read` returning the file's line.
    */
-  const callFileTools = async (runtime) => {
+  const callFileTools = async (ctx, runtime) => {
     const names = ['read', 'write', 'edit']
     const missing = names.filter((name) => runtime?.get?.(name) === undefined)
     if (missing.length > 0) return { ok: false, detail: `file tools missing: ${missing.join(', ')}` }
     try {
-      const value = await within(runtime.get('read').execute({ file_path: txt }, execution()), 20_000, 'read.execute')
+      const value = await within(runtime.get('read').execute({ file_path: txt }, execution(ctx)), 20_000, 'read.execute')
       const line = value?.lines?.[0]?.text
       return { ok: line === 'the world can still read text', detail: `read/write/edit registered, read answers ${JSON.stringify(String(line))}` }
     } catch (error) {
@@ -500,8 +499,11 @@ try {
   }
 
   const baseRows = [
+    ...row('session-store', providers['session-store'].file),
+    ...row('session-data', providers['session-data'].file),
     ...row('system-prompt', providers['system-prompt'].file),
     ...row('tools', providers.tools.file),
+    ...row('tool-registry-native', providers.registry.file),
     ...row('attachment', providers.attachment.file),
     ...row('llm', providers.llm.file),
     // The dialog route this plugin registers needs a real web server; port 0 is the OS's choice, so the
@@ -547,7 +549,7 @@ try {
     const ctx = bootA.ctx
     const info = await declareRoute(ctx)
     const tool = ctx.get('tools').get('read_image')
-    const first = tool === undefined ? null : await callReadImage(tool, png)
+    const first = tool === undefined ? null : await callReadImage(ctx, tool, png)
     add('0-control-nonwsl-world', first !== null && first.isError === false, first === null
       ? `read_image is not registered at all in a root-realm world — the fs tool suite did not mount; entries not in state 2: ${await unactivated(ctx)}`
       : `${first.ms}ms ${first.isError ? 'isError=true' : 'ok'}: ${first.message}`
@@ -574,7 +576,7 @@ try {
       Object.assign(console, sinks)
     }
     const pluginLines = captured.filter(line => line.includes('dsh-wsl-workspace'))
-    const after = await callReadImage(ctx.get('tools').get('read_image'), png)
+    const after = await callReadImage(ctx, ctx.get('tools').get('read_image'), png)
     add('1-plugin-mounted-standard-world', mountError === null && after.isError === false,
       `${after.ms}ms ${after.isError ? 'isError=true' : 'ok'}: ${after.message}`
         + ` | plugin entry: ${mountError ?? 'activated'} | what it said at boot: ${pluginLines.join(' // ') || 'nothing'}`)
@@ -597,6 +599,16 @@ try {
     return lines.map(line => (line.trim() === 'readImage: false' ? line.replace('false', 'true') : line))
   }
   const bootB = await boot({ profile: 'w54world', home, environment, runProfile, rows: isolateWorldRows(hostRowOn) })
+  // 0.3.0-rc.5 captures the correct filesystem in the attachment closure.
+  // Require both positive and negative path results on this release. Keep
+  // the original verbatim failure controls for the older host contract.
+  // Context.get wraps traceable services in caller-specific proxies.
+  const fsSlot = ctx => ctx?.reflect.store[ctx[CordisModule.Context.isolate].fs]
+  const scopedHost = umbrellaRelease === '0.3.0-rc.5'
+  const readsFixture = answer => answer?.isError === false
+    && answer.value?.image?.mediaType === 'image/png'
+    && answer.value.image.bytes === PNG_BYTES.length
+    && answer.value.path === png
   let realmAnswer = null
   let absentAnswer = null
   try {
@@ -604,12 +616,12 @@ try {
     await declareRoute(ctx)
     await sleep(200)
     const tool = ctx.get('tools').get('read_image')
-    realmAnswer = tool === undefined ? null : await callReadImage(tool, png)
-    add('2-isolate-world-read-image', realmAnswer !== null && realmAnswer.message === REALM_ERROR,
+    realmAnswer = tool === undefined ? null : await callReadImage(ctx, tool, png)
+    add('2-isolate-world-read-image', scopedHost ? readsFixture(realmAnswer) : realmAnswer?.message === REALM_ERROR,
       realmAnswer === null
         ? `read_image is not registered inside the isolate world — the world did not mount the fs tool suite, so this arm measures the harness; entries not in state 2: ${await unactivated(ctx)}`
         : `${realmAnswer.ms}ms ${realmAnswer.isError ? 'isError=true' : 'ok'}: ${JSON.stringify(realmAnswer.message)}`
-          + ` (expected verbatim: ${JSON.stringify(REALM_ERROR)}; thrown at ${realmAnswer.frame})`)
+          + (scopedHost ? ` (expected the ${PNG_BYTES.length}-byte fixture)` : ` (expected verbatim: ${JSON.stringify(REALM_ERROR)}; thrown at ${realmAnswer.frame})`))
 
     const worldEntry = entryOf(ctx, 'wsl-world')
     const fsEntry = entryOf(ctx, 'fs-wsl')
@@ -634,26 +646,23 @@ try {
         reachable(toolEntry?.ctx, 'tool-fs entry ctx'),
         reachable(ctx, 'root ctx'),
       ],
-      // Why the realm is not enough: the group's own context reaches `fs`, the tool-fs entry's context
-      // reaches it, and the call still throws — because `read_image` is registered inside
-      // `ctx.inject(['attachments'], …)` (dsh-tool-fs:1204) and `attachments` is served from the root
-      // realm, so the context the tool captured is not the entry context that carries the realm key.
-      conclusion: 'fs is implemented in the isolate realm (fs-wsl activated, world group ctx resolves it),'
-        + ' but the read_image closure resolves fs from a context whose realm chain does not reach that realm',
       rowsNotActivated: entries(ctx)
         .filter(entry => entry.fiber?.state !== 2 && entry.options?.group !== true)
         .map(entry => `${entry.options?.id}(state ${entry.fiber?.state})`),
     }
-    add('3-realm-mechanism', mechanism.worldFsRealmKey !== mechanism.rootFsRealmKey, JSON.stringify(mechanism))
+    add('3-realm-mechanism', mechanism.worldFsRealmKey !== mechanism.rootFsRealmKey
+      && mechanism.toolFsEntryFsRealmKey === mechanism.worldFsRealmKey
+      && mechanism.fsWslActivated && mechanism.toolFsActivated
+      && fsSlot(ctx) === undefined && !!fsSlot(fsEntry.ctx) && fsSlot(toolEntry.ctx) === fsSlot(fsEntry.ctx), JSON.stringify(mechanism))
 
     // ── 5: does the failure land before any path is resolved? ───────────────────────────────
-    absentAnswer = tool === undefined ? null : await callReadImage(tool, absentPath)
+    absentAnswer = tool === undefined ? null : await callReadImage(ctx, tool, absentPath)
     const sameString = absentAnswer !== null && realmAnswer !== null && absentAnswer.message === realmAnswer.message
       && absentAnswer.message === REALM_ERROR
-    add('5-fails-before-path-resolution', sameString, absentAnswer === null
-      ? 'no tool to ask'
-      : `${absentAnswer.ms}ms for a path that does not exist: ${JSON.stringify(absentAnswer.message)}`
-        + ` — ${sameString ? 'the realm string, not "not found": the fs seam was never reached' : 'a different answer, so the claim in #54 does not hold as written'}`)
+    const missing = absentAnswer?.isError === true && absentAnswer.message.includes('w54-no-such-file-here.png')
+      && absentAnswer.message.endsWith(': not found')
+    add('5-missing-image', scopedHost ? missing : sameString,
+      absentAnswer === null ? 'no tool to ask' : `${absentAnswer.ms}ms: ${JSON.stringify(absentAnswer.message)}`)
   } finally {
     await within(bootB.shutdown.shutdown(0), 30_000, 'shutdown w54world').catch(() => {})
   }
@@ -670,12 +679,10 @@ try {
     await declareRoute(ctx)
     await sleep(200)
     const tool = ctx.get('tools').get('read_image')
-    const answer = tool === undefined ? null : await callReadImage(tool, png)
-    const gone = answer !== null && !answer.message.includes(REALM_ERROR)
-    add('4-mutation-fs-token-removed', gone, answer === null
-      ? 'no tool registered in the mutated world either — the mutation removed more than the realm, so it proves nothing'
-      : `${answer.ms}ms ${answer.isError ? 'isError=true' : 'ok'}: ${JSON.stringify(answer.message)}`
-        + ` — ${gone ? `the ${JSON.stringify(REALM_ERROR)} string disappears when only \`fs: true\` is absent, so that token causes it` : 'the string survived the mutation, so this reading is not attributable to the realm'}`)
+    const answer = tool === undefined ? null : await callReadImage(ctx, tool, png)
+    const fsMerged = !!fsSlot(ctx) && fsSlot(ctx) === fsSlot(entryOf(ctx, 'tool-fs')?.ctx)
+    add('4-mutation-fs-token-removed', fsMerged && readsFixture(answer),
+      `shared fs=${fsMerged}; image read=${answer?.message ?? 'not registered'}`)
   } finally {
     await within(bootC.shutdown.shutdown(0), 30_000, 'shutdown w54mutant').catch(() => {})
   }
@@ -715,7 +722,7 @@ try {
         for (const [name, record] of table?.tools?.entries?.() ?? []) if (name === 'read_image') registered.add(record?.definition ?? record)
       }
       const hostTool = [...registered].find((tool) => !isOurs(tool))
-      const ownAnswer = visible === undefined ? null : await callReadImage(visible, png)
+      const ownAnswer = visible === undefined ? null : await callReadImage(ctx, visible, png)
       const blocks = ownAnswer !== null && !ownAnswer.isError && typeof visible.output?.render === 'function'
         ? visible.output.render({ file_path: png }, ownAnswer.value)
         : []
@@ -736,10 +743,10 @@ try {
         && imageBytes > 0 && (imageBlock?.attachment?.bytes ?? 0) === imageBytes
         && String(ownAnswer?.value?.path ?? '').endsWith('w54-probe.png')
         && violations.length === 0
-      const hostAnswer = hostTool === undefined ? null : await callReadImage(hostTool, png)
+      const hostAnswer = hostTool === undefined ? null : await callReadImage(ctx, hostTool, png)
       // The other file tools must still answer with our row mounted: the world's image read takes a
       // name the host's suite also registers, and a fix that cost `read`/`write`/`edit` is not a fix.
-      const fileToolAnswers = await callFileTools(runtime)
+      const fileToolAnswers = await callFileTools(ctx, runtime)
       const displaced = hostTool === undefined
       const hostStillFails = displaced || hostAnswer?.message === REALM_ERROR
       const census = `${registered.size} definition(s) of the name across ${layerTables.length} registry layer(s);`
@@ -749,7 +756,7 @@ try {
         `dispatcher resolves ${isOurs(visible) ? 'this plugin\'s read' : 'the host read or nothing'} → `
           + (ownAnswer === null ? 'no tool to ask' : `${ownAnswer.ms}ms ${ownAnswer.isError ? `throws ${JSON.stringify(ownAnswer.message)}` : `answers ${JSON.stringify(ownAnswer.message)}`}`)
           + ` | the host's own read_image in the same boot: `
-          + (hostAnswer === null ? `not in the registry — our row holds the name (arm 2/5 is the same world with our row absent, where it answers ${JSON.stringify(REALM_ERROR)})` : `${hostAnswer.ms}ms ${JSON.stringify(hostAnswer.message)}`)
+          + (hostAnswer === null ? `not in the registry — our row holds the name` : `${hostAnswer.ms}ms ${JSON.stringify(hostAnswer.message)}`)
           + ` | ${census} | rendered image block: ${imageBlock === undefined ? 'none' : `${imageBlock?.attachment?.mediaType}/${imageBlock?.attachment?.bytes} bytes`}`
         + ` | host output gate on our value: ${violations.length === 0 ? 'clean' : JSON.stringify(violations).slice(0, 300)}`
           + ` | ${fileToolAnswers.detail} (world text: ${generatedImageFile})`)
@@ -765,7 +772,9 @@ try {
   const worldReadRow = rows.find(entry => entry.id === '6-world-answers-with-own-image-read')
   const worldReadOk = worldReadRow?.ok === true
   const controlMs = controlRow === undefined ? '?' : String(controlRow.detail).split('ms')[0]
-  const verdict = controlOk && reproduced && mutationOk
+  const verdict = scopedHost && controlOk && mutationOk && worldReadOk && rows.every(row => row.ok)
+    ? 'W54-SCOPED-HOST — the isolated host read resolves both paths correctly and the shipped WSL row owns read_image'
+    : controlOk && reproduced && mutationOk
     ? worldReadOk
       ? `W54-REALM-CONFIRMED — read_image answers in a root-realm world (${controlMs}ms) and answers ${JSON.stringify(REALM_ERROR)}`
         + ` inside the generated isolate world, and the string disappears when the single "fs: true" token is`

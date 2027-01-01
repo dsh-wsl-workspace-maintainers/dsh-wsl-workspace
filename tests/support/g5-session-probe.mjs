@@ -16,7 +16,7 @@
 // `file:` row in it. A row that fails to start is #89; a tool that starts and answers wrongly is
 // #50/#51/#56/#54.
 //
-// What it needs: Windows + a WSL distribution (`WSL_COMPAT_DISTRO`, default `Ubuntu`), the pinned
+// What it needs: Windows + a WSL distribution (`WSL_COMPAT_DISTRO` or `DSH_DRILL_DISTRO`, default `Ubuntu`), the pinned
 // closure (`node ci/install-pinned.mjs`), and a built `lib/`. It is **not** in the per-commit CI: the
 // boot takes seconds and the six calls take a distribution, so it is the release gate — which is what
 // the `compatible` declaration is supposed to rest on (R4 in #101).
@@ -32,7 +32,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { repoRoot, hostModule, hostRoots, inactiveDetail } from './host-closure.mjs'
 import { finish } from './report.mjs'
 
-const DISTRO = process.env.WSL_COMPAT_DISTRO ?? 'Ubuntu'
+const DISTRO = process.env.WSL_COMPAT_DISTRO ?? process.env.DSH_DRILL_DISTRO ?? 'Ubuntu'
 const SCRATCH = mkdtempSync(join(tmpdir(), 'dsh-g5-session-'))
 const rows = []
 const add = (id, ok, detail) => { rows.push({ id, ok, detail }); if (process.argv.includes('--verbose')) console.log(`${ok ? 'ok  ' : 'RED '} ${id}: ${detail}`) }
@@ -124,6 +124,7 @@ async function main() {
   const { createLaunchEnvironmentSnapshot } = (await hostModule('@deepseek-ai/dsh-launch-environment')).namespace
   const providers = {
     'system-prompt': await hostModule('@deepseek-ai/dsh-system-prompt'),
+    registry: await hostModule('@deepseek-ai/dsh-tool-registry-native'),
     tools: await hostModule('@deepseek-ai/dsh-tools'),
     'fs-local': await hostModule('@deepseek-ai/dsh-fs-local'),
     attachment: await hostModule('@deepseek-ai/dsh-attachment-local'),
@@ -131,6 +132,8 @@ async function main() {
     'tool-fs': await hostModule('@deepseek-ai/dsh-tool-fs'),
     webserver: await hostModule('@deepseek-ai/dsh-host-webserver'),
     'working-directory': await hostModule('@deepseek-ai/dsh-working-directory'),
+    'session-store': await hostModule('@deepseek-ai/dsh-session-store'),
+    'session-data': await hostModule('@deepseek-ai/dsh-session-data-persisted'),
     'session-projection': await hostModule('@deepseek-ai/dsh-session-projection'),
     // The four services the world's own rows inject but do not provide: `shell-wsl` starts a process
     // through `subprocess`, the keyboard door needs a `terminals` registry and a `sandboxPolicy`, and the
@@ -162,8 +165,11 @@ async function main() {
     .map((line, index) => (index === 0 ? `    - ${line.replace(/^- /, '')}` : `    ${line}`))
 
   const overlayRows = [
+    ...row('session-store', providers['session-store'].file),
+    ...row('session-data', providers['session-data'].file),
     ...row('system-prompt', providers['system-prompt'].file),
     ...row('tools', providers.tools.file),
+    ...row('tool-registry-native', providers.registry.file),
     ...row('attachment', providers.attachment.file),
     ...row('llm', providers.llm.file),
     ...row('fs-local', providers['fs-local'].file),
@@ -202,14 +208,15 @@ async function main() {
   const environment = createLaunchEnvironmentSnapshot([{ source: 'process', values: { ...process.env } }])
 
   // ── the session every tool call carries ───────────────────────────────────────────────────────────
-  const linuxHome = inDistro('printf %s "$HOME"')
+  const linuxHome = inDistro('mktemp -d /tmp/g5probe-XXXXXXXXXX')
+  if (!/^\/tmp\/g5probe-[a-zA-Z0-9]{10}$/.test(linuxHome)) throw new Error('invalid session fixture')
   const linuxUser = inDistro('id -un')
   const uncCwd = `\\\\wsl.localhost\\${DISTRO}${linuxHome.replaceAll('/', '\\')}`
-  const { Session, SESSION_FORMAT_VERSION } = (await hostModule('@deepseek-ai/dsh-session')).namespace
-  const session = Session.create('g5-session', undefined, {
-    version: SESSION_FORMAT_VERSION, id: 'g5-session', createdAt: Date.now(), isSeeded: false, cwd: uncCwd,
-  })
-  const execution = () => ({
+  const { Session } = (await hostModule('@deepseek-ai/dsh-session-store')).namespace
+  const { ArraySessionData } = (await hostModule('@deepseek-ai/dsh-session-data')).namespace
+  const { SESSION_FORMAT_VERSION } = (await hostModule('@deepseek-ai/dsh-session')).namespace
+  const header = { version: SESSION_FORMAT_VERSION, id: 'g5-session', createdAt: Date.now(), isSeeded: false, cwd: uncCwd }
+  const execution = session => ({
     signal: AbortSignal.timeout(60_000),
     agent: {
       id: 'agent-g5',
@@ -222,6 +229,8 @@ async function main() {
   const boot = await within(runProfile({ environment, profile: 'g5', patchFiles: [join(profileDir, 'overlay.yml')], args: [] }), 120_000, 'boot g5')
   try {
     const ctx = boot.ctx
+    const data = new ArraySessionData({ header, events: [], inheritedEventCount: 0 }, ctx.sessionData)
+    const session = Session.fromData(data, { mode: 'create' })
     // Every row in the world is a `file:` row; a row that never started is what #89 reported.
     const inactive = await inactiveDetail(ctx, ctx.get('loader'))
     add('world-rows-activated', inactive === '', inactive === ''
@@ -232,7 +241,7 @@ async function main() {
       const tool = ctx.get('tools').get(name)
       if (tool === undefined) throw new Error(`${name} is not registered in this world`)
       const started = Date.now()
-      const value = await within(tool.execute(args, execution()), budget, `${name}.execute`)
+      const value = await within(tool.execute(args, execution(session)), budget, `${name}.execute`)
       return { value, ms: Date.now() - started }
     }
 
@@ -246,24 +255,24 @@ async function main() {
 
     // A file the next three cells can name, written through the world itself.
     try {
-      await call('bash', { command: 'mkdir -p /tmp/g5probe && printf "g5 alpha\\ng5 beta\\n" > /tmp/g5probe/g5-probe.txt', description: 'g5: seed a file' })
+      await call('bash', { command: `printf "g5 alpha\\ng5 beta\\n" > '${linuxHome}/g5-probe.txt'`, description: 'g5: seed a file' })
     } catch (error) { add('seed-file', false, outOf(error)) }
 
     // read — the host's fs suite through the world's fs.
     try {
-      const { value, ms } = await call('read', { file_path: '/tmp/g5probe/g5-probe.txt' })
+      const { value, ms } = await call('read', { file_path: `${linuxHome}/g5-probe.txt` })
       const text = JSON.stringify(value)
       add('tool-read', text.includes('g5 alpha') && inside('tool-read', ms), `${ms}ms (ceiling ${CEILING_MS['tool-read']}ms) ${text.slice(0, 180)}`)
     } catch (error) { add('tool-read', false, outOf(error)) }
 
     // grep / glob — #86's cell, from a UNC session cwd.
     try {
-      const { value, ms } = await call('grep', { pattern: 'g5 (alpha|beta)', path: '/tmp/g5probe/g5-probe.txt' })
+      const { value, ms } = await call('grep', { pattern: 'g5 (alpha|beta)', path: `${linuxHome}/g5-probe.txt` })
       const text = JSON.stringify(value)
       add('tool-grep', text.includes('alpha') && inside('tool-grep', ms), `${ms}ms (ceiling ${CEILING_MS['tool-grep']}ms) ${text.slice(0, 200)}`)
     } catch (error) { add('tool-grep', false, outOf(error)) }
     try {
-      const { value, ms } = await call('glob', { pattern: 'g5-*.txt', path: '/tmp/g5probe' })
+      const { value, ms } = await call('glob', { pattern: 'g5-*.txt', path: linuxHome })
       const text = JSON.stringify(value)
       add('tool-glob', text.includes('g5-probe.txt') && inside('tool-glob', ms), `${ms}ms (ceiling ${CEILING_MS['tool-glob']}ms) ${text.slice(0, 200)}`)
     } catch (error) { add('tool-glob', false, outOf(error)) }
@@ -286,8 +295,8 @@ async function main() {
         async * stream() {},
       })
       const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
-      await call('bash', { command: `mkdir -p /tmp/g5probe && printf %s ${png} | base64 -d > /tmp/g5probe/g5-probe.png`, description: 'g5: seed a png' })
-      const { value, ms } = await call('read_image', { file_path: '/tmp/g5probe/g5-probe.png' })
+      await call('bash', { command: `printf %s ${png} | base64 -d > '${linuxHome}/g5-probe.png'`, description: 'g5: seed a png' })
+      const { value, ms } = await call('read_image', { file_path: `${linuxHome}/g5-probe.png` })
       const text = JSON.stringify(value)
       add('tool-read-image', text.includes('image') && inside('tool-read-image', ms), `${ms}ms (ceiling ${CEILING_MS['tool-read-image']}ms) ${text.slice(0, 180)}`)
     } catch (error) { add('tool-read-image', false, outOf(error)) }
@@ -330,6 +339,7 @@ async function main() {
     }
   } finally {
     await within(boot.shutdown.shutdown(0), 30_000, 'shutdown g5').catch(() => {})
+    inDistro(`rm -f -- '${linuxHome}/g5-probe.txt' '${linuxHome}/g5-probe.png' && rmdir -- '${linuxHome}'`)
     rmSync(SCRATCH, { recursive: true, force: true })
   }
 

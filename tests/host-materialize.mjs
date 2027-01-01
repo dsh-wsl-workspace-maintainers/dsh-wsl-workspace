@@ -23,6 +23,9 @@ if (SESSION_TIER) delete process.env.DSH_WSL_PTY_SHELL
 else process.env.DSH_WSL_PTY_SHELL = '1'
 const home = mkdtempSync(join(tmpdir(), 'dsh-wsl-home-'))
 process.env.DSH_HOME = home
+// This fake host has no subprocess service. Its session specification still
+// needs a distro name on Windows, even on a runner without an installed guest.
+process.env.DSH_WSL_DISTRO = 'MaterializeFixture'
 
 const { apply } = require('../lib/index.js')
 
