@@ -1,0 +1,66 @@
+name: rehearsal-measure
+on:
+  push:
+    branches: ['rehearsal/measure-0716-1231']
+permissions:
+  contents: read
+jobs:
+  measure:
+    if: github.repository == 'dsh-wsl-workspace-maintainers/dsh-wsl-workspace' && github.ref == 'refs/heads/rehearsal/measure-0716-1231'
+    runs-on: windows-latest
+    timeout-minutes: 65
+    env:
+      DSH_DRILL_DISTRO: Ubuntu-24.04
+      DSH_EXPECT_WSL_VERSION: 2
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - uses: actions/cache@v4
+        with:
+          path: ci/deps/node_modules
+          key: pinned-deps-${{ runner.os }}-${{ hashFiles('ci/deps/package-lock.json') }}
+      - name: install pinned host packages
+        run: node ci/install-pinned.mjs
+      - name: install pnpm
+        run: |
+          npm i -g pnpm@11
+          Push-Location $env:RUNNER_TEMP; pnpm --version; Pop-Location
+      - uses: actions/cache@v4
+        with:
+          path: ~/.dsh-acceptance-host-cache/pnpm-store
+          key: acceptance-pnpm-store-${{ runner.os }}-${{ hashFiles('ci/pinned-deps.json') }}
+          restore-keys: acceptance-pnpm-store-${{ runner.os }}-
+      - name: provision WSL2 Ubuntu-24.04
+        uses: Vampire/setup-wsl@v3
+        with:
+          distribution: Ubuntu-24.04
+          set-as-default: 'true'
+          use-cache: 'false'
+      - name: set default distro, pin WSL2 and keep 9P warm
+        run: ./acceptance/provision-wsl.ps1 -Distro Ubuntu-24.04 -WslVersion 2
+      - name: live D1–D8 calibration for this checkout
+        run: ./acceptance/run-drills.ps1 -Root "$PWD"
+      - name: Record fresh Windows replay, live contract and drills
+        run: npm run release:readings
+      - name: Validate the generated row against the live inputs
+        run: npm run test:readings
+      - name: Verify tracked file boundaries
+        run: |
+          if ((git diff --name-only) -cne 'ci/release-readings.json') { throw 'Unexpected measurement delta' }
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected HEAD' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rehearsal-measurements
+          path: ci/release-readings.json
+          if-no-files-found: error
+          retention-days: 7
