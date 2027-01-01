@@ -29,8 +29,9 @@ const until = async (test, timeout, message) => {
 }
 
 assert.equal(await running(), false, 'Refusing to use an active distribution')
-const root = guest('/usr/bin/mktemp', '-d', '/tmp/dsh-obs-XXXXXXXXXX')
-assert.match(root, /^\/tmp\/dsh-obs-[a-zA-Z0-9]{10}$/)
+// /tmp can be cleared on restart. Keep the original files through the idle interval.
+const root = guest('/usr/bin/mktemp', '-d', '/var/tmp/dsh-obs-XXXXXXXXXX')
+assert.match(root, /^\/var\/tmp\/dsh-obs-[a-zA-Z0-9]{10}$/)
 const cwd = joinUnc(distro, root)
 const preview = root + '/preview.txt'
 const targetKey = joinUnc(distro, preview)

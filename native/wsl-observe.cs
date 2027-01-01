@@ -1,4 +1,4 @@
-// Read-only WSL2 metadata on an existing instance. See Microsoft's
+// Read-only WSL metadata on an existing instance. See Microsoft's
 // src/windows/service/inc/wslservice.idl at tags 2.5.8 through 3.0.5.
 // The COM ABI is private. Use only with the matching versions and IID.
 // This process handles exactly one poll and inherits the caller's identity.
@@ -50,6 +50,19 @@ internal static class ExistingGuest
     [DllImport("Ws2_32.dll")] static extern int shutdown(IntPtr socket, int mode);
     [DllImport("Ws2_32.dll")] static extern int closesocket(IntPtr socket);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int id);
+    [DllImport("kernel32.dll")] static extern uint GetFileType(IntPtr handle);
+    [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+    [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(IntPtr handle, out int code);
+
+    // WSL1 duplicates the caller's three pipes. WSL2 uses their types and
+    // returns sockets instead. Do not pass a console or a redirected file.
+    static int StandardPipe(int id)
+    {
+        var handle = GetStdHandle(id);
+        if (GetFileType(handle) != 3 /* FILE_TYPE_PIPE */) throw new IOException();
+        return handle.ToInt32();
+    }
 
     // No command, environment, user or script is accepted over stdin. Paths
     // are NUL-delimited data, including names containing quotes and newlines.
@@ -106,7 +119,11 @@ done";
             var argv = Marshal.AllocHGlobal(command.Length * IntPtr.Size);
             for (int j = 0; j < command.Length; j++)
                 Marshal.WriteIntPtr(argv, j * IntPtr.Size, Marshal.StringToHGlobalAnsi(command[j]));
-            var std = new Std { InType = 1, OutType = 2, ErrorType = 2 };
+            var std = new Std {
+                In = StandardPipe(-10), InType = 1,
+                Out = StandardPipe(-11), OutType = 2,
+                Error = StandardPipe(-12), ErrorType = 2
+            };
             IntPtr proc, server, input, output, err, control, interop;
             int hr = session.Launch(ref id, command[0], command.Length, argv, "/", IntPtr.Zero, IntPtr.Zero, 0,
                 IntPtr.Zero, 80, 24, 0, ref std, OpenExisting | IgnoreClient, out distro, out instance,
@@ -114,7 +131,15 @@ done";
             if (hr != 0) return hr == unchecked((int)0x80070490) ? 4 : 5;
             try
             {
-                if (id != distro || input == IntPtr.Zero || output == IntPtr.Zero) return 6;
+                if (id != distro) return 6;
+                if (proc != IntPtr.Zero && input == IntPtr.Zero && output == IntPtr.Zero)
+                {
+                    // WSL1 connects bash directly to the caller. Keep the
+                    // bridge alive until EOF and propagate the guest exit.
+                    int code;
+                    return WaitForSingleObject(proc, uint.MaxValue) == 0 && GetExitCodeProcess(proc, out code) ? code : 7;
+                }
+                if (input == IntPtr.Zero || output == IntPtr.Zero) return 6;
                 var writer = new Thread(() => Forward(input)) { IsBackground = true };
                 writer.Start();
                 using (var dst = Console.OpenStandardOutput())

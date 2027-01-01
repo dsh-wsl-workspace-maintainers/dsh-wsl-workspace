@@ -124,6 +124,8 @@ test('L4 records launcher multiplicity only for the selected interactive workspa
   for (const isolated of [false, true]) {
     const env = { ...process.env, NODE_OPTIONS: options, DSH_DRILL_LAUNCHES: trace, DSH_WSL_SUBPROCESS: isolated ? '1' : '0' }
     execFileSync(process.execPath, ['-e', `
+      // The host must observe launches without preloading itself again in the PTY.
+      if (process.env.NODE_OPTIONS?.includes('observe-bash.cjs')) throw new Error('observer leaked into child environment')
       const run = (...args) => {
         const child = require('node:child_process').spawn(process.execPath,
           ['-e', '', '--', ...args], { stdio: 'inherit', windowsHide: true })

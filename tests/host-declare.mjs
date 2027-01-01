@@ -25,9 +25,13 @@ const require = createRequire(import.meta.url)
 
 /** The persistent-shell tier this run declares; `--pty` asks for the host's PTY stack. */
 const SESSION_TIER = !process.argv.includes('--pty')
-if (!SESSION_TIER) process.env.DSH_WSL_PTY_SHELL = '1'
+if (SESSION_TIER) delete process.env.DSH_WSL_PTY_SHELL
+else process.env.DSH_WSL_PTY_SHELL = '1'
 const home = mkdtempSync(join(tmpdir(), 'dsh-wsl-declare-'))
 process.env.DSH_HOME = home
+// Exercise declaration independently of the runner's default distribution.
+// This fake host has no subprocess service and never boots a guest.
+process.env.DSH_WSL_DISTRO = 'DeclareFixture'
 
 const { apply } = require('../lib/index.js')
 

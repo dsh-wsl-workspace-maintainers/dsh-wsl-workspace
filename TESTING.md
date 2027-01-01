@@ -63,7 +63,7 @@ For simultaneous sessions, use two distributions and a native Windows control. O
 
 ### Idle refresh on WSL2
 
-Set `DSH_TEST_WSL_DISTRO` to an unused, stopped WSL2 test distribution on a machine with WSLg. Run `npm run test:wsl-idle`. It checks the directory scan limit, external edits after 61 seconds, natural shutdown, stale status and recovery. It refuses a running distribution.
+Set `DSH_TEST_WSL_DISTRO` to an unused, stopped WSL2 test distribution on a machine with WSLg. Run `npm run test:wsl-idle`. It checks the directory scan limit, external edits after 61 seconds, natural shutdown, stale status and recovery. It refuses a running distribution. The fixture uses a unique directory under `/var/tmp` so the original files survive a guest restart. A missing workspace invalidates the recovery check. Never recreate it between the two edits.
 
 For Desktop, measure two 16-minute idle windows starting at confirmed natural shutdown. Keep the preview and skill subscriptions open.
 

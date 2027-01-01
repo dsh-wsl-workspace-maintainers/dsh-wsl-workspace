@@ -26,7 +26,7 @@ import { join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { load, plane } from './plane.mjs'
-import { provideWorkingDirectory } from './host-services.mjs'
+import { mountToolServices, provideWorkingDirectory } from './host-services.mjs'
 
 const repoRoot = resolve(import.meta.dirname, '..', '..')
 
@@ -93,9 +93,7 @@ const config = {
 async function boot(executor) {
   const ctx = new Context()
   await ctx.plugin(LocalSubprocessRuntime)
-  for (const name of ['@deepseek-ai/dsh-shell-env', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-system-prompt']) {
-    await ctx.plugin(await asPlugin(name))
-  }
+  await mountToolServices(ctx)
   await ctx.plugin(executor, config)
   const bash = await asPlugin('@deepseek-ai/dsh-tool-bash')
   provideWorkingDirectory(ctx, sessionCwd)

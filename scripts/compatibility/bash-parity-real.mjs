@@ -19,12 +19,10 @@ import { join, resolve as resolvePath } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { load, plane } from './plane.mjs'
-import { provideWorkingDirectory } from './host-services.mjs'
+import { mountToolServices, provideWorkingDirectory } from './host-services.mjs'
 
 const repoRoot = resolvePath(import.meta.dirname, '..', '..')
 const at = p => pathToFileURL(p).href
-const DEPS = `${repoRoot}/ci/deps/node_modules/@deepseek-ai`
-const hostModule = (m) => m.default ?? m
 
 const distro = process.env.WSL_COMPAT_DISTRO ?? 'Ubuntu'
 const username = process.env.WSL_COMPAT_USER ?? 'root'
@@ -107,9 +105,7 @@ function signature(value, rendered, normalize) {
 async function worldOneShot() {
   const ctx = new Context()
   await ctx.plugin(LocalSubprocessRuntime)
-  for (const name of ['@deepseek-ai/dsh-shell-env', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-system-prompt']) {
-    await ctx.plugin(hostModule(await import(at(host(name)))))
-  }
+  await mountToolServices(ctx)
   const shellModule = await load('shell')
   const WslShellExecutor = shellModule.default ?? shellModule.WslShellExecutor
   await ctx.plugin(WslShellExecutor, {
@@ -127,11 +123,7 @@ async function worldOneShot() {
 async function worldSession() {
   const ctx = new Context()
   await ctx.plugin(LocalSubprocessRuntime)
-  for (const module of [
-    await import(at(host('@deepseek-ai/dsh-shell-env'))),
-    await import(at(host('@deepseek-ai/dsh-tools'))),
-    await import(at(host('@deepseek-ai/dsh-system-prompt'))),
-  ]) await ctx.plugin(hostModule(module))
+  await mountToolServices(ctx)
   const sessionTool = await load('wsl-bash-tool')
   // The same per-stream cap the one-shot world is mounted with above: comparing two tools with
   // different limits would measure the configuration, not the tools.
