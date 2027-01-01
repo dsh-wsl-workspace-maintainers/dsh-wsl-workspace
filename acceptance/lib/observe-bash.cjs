@@ -3,6 +3,16 @@
 const { subscribe } = require('node:diagnostics_channel')
 const { appendFileSync } = require('node:fs')
 const sink = process.env.DSH_DRILL_LAUNCHES
+// npm-host.ps1 installs this one preload on the disposable web host. Keep its
+// subscription here, but do not inject it into the PTY relay. With a UNC cwd
+// Node resolves --require against the share parent and can fail before main
+// with ERR_INVALID_PACKAGE_CONFIG (\\wsl.localhost\package.json).
+if (sink) {
+  const preload = '--require="' + __filename.replaceAll('\\', '/') + '"'
+  const options = (process.env.NODE_OPTIONS ?? '').replace(preload, '').trim()
+  if (options) process.env.NODE_OPTIONS = options
+  else delete process.env.NODE_OPTIONS
+}
 if (sink) subscribe('child_process', ({ process: child }) => {
   child.once('spawn', () => {
     const args = child.spawnargs

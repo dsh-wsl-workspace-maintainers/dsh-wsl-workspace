@@ -4,7 +4,8 @@
 param(
   [ValidateSet('Setup', 'Lifecycle')][string]$Start,
   [ValidateSet('Native', 'Lifecycle')][string]$Wait,
-  [ValidateSet('Provision', 'Install', 'Native', 'Lifecycle')][string]$Worker
+  [ValidateSet('Provision', 'Install', 'Native', 'Lifecycle')][string]$Worker,
+  [switch]$ReleaseOnly
 )
 $ErrorActionPreference = 'Stop'
 $dir = $env:DSH_HOST_CACHE_ROOT
@@ -18,8 +19,9 @@ $result = Join-Path $dir 'prepared.json'
 # Jobs crossing an Actions step own their environment, logs and completion
 # records. In particular only the foreground PR test receives the review ref.
 function Start-Worker($Task) {
+  $mode = if ($ReleaseOnly) { ' -ReleaseOnly' } else { '' }
   $process = Start-Process pwsh -PassThru -WindowStyle Hidden -WorkingDirectory $root `
-    -ArgumentList "-NoProfile -NonInteractive -File ./acceptance/prepare-core.ps1 -Worker $Task"
+    -ArgumentList "-NoProfile -NonInteractive -File ./acceptance/prepare-core.ps1 -Worker $Task$mode"
   "DSH_${Task}_PID=$($process.Id)" >> $env:GITHUB_ENV
   "DSH_${Task}_STARTED=$($process.StartTime.Ticks)" >> $env:GITHUB_ENV
 }
@@ -113,7 +115,7 @@ if (!$Worker) {
     node ci/install-pinned.mjs 2>&1 | Out-String -Stream
     if ($LASTEXITCODE) { throw 'Pinned host installation failed' }
     "Pin installation completed in $($timer.ElapsedMilliseconds) ms"
-    Start-Worker Native
+    if (!$ReleaseOnly) { Start-Worker Native }
   } finally {
     Wait-Worker Provision
   }
@@ -137,10 +139,15 @@ function Invoke-Provision {
     # Receive-Job -ErrorAction Stop treats native stderr (including npm
     # deprecation notices) as PowerShell failures. Preserve the text and
     # check each native exit code in the worker that owns it.
-    $jobs += Start-Job -Name jammy-download -WorkingDirectory $root -ScriptBlock {
-      $ErrorActionPreference = 'Stop'
-      . ./acceptance/lib/ubuntu-image.ps1
-      Get-UbuntuImage -Release '22.04'
+    # The release planes use only 24.04. Keep the two-guest worktree
+    # matrix on checks, where it runs against this same candidate.
+    $ready = $false
+    if (!$ReleaseOnly) {
+      $jobs += Start-Job -Name jammy-download -WorkingDirectory $root -ScriptBlock {
+        $ErrorActionPreference = 'Stop'
+        . ./acceptance/lib/ubuntu-image.ps1
+        Get-UbuntuImage -Release '22.04'
+      }
     }
     $jobs += Start-Job -Name host-install -WorkingDirectory $root -ScriptBlock {
       $ErrorActionPreference = 'Stop'

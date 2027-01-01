@@ -6,6 +6,7 @@
  * Usage: node acceptance/lib/model-stub.mjs --port=4455
  */
 import http from 'node:http'
+import { scriptedTurn } from './l4-terminal.mjs'
 import { appendFileSync } from 'node:fs'
 
 const LOGFILE = process.env.DSH_L3_STUB_LOG
@@ -13,6 +14,7 @@ const LOGFILE = process.env.DSH_L3_STUB_LOG
 const arg = name => process.argv.find(a => a.startsWith(`--${name}=`))?.slice(name.length + 3)
 const PORT = Number(arg('port') ?? 4455)
 let queue = []
+let scoped
 let perTurn = null
 let perTurnToolBaseline = null
 let lastScripted = { role: 'assistant', content: 'STUB_FALLBACK' }
@@ -56,7 +58,10 @@ const server = http.createServer(async (req, res) => {
   try { json = JSON.parse(body || '{}') } catch { /* ignore */ }
 
   if (req.method === 'POST' && req.url === '/__session') {
-    if (json.reset === true) sessionScripts.clear()
+    if (json.reset === true) {
+      sessionScripts.clear()
+      scoped = undefined
+    }
     if (typeof json.key === 'string' && Array.isArray(json.steps) && json.steps.length >= 1) {
       sessionScripts.set(json.key, { steps: json.steps, lastToolCount: null, pos: 0 })
     }
@@ -71,16 +76,24 @@ const server = http.createServer(async (req, res) => {
     lastScripted = perTurn ? perTurn[perTurn.length - 1]
       : (queue[queue.length - 1] ?? { role: 'assistant', content: 'STUB_FALLBACK' })
     lastToolTexts = []
+    scoped = json.key ? scriptedTurn(json.key, queue) : undefined
     seen.length = 0
     sendJson(res, 200, { ok: true, queued: queue.length })
     return
   }
   if (req.method === 'GET' && req.url === '/__state') {
-    sendJson(res, 200, { queued: queue.length, seen: seen.map(s => s.model ?? s.messages?.length), toolResults: lastToolTexts.length })
+    const current = scoped?.state
+    sendJson(res, 200, { terminal: current?.terminal, routing: current?.routing, queued: current?.queued ?? queue.length,
+      seen: seen.map(s => s.model ?? s.messages?.length), toolResults: (current?.texts ?? lastToolTexts).length })
     return
   }
   if (req.method === 'GET' && req.url === '/__last_tool') {
-    sendJson(res, 200, { texts: lastToolTexts })
+    sendJson(res, 200, { texts: scoped?.state.texts ?? lastToolTexts })
+    return
+  }
+  if (req.method === 'POST' && req.url === '/__marker') {
+    scoped?.mark(json.key)
+    sendJson(res, 200, { ok: true })
     return
   }
   if (req.method === 'POST' && (req.url === '/v1/chat/completions' || req.url === '/chat/completions')) {
@@ -88,7 +101,7 @@ const server = http.createServer(async (req, res) => {
     seen.push({ url: req.url, stream, messages: json.messages })
     lastToolTexts = (json.messages ?? []).filter(m => m.role === 'tool').map(m => String(m.content ?? ''))
     const n = json.messages?.length ?? 0
-    const isTitle = n <= 2 || (json.messages ?? []).some(m =>
+    const isTitle = (n <= 2 && (!scoped || !json.tools?.length)) || (json.messages ?? []).some(m =>
       typeof m.content === 'string' && m.content.includes('Generate the session title'))
     const toolCount = (json.messages ?? []).filter(m => m.role === 'tool').length
     if (perTurn && perTurnToolBaseline === null) perTurnToolBaseline = toolCount
@@ -109,7 +122,8 @@ const server = http.createServer(async (req, res) => {
         break
       }
     }
-    const message = isTitle ? { role: 'assistant', content: 'L4 session' }
+    const message = scoped ? await scoped.reply(json, isTitle)
+      : isTitle ? { role: 'assistant', content: 'L4 session' }
       : sessionMessage !== null ? sessionMessage
       : perTurn ? (advanced ? perTurn[perTurn.length - 1] : perTurn[0])
       : (queue.shift() ?? lastScripted)

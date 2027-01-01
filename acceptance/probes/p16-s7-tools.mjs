@@ -1,6 +1,10 @@
 /** L4 S7: advanced tools through GUI -> real host registry -> WSL. Search + interactive PTY. */
 import { expect, emit, nonce, procToken, readBytes, wsl } from '../lib/oracle.mjs'
-import { connectCdp, createAndSelectWorkspace, dismissDialogs, sendPrompt, sleep } from '../lib/l4-gui.mjs'
+import { connectCdp, createAndSelectWorkspace, dismissDialogs, sendPrompt, sleep, waitForVariants } from '../lib/l4-gui.mjs'
+
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { openedSession, waitTurn } from '../lib/l4-terminal.mjs'
 
 const HOST_URL = process.env.DSH_DRILL_HOST_URL
 const CDP = process.env.DSH_DRILL_CDP ?? 'http://127.0.0.1:9241'
@@ -27,26 +31,30 @@ async function setRootUser(wsUnc) {
   expect(body.ok === true, body, 'setUser(root) failed for test workspace')
 }
 
-async function queue(messages) {
+async function queue(key, messages) {
   const r = await fetch(`${STUB}/__queue`, {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ messages }),
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key, messages }),
   }).then(x => x.json())
   expect(r.queued === messages.length, r, 'stub queue failed')
 }
 
-async function waitTurn(gui, finalText, expectedTools) {
-  let ui = ''
-  let state = null
-  for (let i = 0; i < 180; i += 1) {
-    state = await fetch(`${STUB}/__state`).then(r => r.json())
-    ui = await gui.evaluate(`document.body?.innerText || ''`)
-    if (state.queued === 0 && state.toolResults >= expectedTools && ui.includes(finalText)) {
-      const last = await fetch(`${STUB}/__last_tool`).then(r => r.json())
-      return { texts: last.texts, uiSignal: true }
-    }
-    await sleep(500)
-  }
-  expect(false, { state, uiTail: ui.slice(-400) }, `GUI turn ${finalText} did not finish with ${expectedTools} tool results`)
+const report = { stage: 'search' }
+const stub = path => fetch(STUB + path, { signal: AbortSignal.timeout(5000) }).then(r => r.json())
+async function turnFor(gui, finalText, expectedTools, marker, start) {
+  const { texts, reading } = await waitTurn({
+    state: () => stub('/__state'),
+    last: async () => (await stub('/__last_tool')).texts,
+    ui: () => gui.evaluate(`document.body?.innerText || ''`),
+    finalText, expectedTools, marker, sleep, start,
+    progress(snapshot) {
+      if (marker && process.env.DSH_DRILL_HOME) {
+        writeFileSync(join(process.env.DSH_DRILL_HOME, 's7-progress.json'), snapshot)
+      }
+    },
+  })
+  if (marker) Object.assign(report, reading)
+  expect(texts.length === expectedTools, report, 'unexpected tool count')
+  return { texts, routing: reading.routing }
 }
 
 async function searchCell() {
@@ -68,28 +76,32 @@ async function searchCell() {
   const gui = await connectCdp(CDP, HOST_URL)
   try {
     await dismissDialogs(gui)
-    await queue([
+    await waitForVariants(gui)
+    const key = 'S7SEARCH_' + token
+    await queue(key, [
       callTool('grep', { pattern: token }, `s7_g_${token}`),
       callTool('glob', { pattern: 'src/*.txt' }, `s7_gl_${token}`),
       { role: 'assistant', content: 'S7_SEARCH_DONE' },
     ])
     const ws = await createAndSelectWorkspace(gui, wsUnc, wsName)
     expect(ws.selected, ws, 'S7 search workspace not selected')
-    await sendPrompt(gui, 'Run the scripted S7 search check')
-    const turn = await waitTurn(gui, 'S7_SEARCH_DONE', 2)
-    const all = turn.texts.join('\n')
+    const sent = await sendPrompt(gui, 'Run the scripted S7 search check ' + key)
+    expect(sent.ok, {}, 'search prompt failed')
+    const { texts, routing } = await turnFor(gui, 'S7_SEARCH_DONE', 2)
+    const all = texts.join('\n')
     expect(all.includes('alpha note.txt') && all.includes('中文-β.txt'),
-      { toolTexts: turn.texts.map(t => t.slice(0, 600)) }, 'grep/glob did not return the two expected UTF-8/space files')
+      {}, 'grep/glob did not return the two expected UTF-8/space files')
     expect(!all.includes(gitSecret) && !all.includes(dirSecret) && !all.includes(nmSecret),
-      { leaked: [gitSecret, dirSecret, nmSecret].filter(s => all.includes(s)) }, 'grep leaked .git/.hidden/node_modules content')
-    return { grepUtf8Space: true, globMatched: true, hiddenAndGitExcluded: true }
+      {}, 'grep leaked .git/.hidden/node_modules content')
+    return { routing, grepUtf8Space: true, globMatched: true, hiddenAndGitExcluded: true }
   } finally {
     gui.close()
     await wsl(`rm -rf '${wsLinux}'`)
   }
 }
 
-async function terminalCell(gui) {
+async function terminalCell() {
+  report.stage = 'terminal-setup'
   const token = nonce()
   const proc = nonce()
   const wsName = `dsh-l4-s7-term-${token}`
@@ -97,12 +109,15 @@ async function terminalCell(gui) {
   const wsUnc = `\\\\wsl.localhost\\${DISTRO}\\tmp\\${wsName}`
   const outFile = `/tmp/dsh-s7-term-${token}`
   const ttyFile = `/tmp/dsh-s7-tty-${token}`
-  await wsl(`mkdir -p '${wsLinux}'`)
-  await queue([
+  const pidFile = outFile + '.pid'
+  const setup = await wsl(`mkdir -p '${wsLinux}'`)
+  expect(setup.code === 0, report, 'terminal workspace setup failed')
+  const key = 'S7TERM_' + token
+  await queue(key, [
     callTool('wsl_terminal', { action: 'open', cwd: wsLinux }, `s7_open_${token}`),
     callTool('wsl_terminal', {
       action: 'send',
-      text: `export DSH_DRILL_TOKEN='${proc}'; printf '%s' "$DSH_DRILL_TOKEN" > '${outFile}'; tty > '${ttyFile}'; sleep 60 &`,
+      text: `export DSH_DRILL_TOKEN='${proc}'; printf '%s' "$DSH_DRILL_TOKEN" > '${outFile}'; tty > '${ttyFile}'; sleep 60 & printf '%s' "$!" > '${pidFile}'`,
     }, `s7_send_${token}`),
     callTool('wsl_terminal', { action: 'close' }, `s7_close_${token}`),
     { role: 'assistant', content: 'S7_TERMINAL_DONE' },
@@ -110,17 +125,51 @@ async function terminalCell(gui) {
   const conn = await connectCdp(CDP, HOST_URL)
   try {
     await dismissDialogs(conn)
+    await waitForVariants(conn)
     const ws = await createAndSelectWorkspace(conn, wsUnc, wsName)
     expect(ws.selected, ws, 'S7 terminal workspace not selected')
     await setRootUser(wsUnc)
-    await sendPrompt(conn, 'Run the scripted S7 interactive terminal check')
-    const turn = await waitTurn(conn, 'S7_TERMINAL_DONE', 3)
-    const body = await readBytes(outFile).then(b => b.toString('utf8'))
-    const tty = (await readBytes(ttyFile)).toString('utf8').trim()
-    expect(body === proc, { body, proc }, 'terminal PTY command did not write the expected nonce')
-    expect(/^\/dev\/pts\/\d+$/.test(tty), { tty }, 'wsl_terminal ran without a Linux PTY')
-    expect(turn.texts.join('\n').includes('closed'), { toolTexts: turn.texts.map(t => t.slice(0, 400)) }, 'close action did not report a closed terminal')
+    report.stage = 'terminal-submit'
+    const start = Date.now()
+    const sent = await sendPrompt(conn, 'Run the scripted S7 interactive terminal check ' + key)
+    expect(sent.ok, report, 'terminal prompt failed')
+    report.stage = 'terminal-turn'
+    const read = () => readBytes(outFile).then(b => b.toString('utf8'), () => null)
+    const { texts, routing } = await turnFor(conn, 'S7_TERMINAL_DONE', 3, async () => {
+      // Seeing zero survivors only means something if the child was alive
+      // before close. Check its exact environment without returning its PID.
+      const result = await wsl([
+        "set -e",
+        "test -s '" + ttyFile + "'",
+        "pid=$(cat '" + pidFile + "')",
+        '[[ "$pid" =~ ^[1-9][0-9]*$ ]]',
+        "grep -Fzxq 'DSH_DRILL_TOKEN=" + proc + "' /proc/$pid/environ",
+        "exec cat '" + outFile + "'",
+      ].join('\n'), 2000)
+      if (result.code !== 0 || result.text !== proc) return false
+      await fetch(STUB + '/__marker', {
+        method: 'POST', body: JSON.stringify({ key }), signal: AbortSignal.timeout(2000),
+      })
+      return true
+    }, start)
+    const body = await read()
+    report.readable = body !== null
+    report.stage = 'terminal-open'
+    const id = openedSession(texts[0])
+    expect(id, report, 'terminal open did not succeed')
+    report.stage = 'terminal-send'
+    expect(!texts[1].includes('Error:'), report, 'terminal send failed')
+    report.stage = 'terminal-marker'
+    expect(body === proc, report, 'terminal PTY command did not write the expected nonce')
+    report.stage = 'terminal-child'
+    expect(report.elapsedMs.marker !== null, report, 'terminal child was never observed alive')
+    report.stage = 'terminal-pty'
+    const tty = await readBytes(ttyFile).then(b => b.toString('utf8').trim(), () => '')
+    expect(/^\/dev\/pts\/\d+$/.test(tty), report, 'wsl_terminal ran without a Linux PTY')
+    report.stage = 'terminal-close'
+    expect(texts[2].split(/\r?\n/).includes('[terminal ' + id + ' closed]') && !texts[2].includes('Error:'), report, 'close action did not report a closed terminal')
 
+    report.stage = 'terminal-survivors'
     let survivors = -1
     for (let i = 0; i < 30; i += 1) {
       survivors = (await procToken(proc)).count
@@ -128,10 +177,10 @@ async function terminalCell(gui) {
       await sleep(500)
     }
     expect(survivors === 0, { survivors }, 'terminal close left a background process carrying the session token alive')
-    return { linuxPty: tty, nonceLanded: true, closeReported: true, tokenSurvivorsAfterClose: survivors }
+    return { routing, elapsedMs: report.elapsedMs, results: report.results, linuxPty: true, nonceLanded: true, childObserved: true, closeReported: true, tokenSurvivorsAfterClose: survivors }
   } finally {
     conn.close()
-    await wsl(`pkill -f 'DSH_DRILL_TOKEN=${proc}' 2>/dev/null || true; rm -rf '${wsLinux}' '${outFile}' '${ttyFile}'`)
+    await wsl(`pkill -f 'DSH_DRILL_TOKEN=${proc}' 2>/dev/null || true; rm -rf '${wsLinux}' '${outFile}' '${ttyFile}' '${pidFile}'`)
   }
 }
 
@@ -142,4 +191,9 @@ async function main() {
   emit('S7-TOOLS', { ok: true, reading: { search, terminal } })
 }
 
-main().catch(error => emit('S7-TOOLS', { ok: false, error: error.message, reading: error.reading ?? null }))
+main().catch(error => {
+  if (error.reading?.elapsedMs) Object.assign(report, error.reading)
+  if (report.fault) report.stage = report.fault
+  report.timeout = /timeout|timed out/i.test(error.message)
+  emit('S7-TOOLS', { ok: false, error: `S7 failed at ${report.stage}`, reading: report })
+})
