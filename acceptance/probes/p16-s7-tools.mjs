@@ -54,7 +54,7 @@ async function turnFor(gui, finalText, expectedTools, marker, start) {
   })
   if (marker) Object.assign(report, reading)
   expect(texts.length === expectedTools, report, 'unexpected tool count')
-  return texts
+  return { texts, routing: reading.routing }
 }
 
 async function searchCell() {
@@ -87,13 +87,13 @@ async function searchCell() {
     expect(ws.selected, ws, 'S7 search workspace not selected')
     const sent = await sendPrompt(gui, 'Run the scripted S7 search check ' + key)
     expect(sent.ok, {}, 'search prompt failed')
-    const texts = await turnFor(gui, 'S7_SEARCH_DONE', 2)
+    const { texts, routing } = await turnFor(gui, 'S7_SEARCH_DONE', 2)
     const all = texts.join('\n')
     expect(all.includes('alpha note.txt') && all.includes('中文-β.txt'),
       {}, 'grep/glob did not return the two expected UTF-8/space files')
     expect(!all.includes(gitSecret) && !all.includes(dirSecret) && !all.includes(nmSecret),
       {}, 'grep leaked .git/.hidden/node_modules content')
-    return { grepUtf8Space: true, globMatched: true, hiddenAndGitExcluded: true }
+    return { routing, grepUtf8Space: true, globMatched: true, hiddenAndGitExcluded: true }
   } finally {
     gui.close()
     await wsl(`rm -rf '${wsLinux}'`)
@@ -135,7 +135,7 @@ async function terminalCell() {
     expect(sent.ok, report, 'terminal prompt failed')
     report.stage = 'terminal-turn'
     const read = () => readBytes(outFile).then(b => b.toString('utf8'), () => null)
-    const texts = await turnFor(conn, 'S7_TERMINAL_DONE', 3, async () => {
+    const { texts, routing } = await turnFor(conn, 'S7_TERMINAL_DONE', 3, async () => {
       // Seeing zero survivors only means something if the child was alive
       // before close. Check its exact environment without returning its PID.
       const result = await wsl([
@@ -177,7 +177,7 @@ async function terminalCell() {
       await sleep(500)
     }
     expect(survivors === 0, { survivors }, 'terminal close left a background process carrying the session token alive')
-    return { elapsedMs: report.elapsedMs, results: report.results, linuxPty: true, nonceLanded: true, childObserved: true, closeReported: true, tokenSurvivorsAfterClose: survivors }
+    return { routing, elapsedMs: report.elapsedMs, results: report.results, linuxPty: true, nonceLanded: true, childObserved: true, closeReported: true, tokenSurvivorsAfterClose: survivors }
   } finally {
     conn.close()
     await wsl(`pkill -f 'DSH_DRILL_TOKEN=${proc}' 2>/dev/null || true; rm -rf '${wsLinux}' '${outFile}' '${ttyFile}' '${pidFile}'`)

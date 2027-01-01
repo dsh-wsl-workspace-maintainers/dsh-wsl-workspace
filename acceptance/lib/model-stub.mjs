@@ -83,7 +83,7 @@ const server = http.createServer(async (req, res) => {
   }
   if (req.method === 'GET' && req.url === '/__state') {
     const current = scoped?.state
-    sendJson(res, 200, { terminal: current?.terminal, queued: current?.queued ?? queue.length,
+    sendJson(res, 200, { terminal: current?.terminal, routing: current?.routing, queued: current?.queued ?? queue.length,
       seen: seen.map(s => s.model ?? s.messages?.length), toolResults: (current?.texts ?? lastToolTexts).length })
     return
   }

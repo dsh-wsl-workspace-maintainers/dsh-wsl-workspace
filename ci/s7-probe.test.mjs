@@ -36,6 +36,11 @@ const scenario = String.raw`
     const messages = [{ role: 'system', content: 'fixture' }, { role: 'user', content: prompt }]
     const tools = ['glob', 'grep', 'wsl_terminal'].filter(n => n !== 'wsl_terminal' || mode !== 'missing').map(name => ({ function: { name } }))
     for (let i = 0; i < 5; i++) {
+      if (mode === 'context' || mode === 'superseded') {
+        const text = '<system-reminder>\nprivate reminder\n</system-reminder>'
+        if (mode === 'superseded') messages.push({ role: 'user', content: 'a different request' })
+        messages.push({ role: 'user', content: i === 0 ? [{ type: 'text', text }] : text })
+      }
       const result = await call({ messages, tools })
       await call({ messages: [{ role: 'user', content: 'Generate the session title' }] })
       await call({ messages: [{ role: 'user', content: 'late S6' }, { role: 'tool', content: 'Error: private' }], tools })
@@ -98,7 +103,7 @@ const scenario = String.raw`
 `
 
 for (const [fixture, stage] of Object.entries({
-  ok: null, service: 'terminal-open', missing: 'tool-unavailable', order: 'call-order',
+  ok: null, context: null, superseded: 'search', service: 'terminal-open', missing: 'tool-unavailable', order: 'call-order',
   nonce: 'terminal-marker', child: 'terminal-child', tty: 'terminal-pty', mismatch: 'terminal-close', survivor: 'terminal-survivors',
 })) {
   test('S7 script and scoped model: ' + fixture, () => {
@@ -112,9 +117,25 @@ for (const [fixture, stage] of Object.entries({
     assert.equal(row.ok, !stage)
     if (stage) {
       assert.equal(row.reading.stage, stage)
+      if (fixture === 'superseded') {
+        assert.equal(row.reading.timeout, true)
+        assert.equal(row.reading.routing.matched, 0)
+        assert.equal(row.reading.routing.queued, 3)
+        assert.ok(row.reading.routing.unmatched > 0)
+      }
       if (fixture === 'service') assert.deepEqual(row.reading.results, ['service-unavailable'])
     }
     else {
+      if (fixture === 'context') {
+        for (const [name, requests] of [['search', 3], ['terminal', 4]]) {
+          const route = row.reading[name].routing
+          assert.equal(route.matched, requests)
+          assert.equal(route.withReminder, requests)
+          assert.equal(route.queued, 0)
+          assert.ok(route.titles > 0)
+          assert.ok(route.unmatched > 0)
+        }
+      }
       assert.equal(row.reading.terminal.nonceLanded, true)
       assert.equal(row.reading.terminal.childObserved, true)
       assert.equal(row.reading.terminal.tokenSurvivorsAfterClose, 0)

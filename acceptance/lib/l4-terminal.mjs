@@ -19,6 +19,26 @@ export function openedSession(text) {
   if (receipts.length === 1) return receipts[0][1]
 }
 
+// The host appends user-role context (including the first-step clock)
+// after the human message. Skip only complete host reminder blocks.
+// A newer ordinary prompt, even an unsupported payload, ends the scope.
+function promptIndex(messages, key) {
+  let reminders = false
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const { role, content } = messages[i]
+    if (role !== 'user') continue
+    const parts = Array.isArray(content) ? content.map(p =>
+      !p?.type || p.type === 'text' ? p?.text : undefined) : [content]
+    if (!parts.length || parts.some(p => typeof p !== 'string')) break
+    if (parts.every(p => /^<system-reminder>(?:(?!<\/system-reminder>)[\s\S])*<\/system-reminder>$/.test(p.trim()))) {
+      reminders = true
+      continue
+    }
+    if (parts.some(p => p.trim().split(/\s+/).at(-1) === key)) return { index: i, reminders }
+    break
+  }
+}
+
 // The GUI also sends title requests and late turns from previous workspaces.
 // Only a request carrying this prompt and the exact ordered reply prefix can
 // consume a step. Never reissue a non-idempotent send on a repeated request.
@@ -26,16 +46,19 @@ export function scriptedTurn(key, steps) {
   const ids = steps.slice(0, -1).map(step => step.tool_calls[0].id)
   let marker, session
   const ready = new Promise(resolve => { marker = resolve })
-  const state = { queued: steps.length, texts: [], terminal: {} }
+  const routing = { titles: 0, unmatched: 0, matched: 0, withReminder: 0 }
+  const state = { queued: steps.length, texts: [], terminal: {}, routing }
   const ignored = { role: 'assistant', content: 'L4 session' }
   return {
     state,
     mark(value) { if (value === key) marker() },
     async reply({ messages = [], tools }, title) {
-      const prompt = messages.findLast(m => m.role === 'user')
-      const content = typeof prompt?.content === 'string' ? prompt.content : JSON.stringify(prompt?.content ?? '')
-      if (title || !content.includes(key)) return ignored
-      const replies = messages.slice(messages.indexOf(prompt) + 1).filter(m => m.role === 'tool')
+      if (title) { routing.titles++; return ignored }
+      const prompt = promptIndex(messages, key)
+      if (!prompt) { routing.unmatched++; return ignored }
+      routing.matched++
+      if (prompt.reminders) routing.withReminder++
+      const replies = messages.slice(prompt.index + 1).filter(m => m.role === 'tool')
       const i = steps.length - state.queued
       if (state.terminal.fault || !state.queued) return ignored
       if (replies.length !== i || replies.some((r, j) => r.tool_call_id !== ids[j])) {
@@ -105,6 +128,14 @@ export async function waitTurn({ state, ui, last, marker, finalText, expectedToo
   try {
     for (let i = 0; i < 180 && now() < deadline; i++) {
       const status = await state()
+      if (status.routing) {
+        // Report counters only, including on a timeout before the first tool.
+        reading.routing = {}
+        for (const k of ['titles', 'unmatched', 'matched', 'withReminder', 'queued']) {
+          const count = k === 'queued' ? status.queued : status.routing[k]
+          if (Number.isSafeInteger(count) && count >= 0) reading.routing[k] = count
+        }
+      }
       for (const key of ['open', 'readable', 'send']) {
         const at = status.terminal?.[key]
         if (Number.isSafeInteger(at) && at >= start && at <= now()) elapsed[key] ??= at - start

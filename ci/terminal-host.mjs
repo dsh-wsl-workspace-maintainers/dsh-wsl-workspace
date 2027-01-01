@@ -11,6 +11,31 @@ import { apply as mountBackend, Config } from '../src/host/wsl-terminal-backend.
 import { apply as mountTool } from '../src/host/wsl-terminal-tool.ts'
 import { classifyTerminal, scriptedTurn } from '../acceptance/lib/l4-terminal.mjs'
 
+// Exercise the pinned web preset's actual user-role time reminder and
+// the request conversion used on the L4 OpenAI-compatible route.
+test('the first S7 tool survives the host pre-step reminder on the wire', async () => {
+  const { apply } = await import('./deps/node_modules/@deepseek-ai/dsh-time-context/lib/index.js')
+  const { convertMessages } = await import('./deps/node_modules/@earendil-works/pi-ai/dist/api/openai-completions.js')
+  let preStep
+  await apply({
+    sessionProjections: { register: async spec => ({ stateOf: spec.init }) },
+    fiber: { assertActive() {} },
+    on(event, fn) { assert.equal(event, 'agent/pre-step'); preStep = fn },
+  }, { timeZone: 'UTC' })
+  const model = { provider: 'l3stub', input: ['text'], id: 'l3-stub', api: 'openai-completions' }
+  const key = 'S7SEARCH_fixture'
+  const user = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Search ' + key }] }
+  const step = await preStep({ agent: {}, turn: 1, step: 1, signal: new AbortController().signal },
+    async () => ({ kind: 'continue', messages: [user] }))
+  const messages = convertMessages(model, { messages: step.messages.map(({ role, content }) => ({ role, content, timestamp: 0 })) }, {})
+  assert.deepEqual(messages.map(m => m.role), ['user', 'user'])
+  assert.match(messages.at(-1).content[0].text, /^<system-reminder>/)
+  const tool = { id: 's7_g_fixture', function: { name: 'grep' } }
+  const turn = scriptedTurn(key, [{ tool_calls: [tool] }, { content: 'done' }])
+  assert.equal((await turn.reply({ messages, tools: [tool] })).tool_calls?.[0], tool)
+  assert.equal(turn.state.queued, 1)
+})
+
 async function exercise(t, mode, scoped = false) {
   const cwd = '//wsl.localhost/Ubuntu/tmp/fixture'
   workspaceStore(t, { [cwd]: { username: 'root' } })

@@ -197,6 +197,20 @@ test('late sessions and title requests cannot steal or overwrite S7 calls, and c
   assert.doesNotMatch(JSON.stringify(turn.state.terminal), /fixture|private|terminal 1/)
 })
 
+test('a stale or quoted key cannot select a script through reminders', async () => {
+  const { request, turn, key, steps } = turnFixture()
+  const reminder = '<system-reminder>\nfixture\n</system-reminder>'
+  for (const content of ['new prompt', key + '2', 'prefix' + key, reminder + ' more', [{ type: 'image' }],
+    [{ type: 'text', text: reminder }, { type: 'text', text: 'new prompt' }]]) {
+    const messages = [...request.messages, { role: 'user', content }, { role: 'user', content: reminder }]
+    assert.equal((await turn.reply({ ...request, messages })).tool_calls, undefined)
+  }
+  const quoted = [{ role: 'user', content: '<system-reminder>\n' + key + '\n</system-reminder>' }]
+  assert.equal((await turn.reply({ ...request, messages: quoted })).tool_calls, undefined)
+  assert.equal(turn.state.queued, 4)
+  assert.equal(await turn.reply(request), steps[0])
+})
+
 test('wrong, duplicate and unavailable calls fail closed, without leaking a model request', async () => {
   for (const mode of ['wrong', 'duplicate', 'unavailable']) {
     const { request, turn, add } = turnFixture()
