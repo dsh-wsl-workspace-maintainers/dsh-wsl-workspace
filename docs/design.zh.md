@@ -16,7 +16,7 @@
 | --- | --- | --- |
 | Agent 的文件工具 | [WslFileSystem](../src/fs.ts) 在 Windows 侧访问共享，解析 Linux 链接后由 `checkedTarget` 检查写目标 | 操作前后用发行版读回真实文件，分别测只读、工作区内外与链接 |
 | Agent 的命令与搜索 | [常驻 Bash](../src/host/wsl-bash-tool.ts)、[任务](../src/host/wsl-jobs.ts)、[终端](../src/host/wsl-terminal-service.ts)、[搜索](../src/host/wsl-search.ts) | 区分会话状态、独立任务和已打开的终端。分别核对 cwd、用户、输出流和副作用次数 |
-| 原生工作树与 Forge | [路由器](../src/host/wsl-worktree-router.ts)把两个调用方的 `fs`、`sandbox`、`subprocess` 接到[私有上下文](../src/host/wsl-worktree-context.ts) | 保留宿主的工作树服务与记录。WSL Git 使用 Linux 路径，受限执行要求完整 Landlock。Windows 继续走原服务 |
+| 原生工作树与 Forge | [路由器](../src/host/wsl-worktree-router.ts)把两个调用方的 `fs`、`sandbox`、`subprocess` 接到[私有上下文](../src/host/wsl-worktree-context.ts) | 保留宿主的工作树服务与记录。WSL Git 使用 Linux 路径，受限执行分档验收 Landlock：完整生效，或经两个授权可写目录间的跨目录硬链接探针证明管辖 REFER（ABI 2 及以上）的部分强制；其余情况拒绝。Windows 继续走原服务 |
 | 侧栏预览 | [引用转换](../src/client/references.ts)处理文件地址，[previewFiles](../src/host/wsl-preview.ts)仅替换宿主工作区文件服务对 WSL 目标的监听 | 文件内容、前台读取、订阅刷新分开验证。标签标题不能证明内容已加载 |
 | 技能列表与菜单 | [目录发现](../src/host/wsl-skills.ts)、[原生监听过滤](../src/host/wsl-skill-watches.ts)、[菜单查询](../src/client/skill-menu.ts) | 检查标准预设切换前留下的监听、后台重新发现和用户重新搜索三条路径 |
 | Desktop 显示或聚焦 | [panelWake](../src/client/panel-wake.ts)延后 WSL 的自动检查和 Forge 重连，交互后恢复 | 同时观察发行版状态、共享访问、Git 进程和面板值。手动刷新与 Windows 对照要单测 |

@@ -66,7 +66,7 @@ WSL 共享路径决定发行版。工作树沿用工作区登记的账号，自�
 
 已测试的宿主仍存在[讨论中描述的执行环境选择缺陷](https://github.com/deepseek-ai/deepseek-harness/discussions/16831)。插件按每次操作的路径选择发行版和登记账号。会话持久化使用 UNC 路径，Git 收到 Linux 路径，后台回收也遵循同一规则。若自定义服务阻止适配，保护逻辑会拒绝通过工具创建 WSL 工作树。请勿在未适配的 Forge 面板上操作 WSL 共享仓库。
 
-发行版需要 `/usr/bin/git`、POSIX shell 和 GNU coreutils。插件为固定测试版本的目录分配程序提供了等效的 coreutils 操作。宿主使用其他分配程序时，需要 `/usr/bin/node` 或用 `DSH_WSL_WORKTREE_NODE` 指定 Linux Node 的绝对路径。受限模式要求 Landlock 完整生效。插件随包提供宿主使用的 x64 和 arm64 启动器。可选的 `DSH_WSL_LANDLOCK` 必须指向可写根之外的可信可执行文件。工作区写入模式只授予工作区和显式授权的同发行版、同账号物理目录，校验失败则停止执行。
+发行版需要 `/usr/bin/git`、POSIX shell 和 GNU coreutils。插件为固定测试版本的目录分配程序提供了等效的 coreutils 操作。宿主使用其他分配程序时，需要 `/usr/bin/node` 或用 `DSH_WSL_WORKTREE_NODE` 指定 Linux Node 的绝对路径。受限命令接受 Landlock 完整生效；启动器只报告旧 ABI 的部分强制时，只有在同一启动器下、于两个显式授予的可写目录之间运行的跨目录硬链接探针成功，证明内核管辖 `REFER`（Landlock ABI 2 及以上）后才接受。处于该部分强制档（ABI 2–4）时，设备 ioctl 不在规则集管辖范围内（ABI 5 才有），插件按目标每进程告警一次。拒绝该探针的内核（ABI 1 总是拒绝更改父目录）、探测输出为空或异常、启动器失败，以及任何未获证明的部分强制结果，一律拒绝执行；启动器检查失败会点名失败的检查项，并附带 stdout、stderr、退出状态与超时标记。插件随包提供宿主使用的 x64 和 arm64 启动器。可选的 `DSH_WSL_LANDLOCK` 必须指向可写根之外的可信可执行文件。工作区写入模式只授予工作区和显式授权的同发行版、同账号物理目录，校验失败则停止执行。
 
 `npm run test:worktree` 在 Windows 启动隔离配置，测试两种加载顺序并恢复已保存的会话。设置 `DSH_TEST_WSL_DISTRO` 可验证 WSL 的只读和工作区写入模式。将 `DSH_TEST_WORKTREE_PR` 设为 GitHub 拉取请求地址，还会通过已登录的 GitHub CLI 只读验证 Forge 调用。测试使用模拟 Agent，不操作 Desktop 按钮。
 

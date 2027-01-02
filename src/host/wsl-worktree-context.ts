@@ -196,9 +196,10 @@ function writable(target: World, policy: Policy): string[] {
   return [...roots]
 }
 
-// Validate paths in the selected account's filesystem. A link must never
-// turn a grant into write access to an unrelated physical tree.
-const checkGrants = [
+// Validate the launcher and the writable roots in the selected account's
+// filesystem. A link must never turn a grant into write access to an unrelated
+// physical tree.
+const validateGrants = [
   'set -eu',
   'runner=$1; expected=$2; shift 2',
   'test -x "$runner" && test "$(/usr/bin/realpath -e -- "$runner")" = "$runner" || exit 1',
@@ -211,7 +212,149 @@ const checkGrants = [
   '  actual=$(/usr/bin/sha256sum < "$runner")',
   '  test "${actual%% *}" = "$expected" || exit 4',
   'fi',
-  'exec "$runner" --probe',
+]
+
+/** @internal Exposed for the spawn-layer contract test that identifies the probe call. */
+export const checkGrants = [...validateGrants, 'exec "$runner" --probe'].join('\n')
+
+/** Reports printed by the vendored launcher's `--probe`. */
+const LANDLOCK_FULL_REPORT = 'landlock: fully enforced'
+const LANDLOCK_PARTIAL_REPORT = 'landlock: partially enforced (older ABI)'
+/** Printed by the REFER canary below, never by the launcher itself. */
+const LANDLOCK_PARTIAL_PROOF = 'landlock: partial enforcement proven (ABI >= 2)'
+
+/** @internal Name of one launcher check, quoted in failures so a host log identifies the failed step. */
+export type LandlockCheckName = 'landlock-probe' | 'landlock-refer-canary'
+
+/** @internal Captured result of one wsl.exe Landlock check. */
+export interface LandlockCheckResult {
+  check: LandlockCheckName
+  stdout: string
+  stderr: string
+  exitCode: number | null
+  signal: string | null
+  timedOut: boolean
+  spawnError?: string
+}
+
+/**
+ * Format a failed launcher read as a named diagnostic carrying stdout,
+ * stderr, exit status, signal and the timeout marker. Returns undefined only
+ * for a clean exit with no signal. `execFile`'s raw "Command failed: …" text is
+ * never what reaches the host.
+ * @internal
+ */
+export function landlockReadFailure(result: LandlockCheckResult): Error | undefined {
+  const failed = result.timedOut || result.spawnError !== undefined || result.signal !== null || result.exitCode !== 0
+  if (!failed) return undefined
+  const heading = result.check === 'landlock-probe' ? 'WSL Landlock probe' : 'WSL Landlock rename canary'
+  const reasons: string[] = []
+  if (result.timedOut) reasons.push('timeout after 10s')
+  if (result.spawnError !== undefined) reasons.push(`spawn error ${result.spawnError}`)
+  if (result.exitCode !== null && result.exitCode !== 0) reasons.push(`exit ${result.exitCode}`)
+  if (result.signal !== null) reasons.push(`signal ${result.signal}`)
+  if (reasons.length === 0) reasons.push('unknown failure')
+  const clip = (text: string) => {
+    const value = text.trim()
+    return value.length > 600 ? value.slice(0, 600) + '…' : value
+  }
+  return new Error(`${heading} failed (check=${result.check}, ${reasons.join(', ')}, timeout=${result.timedOut ? 'after 10s' : 'no'}, exit=${result.exitCode ?? 'unknown'}, signal=${result.signal ?? 'none'}, stdout=${JSON.stringify(clip(result.stdout))}, stderr=${JSON.stringify(clip(result.stderr))})`)
+}
+
+const LANDLOCK_CHECK_TIMEOUT_MS = 10_000
+
+/** Run one launcher check and reject with its named diagnostic on any non-clean outcome. */
+function runLandlockCheck(target: World, args: string[], check: LandlockCheckName, signal?: AbortSignal): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let timedOut = false
+    let timer: NodeJS.Timeout | undefined
+    let settled = false
+    const child = execFile(wslExe(), launch({ ...target, linuxPath: '/' }, args), {
+      windowsHide: true, env: { ...process.env, WSLENV: '' }, encoding: 'buffer', maxBuffer: 65536, signal,
+    }, (error, stdout, stderr) => {
+      if (timer !== undefined) clearTimeout(timer)
+      if (settled) return
+      settled = true
+      if (error === null) {
+        resolve(stdout.toString('utf8'))
+        return
+      }
+      // Caller cancellation stays an abort, not a Landlock verdict.
+      if (signal?.aborted) {
+        reject(error)
+        return
+      }
+      const details = error as NodeJS.ErrnoException & { signal?: string | null; code?: number | string | null }
+      const failure = landlockReadFailure({
+        check,
+        stdout: stdout.toString('utf8'),
+        stderr: stderr.toString('utf8'),
+        exitCode: typeof details.code === 'number' ? details.code : null,
+        signal: details.signal ?? null,
+        timedOut,
+        ...(typeof details.code === 'string' ? { spawnError: details.code } : {}),
+      })
+      reject(failure ?? error)
+    })
+    timer = setTimeout(() => {
+      timedOut = true
+      child.kill('SIGTERM')
+    }, LANDLOCK_CHECK_TIMEOUT_MS)
+    timer.unref?.()
+  })
+}
+
+/** @internal Test seam for the two Landlock checks; returns stdout or rejects with a diagnostic. */
+export type LandlockCheckRunner = (target: World, args: string[], check: LandlockCheckName, signal?: AbortSignal) => Promise<string>
+
+/**
+ * Decide whether the launcher's enforcement is enough for a restricted
+ * worktree command. Full enforcement is accepted as-is. A partial report does
+ * not name the kernel ABI, so it is accepted only with the canary proof that
+ * this kernel handles REFER (Landlock ABI 2+): a cross-directory hard link
+ * between two explicitly granted writable directories succeeds only when
+ * REFER is handled; ABI 1 always denies reparenting. ABI 2-4 still leave
+ * device ioctl outside the ruleset (added in ABI 5). ABI 3's TRUNCATE adds no
+ * boundary here because every writable root already grants WRITE_FILE for the
+ * same paths. Any other report, an empty one included, fails closed.
+ * @internal
+ */
+export function landlockEnforcement(probe: string, proof?: string): 'full' | 'partial' {
+  const report = probe.trim()
+  if (report === LANDLOCK_FULL_REPORT) return 'full'
+  if (report !== LANDLOCK_PARTIAL_REPORT) {
+    throw new Error(`Unsupported WSL Landlock probe report ${JSON.stringify(report)} (check=landlock-probe): restricted worktree commands require full enforcement or ABI 2+ partial enforcement (REFER)`)
+  }
+  const evidence = proof?.trim()
+  if (evidence !== LANDLOCK_PARTIAL_PROOF) {
+    throw new Error(`WSL Landlock partial enforcement is unproven (check=landlock-refer-canary, rename canary: ${JSON.stringify(evidence ?? 'not run')}): restricted worktree commands require full enforcement or Landlock ABI 2+ (REFER); update the WSL kernel or use full access for this session`)
+  }
+  return 'partial'
+}
+
+// `--probe` only says full or partial, and "partial" covers every ABI below 5.
+// A truncate probe cannot name the ABI: `--ro /` never grants WRITE_FILE, so
+// the open is denied on every ABI. What differs is reparenting: ABI 1 always
+// denies link/rename across directories, while ABI 2+ allows it when REFER is
+// handled and granted. Ask the same launcher, under its own ruleset, to hard
+// link a private file from one granted writable directory into another. Both
+// rules carry REFER on ABI 2+, so the link succeeds there and is refused on
+// ABI 1. The directories are this account's own under TMPDIR (or /tmp) and the
+// trap removes them; no other path is touched on either outcome.
+/** @internal Exposed so the REFER canary's branches can be exercised directly. */
+export const checkRefer = [
+  ...validateGrants,
+  'dir=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/dsh-wsl-landlock-XXXXXXXXXX") || exit 5',
+  'trap \'/usr/bin/rm -rf -- "$dir"\' 0',
+  '/usr/bin/mkdir -- "$dir/from" "$dir/to" || exit 6',
+  'printf canary > "$dir/from/canary"',
+  'status=0',
+  'report=$("$runner" --ro / --rw /dev/null --rw "$dir/from" --rw "$dir/to" -- /bin/sh -c \'if /usr/bin/ln -- "$1" "$2" 2>/dev/null; then printf LINKED; fi; if test -f "$2"; then printf ":arrived"; fi\' sh "$dir/from/canary" "$dir/to/canary" 2>/dev/null) || status=$?',
+  'if test "$status" -eq 0 && test "$report" = "LINKED:arrived"; then',
+  '  printf "%s\\n" "' + LANDLOCK_PARTIAL_PROOF + '"',
+  'else',
+  '  printf "landlock: partial enforcement unproven (status=%s report=%s)\\n" "$status" "$report"',
+  'fi',
 ].join('\n')
 
 /** Translate only whole UNC operands, leaving refs, options and inline scripts untouched. */
@@ -323,10 +466,19 @@ function deferred(spec: SubprocessSpawnSpec, start: () => Promise<SubprocessHand
 }
 
 /** One private set of providers per native service, no process-wide routing state. */
-export function worktreeContext(ctx: Context, scope = ctx.isolate('fs').isolate('sandbox').isolate('subprocess')): Context {
+export function worktreeContext(ctx: Context, scope = ctx.isolate('fs').isolate('sandbox').isolate('subprocess'),
+  landlockRead: LandlockCheckRunner = runLandlockCheck): Context {
   const host = ctx.subprocess
   const policies = new WeakMap<readonly string[], SandboxPolicy>()
   const confined = 'dsh-wsl-worktree:confined'
+  // One private context owns its Landlock state: successful canary proofs are
+  // cached per (distro, account, launcher identity), and warnings are emitted
+  // once per such target. Failures are not cached so a transient fault can be
+  // retried by the host.
+  const landlockProofs = new Map<string, Promise<string>>()
+  const landlockWarned = new Set<string>()
+  const landlockKey = (target: World, runner: { path: string; digest: string }) =>
+    `${target.distro.toLowerCase()}\0${target.username ?? ''}\0${runner.digest || runner.path}`
   scope.provide('fs', files(ctx) as unknown as typeof ctx.fs)
   scope.provide('sandbox', {
     async confine(argv: readonly string[], policy: SandboxPolicy) {
@@ -361,10 +513,34 @@ export function worktreeContext(ctx: Context, scope = ctx.isolate('fs').isolate(
         }
         const args = worktreeCommand(cwd, legacy ? requested.slice(0, -1) : requested, spec.env ?? {}, policy)
         if (policy) {
-          const runner = launcher()
-          const probe = await read(target, ['/bin/sh', '-c', checkGrants, 'check', runner.path, runner.digest,
-            ...writable(target, policy)], signal)
-          if (probe.toString('utf8').trim() !== 'landlock: fully enforced') throw new Error('Full WSL Landlock enforcement is required')
+          try {
+            const runner = launcher()
+            const report = await landlockRead(target, ['/bin/sh', '-c', checkGrants, 'check', runner.path, runner.digest,
+              ...writable(target, policy)], 'landlock-probe', signal)
+            let proof: string | undefined
+            if (report.trim() === LANDLOCK_PARTIAL_REPORT) {
+              const key = landlockKey(target, runner)
+              let pending = landlockProofs.get(key)
+              if (pending === undefined) {
+                const started = landlockRead(target, ['/bin/sh', '-c', checkRefer, 'check', runner.path, runner.digest],
+                  'landlock-refer-canary', signal)
+                landlockProofs.set(key, started)
+                void started.catch(() => {
+                  if (landlockProofs.get(key) === started) landlockProofs.delete(key)
+                })
+                pending = started
+              }
+              proof = await pending
+            }
+            const key = landlockKey(target, runner)
+            if (landlockEnforcement(report, proof) === 'partial' && !landlockWarned.has(key)) {
+              landlockWarned.add(key)
+              console.warn('dsh-wsl-workspace: WSL worktree commands use partial Landlock enforcement (kernel ABI below 5; REFER is governed on the proven ABI 2+ tier). Path-based writes inside granted roots are enforced; device ioctl is not restricted; ABI 1 is refused. Update the WSL kernel for full enforcement.')
+            }
+          } catch (error) {
+            console.error('dsh-wsl-workspace: restricted worktree Landlock check failed:', error instanceof Error ? error.message : String(error))
+            throw error
+          }
         }
         signal?.throwIfAborted()
         const handle = host.spawn({ ...spec, argv: [wslExe(), ...args], cwd: process.cwd(), env: { WSLENV: undefined } })
