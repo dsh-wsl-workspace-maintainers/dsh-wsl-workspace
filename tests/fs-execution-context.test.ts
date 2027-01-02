@@ -1,16 +1,20 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { workspaceStore } from './support/workspace-store.ts'
 import { launchTargetOf } from '../src/host/wsl-subprocess.ts'
 import { Context } from '@deepseek-ai/cordis'
 import type { ToolDispatchExecution, ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import { WslFileSystem } from '../src/fs.ts'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { previewFiles } from '../src/host/wsl-preview.ts'
 import { routeSkillWatches } from '../src/host/wsl-skill-watches.ts'
-import { legacyListing, worktreeCommand } from '../src/host/wsl-worktree-context.ts'
+import {
+  checkGrants, checkRefer, landlockEnforcement, landlockReadFailure, legacyListing, worktreeCommand, worktreeContext,
+} from '../src/host/wsl-worktree-context.ts'
 import { setWorkspaceUsername } from '../src/shared/wsl-credentials.ts'
 
 test('concurrent worktree operations keep the distro, policy, cwd and Git operands together', async t => {
@@ -53,6 +57,331 @@ test('concurrent worktree operations keep the distro, policy, cwd and Git operan
   assert.throws(() => grant(['D:\\unrelated']), /WSL writable root/)
   const readonly = worktreeCommand(roots[0]!, ['git'], {}, { ...policy(roots[0]!), mode: 'read-only', additionalWritableRoots: [extra] })
   assert.deepEqual(readonly.slice(readonly.indexOf('--ro')), ['--ro', '/', '--rw', '/dev/null', '--', '/usr/bin/git'])
+})
+
+// `--probe` reports full only on ABI 5+, so every older kernel is "partial".
+// Partial is accepted only with the cross-directory link canary's proof that
+// REFER is handled (Landlock ABI 2+); ABI 1 always denies reparenting.
+test('worktree Landlock enforcement is tiered and partial needs the ABI 2 REFER proof', () => {
+  const full = 'landlock: fully enforced\n'
+  const partial = 'landlock: partially enforced (older ABI)\n'
+  const proof = 'landlock: partial enforcement proven (ABI >= 2)\n'
+  assert.equal(landlockEnforcement(full), 'full')
+  assert.equal(landlockEnforcement(`  ${full.trim()}  `), 'full')
+  assert.equal(landlockEnforcement(full, 'any evidence is irrelevant to full'), 'full')
+  assert.equal(landlockEnforcement(partial, proof), 'partial')
+  assert.equal(landlockEnforcement(partial, `  ${proof.trim()}  `), 'partial')
+  // The partial report alone names no ABI and must never be enough.
+  for (const missing of [undefined, '']) {
+    assert.throws(() => landlockEnforcement(partial, missing), (error: unknown) =>
+      error instanceof Error && /check=landlock-refer-canary/.test(error.message)
+      && /partial enforcement is unproven/.test(error.message) && /ABI 2\+/.test(error.message))
+  }
+  for (const evidence of [
+    // ABI 1: the confined link is denied, so the canary reports no proof.
+    'landlock: partial enforcement unproven (status=0 report=)\n',
+    // The unproven line is not a proof, nor is the launcher's partial report.
+    'landlock: partial enforcement unproven (status=0 report=LINKED:arrived)\n',
+    'landlock: partially enforced (older ABI)\n',
+    'landlock: fully enforced\n',
+    // The previous truncate proof claimed the wrong bound and is not accepted.
+    'landlock: partial enforcement proven (ABI >= 3)\n',
+    'landlock: partial enforcement proven (ABI >= 2)\nextra\n',
+    // A launcher that failed before exec reports no canary at all.
+    'landlock: partial enforcement unproven (status=125 report=)\n',
+  ]) {
+    assert.throws(() => landlockEnforcement(partial, evidence), /partial enforcement is unproven/, JSON.stringify(evidence))
+  }
+  // Unknown, truncated or empty launcher output fails closed even if a proof
+  // string is supplied alongside it.
+  for (const report of ['', '\n', 'landlock: partially enforced', 'landlock: fully enforced (cached)',
+    'landlock: disabled', 'landlock-run: landlock is not enforced by this kernel']) {
+    assert.throws(() => landlockEnforcement(report, proof), (error: unknown) =>
+      error instanceof Error && /Unsupported WSL Landlock probe report/.test(error.message)
+      && /check=landlock-probe/.test(error.message), JSON.stringify(report))
+  }
+})
+
+test('Landlock probe and canary read failures are wrapped with named diagnostics and captured streams', () => {
+  const timeout = landlockReadFailure({
+    check: 'landlock-refer-canary', stdout: '', stderr: 'partial output', exitCode: null, signal: 'SIGTERM', timedOut: true,
+  })
+  assert.ok(timeout instanceof Error)
+  assert.match(timeout.message, /^WSL Landlock rename canary failed/)
+  assert.match(timeout.message, /check=landlock-refer-canary/)
+  assert.match(timeout.message, /timeout after 10s/)
+  assert.match(timeout.message, /timeout=after 10s/)
+  assert.match(timeout.message, /exit=unknown/)
+  assert.match(timeout.message, /signal=SIGTERM/)
+  assert.match(timeout.message, /stderr="partial output"/)
+  assert.doesNotMatch(timeout.message, /Command failed:/)
+
+  const nonzero = landlockReadFailure({
+    check: 'landlock-probe', stdout: 'probe stdout', stderr: 'mktemp: failed', exitCode: 125, signal: null, timedOut: false,
+  })
+  assert.ok(nonzero instanceof Error)
+  assert.match(nonzero.message, /^WSL Landlock probe failed/)
+  assert.match(nonzero.message, /check=landlock-probe/)
+  assert.match(nonzero.message, /exit=125/)
+  assert.match(nonzero.message, /stdout="probe stdout"/)
+  assert.match(nonzero.message, /stderr="mktemp: failed"/)
+  assert.doesNotMatch(nonzero.message, /Command failed:/)
+
+  const spawnFailure = landlockReadFailure({
+    check: 'landlock-probe', stdout: '', stderr: '', exitCode: null, signal: null, timedOut: false, spawnError: 'ENOENT',
+  })
+  assert.ok(spawnFailure instanceof Error)
+  assert.match(spawnFailure.message, /check=landlock-probe/)
+  assert.match(spawnFailure.message, /spawn error ENOENT/)
+
+  const oversized = landlockReadFailure({
+    check: 'landlock-refer-canary', stdout: 'o'.repeat(5000), stderr: 'e'.repeat(5000), exitCode: 1, signal: null, timedOut: false,
+  })
+  assert.ok(oversized instanceof Error)
+  assert.ok(oversized.message.length < 1600, 'captured streams are clipped')
+  assert.equal(landlockReadFailure({
+    check: 'landlock-probe', stdout: 'landlock: fully enforced\n', stderr: '', exitCode: 0, signal: null, timedOut: false,
+  }), undefined)
+})
+
+// A cross-directory hard link between two explicitly granted writable
+// directories succeeds only when the kernel handles REFER (ABI 2+); ABI 1
+// always denies reparenting. The probe names the kernel tier and the canary
+// must agree with what the link actually did; neither legal kernel side is
+// hard-coded, and a kernel without Landlock skips the real-kernel branch.
+function assertCanaryMatchesLink(output: string, linkBuilt: boolean) {
+  const report = output.trim()
+  if (linkBuilt) {
+    assert.equal(report, 'landlock: partial enforcement proven (ABI >= 2)',
+      'a cross-directory link that was actually built proves REFER is handled (ABI 2+)')
+  } else {
+    assert.equal(report, 'landlock: partial enforcement unproven (status=0 report=)',
+      'a refused cross-directory link (ABI 1 always denies reparenting) must stay fail-closed')
+  }
+}
+
+test('the link-reading branch accepts both legal kernel outcomes and rejects a mismatch', () => {
+  assert.doesNotThrow(() => assertCanaryMatchesLink('landlock: partial enforcement proven (ABI >= 2)\n', true))
+  assert.doesNotThrow(() => assertCanaryMatchesLink('landlock: partial enforcement unproven (status=0 report=)\n', false))
+  assert.throws(() => assertCanaryMatchesLink('landlock: partial enforcement proven (ABI >= 2)\n', false))
+  assert.throws(() => assertCanaryMatchesLink('landlock: partial enforcement unproven (status=0 report=)\n', true))
+})
+
+// The ABI-1-faithful double executes the confined shell but swaps only `ln` for
+// a failing binary, so the unproven/refusal branch stays covered without an old
+// kernel. The real-kernel branch below reads the kernel's own verdict: `--probe`
+// exit/output decides skip vs check, and an independent link attempt decides
+// which self-consistent canary line is expected.
+test('the REFER canary matches what the real kernel link does, and cleans up its normal paths', {
+  skip: process.platform !== 'linux' ? 'the launcher is a Linux executable; the Windows WSL path runs in test:worktree' : false,
+}, t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-refer-canary-')))
+  const double = (name: string, lines: string[]) => {
+    const file = join(dir, name)
+    writeFileSync(file, lines.join('\n') + '\n', { mode: 0o755 })
+    return file
+  }
+  const run = (runner: string) => execFileSync('/bin/sh', ['-c', checkRefer, 'check', runner, ''], {
+    encoding: 'utf8', env: { ...process.env, TMPDIR: dir }, timeout: 10_000,
+  }).trim()
+  try {
+    // ABI 1: the ruleset is enforced and the confined shell runs, but the
+    // kernel refuses to reparent the inode into the other granted directory.
+    const abi1 = double('landlock-abi1', [
+      '#!/bin/sh',
+      'while [ "$1" != "--" ]; do shift; done; shift',
+      'test "$1" = /bin/sh && test "$2" = -c || exit 1',
+      'snippet=$(printf "%s" "$3" | /usr/bin/sed "s#/usr/bin/ln#/bin/false#g")',
+      'shift 3',
+      'exec /bin/sh -c "$snippet" "$@"',
+    ])
+    assert.equal(run(abi1), 'landlock: partial enforcement unproven (status=0 report=)')
+    // A launcher that fails before running the command never counts as proof.
+    const broken = double('landlock-broken', ['#!/bin/sh', 'exit 125'])
+    assert.equal(run(broken), 'landlock: partial enforcement unproven (status=125 report=)')
+    // The real kernel: copy the vendored launcher executable into the test dir
+    // (the checkout file is not executable) and ask its own probe first.
+    const arch = process.arch === 'x64' ? 'x64' : process.arch === 'arm64' ? 'arm64' : undefined
+    if (arch !== undefined) {
+      const launcher = join(dir, 'landlock-run')
+      cpSync(fileURLToPath(new URL(`../vendor/landlock/linux-${arch}`, import.meta.url)), launcher)
+      chmodSync(launcher, 0o755)
+      const probeAttempt = spawnSync(launcher, ['--probe'], { encoding: 'utf8', timeout: 10_000 })
+      if (probeAttempt.error !== undefined) {
+        t.skip(`real-kernel branch skipped: the vendored launcher --probe could not run (${probeAttempt.error.message})`)
+        return
+      }
+      if (probeAttempt.status !== 0) {
+        t.skip(`real-kernel branch skipped: this kernel does not enforce Landlock (--probe exit=${probeAttempt.status ?? 'unknown'}, signal=${probeAttempt.signal ?? 'none'}, stderr=${JSON.stringify((probeAttempt.stderr ?? '').trim().slice(0, 200))})`)
+        return
+      }
+      const probe = (probeAttempt.stdout ?? '').trim()
+      if (probe !== 'landlock: fully enforced' && probe !== 'landlock: partially enforced (older ABI)') {
+        t.skip(`real-kernel branch skipped: --probe reported neither full nor partial Landlock enforcement (${JSON.stringify(probe.slice(0, 200))})`)
+        return
+      }
+      // Independent observation of the kernel's own behaviour: with the same
+      // two granted directories, ask for a cross-directory hard link and look
+      // at whether the inode actually arrived. ABI 1 refuses reparenting; ABI
+      // 2+ allows it with REFER granted on both roots. This decides the expected
+      // canary line, never a hard-coded kernel version or a fixed side.
+      const from = join(dir, 'observe-from')
+      const to = join(dir, 'observe-to')
+      mkdirSync(from)
+      mkdirSync(to)
+      writeFileSync(join(from, 'canary'), 'canary')
+      const attempt = spawnSync(launcher, ['--ro', '/', '--rw', '/dev/null', '--rw', from, '--rw', to, '--',
+        '/bin/sh', '-c', '/usr/bin/ln -- "$1" "$2"', 'sh', join(from, 'canary'), join(to, 'canary')],
+      { encoding: 'utf8', timeout: 10_000 })
+      const linked = attempt.status === 0 && existsSync(join(to, 'canary'))
+        && statSync(join(to, 'canary')).ino === statSync(join(from, 'canary')).ino
+      // A kernel that calls itself fully enforced (ABI 5+) can never be ABI 1:
+      // a refused link there is an inconsistency, not a legal old-kernel reading.
+      if (probe === 'landlock: fully enforced') {
+        assert.equal(linked, true, 'a kernel reporting full Landlock enforcement must allow the cross-directory link')
+      }
+      assertCanaryMatchesLink(run(launcher), linked)
+    }
+    // Normal and denied canaries remove their private directory via the shell
+    // trap (verified above for the double runs and for this run). A timeout
+    // that kills wsl.exe may skip the trap and leave a dsh-wsl-landlock-*
+    // directory under TMPDIR; that known limitation is documented in
+    // reports/candidate.md §5 and the commit message, not asserted here.
+    assert.deepEqual(readdirSync(dir).filter(name => name.startsWith('dsh-wsl-landlock-')), [])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// Spawn-layer seam: what the real launcher checks are replaced by a scripted
+// reader, while worktreeContext's own policy/probe/canary/refusal flow runs.
+// Removing the canary call or its verdict from spawn() makes these cases red.
+test('spawn runs the canary on a partial report, refuses without proof, and caches a proven target', async () => {
+  const previous = process.env.DSH_WSL_LANDLOCK
+  process.env.DSH_WSL_LANDLOCK = '/opt/landlock-run'
+  const originalWarn = console.warn
+  const originalError = console.error
+  const warnings: string[] = []
+  const errors: string[] = []
+  console.warn = ((...args: unknown[]) => { warnings.push(args.map(String).join(' ')) }) as typeof console.warn
+  console.error = ((...args: unknown[]) => { errors.push(args.map(String).join(' ')) }) as typeof console.error
+  try {
+    type Step = { check: string; args: string[] }
+    const setup = (probe: string, canary: string | Error) => {
+      const services: Record<string, any> = {}
+      const scope = { provide(name: string, value: unknown) { services[name] = value; return scope } } as unknown as Context
+      const steps: Step[] = []
+      const spawned: { argv: string[] }[] = []
+      const ctx = {
+        fs: {},
+        subprocess: {
+          spawn(spec: { argv: string[] }) {
+            spawned.push(spec)
+            return {
+              stdin: undefined, stdout: undefined, stderr: undefined, control: undefined,
+              done: Promise.resolve({ exitCode: 0 }), collected: {}, terminate() {},
+              waitForExit: async () => ({ exitCode: 0 }),
+            }
+          },
+          async resolveExecutable(command: string) { return command },
+        },
+      } as unknown as Context
+      worktreeContext(ctx, scope, async (_target, args, check) => {
+        steps.push({ check, args: [...args] })
+        if (check === 'landlock-probe') return probe
+        if (canary instanceof Error) throw canary
+        return canary
+      })
+      const spawnConfined = async (root = '\\\\wsl.localhost\\Ubuntu\\home\\alice\\project') => {
+        const policy = { mode: 'workspace-write', workspaceRoot: root } as never
+        const confined = await services.sandbox.confine(['git', 'rev-parse', '--show-toplevel'], policy)
+        const handle = services.subprocess.spawn({
+          argv: confined.argv, cwd: root, env: {},
+          stdio: { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' }, signal: undefined,
+        })
+        await handle.done
+      }
+      return { steps, spawned, spawnConfined }
+    }
+    const partial = 'landlock: partially enforced (older ABI)\n'
+    const proof = 'landlock: partial enforcement proven (ABI >= 2)\n'
+
+    // Full enforcement never pays for a canary call.
+    const full = setup('landlock: fully enforced\n', 'not-called')
+    await full.spawnConfined()
+    assert.deepEqual(full.steps.map(step => step.check), ['landlock-probe'])
+    assert.equal(full.spawned.length, 1)
+
+    // Partial: the canary is invoked with the launcher identity, and only its
+    // proof line lets the real command spawn.
+    const proven = setup(partial, proof)
+    await proven.spawnConfined()
+    assert.deepEqual(proven.steps.map(step => step.check), ['landlock-probe', 'landlock-refer-canary'])
+    assert.deepEqual(proven.steps[0]!.args.slice(0, 3), ['/bin/sh', '-c', checkGrants])
+    assert.deepEqual(proven.steps[1]!.args.slice(0, 3), ['/bin/sh', '-c', checkRefer])
+    assert.deepEqual(proven.steps[1]!.args.slice(3), ['check', '/opt/landlock-run', ''])
+    assert.equal(proven.spawned.length, 1)
+    assert.match(proven.spawned[0]!.argv[0]!, /wsl\.exe$/)
+    assert.ok(proven.spawned[0]!.argv.includes('/opt/landlock-run'))
+    assert.equal(warnings.filter(line => line.includes('partial Landlock enforcement')).length, 1)
+    // Same (distro, account, launcher): the proof is cached in this private
+    // context, so the second spawn runs only the probe.
+    const before = proven.steps.length
+    await proven.spawnConfined()
+    assert.deepEqual(proven.steps.slice(before).map(step => step.check), ['landlock-probe'])
+    assert.equal(proven.spawned.length, 2)
+    assert.equal(warnings.filter(line => line.includes('partial Landlock enforcement')).length, 1)
+    // A second private context keeps its own state and proves again.
+    const secondContext = setup(partial, proof)
+    await secondContext.spawnConfined()
+    assert.deepEqual(secondContext.steps.map(step => step.check), ['landlock-probe', 'landlock-refer-canary'])
+    assert.equal(warnings.filter(line => line.includes('partial Landlock enforcement')).length, 2)
+
+    // Unproven canary output: the command is refused, the host spawn never
+    // runs, the error names the failed check, and the plugin leaves a log line.
+    const unproven = setup(partial, 'landlock: partial enforcement unproven (status=0 report=)\n')
+    await assert.rejects(unproven.spawnConfined(), (error: unknown) =>
+      error instanceof Error && /check=landlock-refer-canary/.test(error.message)
+      && /partial enforcement is unproven/.test(error.message))
+    assert.equal(unproven.spawned.length, 0)
+    assert.deepEqual(unproven.steps.map(step => step.check), ['landlock-probe', 'landlock-refer-canary'])
+    assert.ok(errors.some(line => line.includes('dsh-wsl-workspace: restricted worktree Landlock check failed:')
+      && line.includes('check=landlock-refer-canary')))
+
+    // Canary read failures (timeout, non-zero exit, malformed output) are all
+    // refusals with the named check; none reaches host.spawn.
+    const cases: { label: string; canary: string | Error; pattern: RegExp }[] = [
+      {
+        label: 'timeout',
+        canary: landlockReadFailure({ check: 'landlock-refer-canary', stdout: '', stderr: '', exitCode: null, signal: 'SIGTERM', timedOut: true })!,
+        pattern: /WSL Landlock rename canary failed.*check=landlock-refer-canary.*timeout=after 10s/,
+      },
+      {
+        label: 'exit',
+        canary: landlockReadFailure({ check: 'landlock-refer-canary', stdout: '', stderr: 'mktemp: failed', exitCode: 125, signal: null, timedOut: false })!,
+        pattern: /WSL Landlock rename canary failed.*check=landlock-refer-canary.*exit=125.*stderr="mktemp: failed"/,
+      },
+      {
+        label: 'malformed',
+        canary: 'landlock: unexpectedly green\n',
+        pattern: /partial enforcement is unproven.*check=landlock-refer-canary/,
+      },
+    ]
+    for (const item of cases) {
+      const failing = setup(partial, item.canary)
+      await assert.rejects(failing.spawnConfined(), (error: unknown) =>
+        error instanceof Error && item.pattern.test(error.message), item.label)
+      assert.equal(failing.spawned.length, 0, `${item.label}: no command may spawn`)
+      assert.deepEqual(failing.steps.map(step => step.check), ['landlock-probe', 'landlock-refer-canary'], item.label)
+      assert.ok(errors.some(line => line.includes('dsh-wsl-workspace: restricted worktree Landlock check failed:')
+        && line.includes('check=landlock-refer-canary')), `${item.label}: logged`)
+    }
+  } finally {
+    console.warn = originalWarn
+    console.error = originalError
+    if (previous === undefined) delete process.env.DSH_WSL_LANDLOCK
+    else process.env.DSH_WSL_LANDLOCK = previous
+  }
 })
 
 test('worktree children inherit the registered Linux user and reject conflicting user paths', () => {
